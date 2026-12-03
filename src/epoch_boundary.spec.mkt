@@ -1,0 +1,28 @@
+use sumeragi::Context;
+
+/// The only voting set released by a certified incumbent boundary. Keys use
+/// the counted canonical roster format accepted by qc_wire::verify_commit.
+#[derive(Copy)]
+pub struct Successor {
+    pub first: u64,
+    pub last: u64,
+    pub epoch: u64,
+    pub context: [u8; 32],
+    /// B−1 Iroha header selected by the boundary result.
+    pub selection_anchor: [u8; 32],
+    /// B creation time from the certified SCCP header.
+    pub timestamp_ms: u64,
+    pub seats: usize,
+    pub keys: [u8; 1554],
+    pub key_bytes: usize,
+}
+
+/// Project successor authority from the original certified execution result.
+/// result_hash must come from the incumbent's independently verified CommitQC
+/// at incumbent.height. The checkpoint or previous boundary supplies its context.
+pub fn successor(
+    preimage: &[u8],
+    used: usize,
+    result_hash: &[u8; 32],
+    incumbent: Context,
+) -> Option<Successor>;

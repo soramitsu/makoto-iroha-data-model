@@ -4,6 +4,12 @@ Check the deployment identity and read creation time, lifetime and nonce. Compar
 
 Only the deployment, authority, signature and top-level field boundaries are interpreted by the streaming signature check. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
 
+## Following an NPoS boundary
+
+At the last height of the trusted epoch, verify the boundary block's ordinary CommitQC under the incumbent keys. Pass that result hash, the complete incumbent context, and the original certified result preimage to `epoch_boundary::successor`. The function checks the framed result, the incumbent context ID, the authorization chain, the new epoch interval and generation, the committee root when SCCP is active, and every successor proof of possession. It returns the new context and ordered keys for the first height of the next epoch. The original QC and result preimage are required again on replay.
+
+The observer projects voting authority from the certified schedule. Execution, beacon ceremonies and candidate selection remain the validators' responsibility. A prepared E+2 candidate list cannot authorize votes at B+1. The returned selection anchor and timestamp allow a reader with the original Iroha block headers to check their correspondence.
+
 ## Modules
 
 - [account_id](src/account_id.spec.mkt) · [implementation](src/account_id.mkt)
@@ -12,6 +18,7 @@ Only the deployment, authority, signature and top-level field boundaries are int
 - [block_header](src/block_header.spec.mkt) · [implementation](src/block_header.mkt)
 - [block_entries](src/block_entries.spec.mkt) · [implementation](src/block_entries.mkt)
 - [block_wire](src/block_wire.spec.mkt) · [implementation](src/block_wire.mkt)
+- [epoch_boundary](src/epoch_boundary.spec.mkt) · [implementation](src/epoch_boundary.mkt)
 
 ## Use with Kamotsu
 
@@ -27,14 +34,18 @@ git clone https://github.com/soramitsu/makoto-hex.git hex
 git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
 git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_base
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
+git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-sha2.git sha2
+git clone https://github.com/soramitsu/makoto-sha3.git sha3
 git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
 git clone https://github.com/soramitsu/makoto-iroha-data-model.git iroha_data_model
 kamotsu --package iroha_data_model check
 kamotsu --package iroha_data_model test
 kamotsu --package iroha_data_model/conformance build
 iroha_data_model/conformance/target/debug/verify_transfer
+kamotsu --package iroha_data_model/conformance/epoch build
+python3 iroha_data_model/conformance/epoch/check.py
 ```
 
 A sibling application can import the package from its `Kamotsu.toml`.

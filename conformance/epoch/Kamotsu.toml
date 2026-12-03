@@ -1,0 +1,14 @@
+[package]
+name = "epoch_probe"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_data_model = { path = "../.." }
+iroha_sumeragi = { path = "../../../iroha_sumeragi" }
+
+[capabilities]
+io = true

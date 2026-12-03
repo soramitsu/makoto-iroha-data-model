@@ -1,0 +1,83 @@
+// Input is the trusted epoch's context ID, QC result hash, then result preimage.
+// Output is the authenticated successor context and counted BLS roster.
+fn fill(bytes: &mut [u8], used: usize) -> bool
+    uses io
+{
+    let mut n: usize = 0;
+    while n < used
+        decreases used - n
+    {
+        let byte = match read_byte() {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        bytes[n] = byte;
+        n += 1;
+    }
+    true
+}
+
+fn emit(bytes: &[u8], used: usize)
+    uses io
+{
+    let mut n: usize = 0;
+    while n < used
+        decreases used - n
+    {
+        print_str(" ");
+        print_uint(bytes[n] as u64);
+        n += 1;
+    }
+}
+
+fn probe(data: &mut [u8]) -> u8
+    uses io
+{
+    let mut id = [0u8; 32];
+    let mut r = [0u8; 32];
+    let mut size = [0u8; 4];
+    let got_id = fill(&mut id, 32);
+    let got_r = fill(&mut r, 32);
+    if !got_id || !got_r {
+        return 2;
+    }
+    let got_size = fill(&mut size, 4);
+    if !got_size {
+        return 2;
+    }
+    let used = (size[0] as usize)
+        | ((size[1] as usize) << 8)
+        | ((size[2] as usize) << 16)
+        | ((size[3] as usize) << 24);
+    if used > data.len() {
+        return 2;
+    }
+    let got_body = fill(&mut data, used);
+    if !got_body {
+        return 2;
+    }
+    let ctx = sumeragi::Context { instance: [1u8; 32], epoch: 0, epoch_context: id, height: 3 };
+    match epoch_boundary::successor(&data, used, &r, ctx) {
+        Some(s) => {
+            if s.first != 4 || s.last != 13 || s.epoch != 1 || s.seats != 4 || s.key_bytes != 204 {
+                return 3;
+            }
+            if s.timestamp_ms != 42 || (s.selection_anchor[31] & 1) == 0 {
+                return 3;
+            }
+            emit(&s.context, 32);
+            emit(&s.keys, s.key_bytes);
+            0
+        }
+        None => 1,
+    }
+}
+
+fn main() -> u8
+    uses io
+{
+    let status = probe(&mut scratch_bytes(65536));
+    status
+}

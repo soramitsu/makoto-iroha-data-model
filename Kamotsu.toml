@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["account_id", "signed_payload", "transaction", "block_header", "block_entries", "block_wire"]
+modules = ["account_id", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary"]
 
 [dependencies]
 blake2 = { path = "../blake2" }
@@ -16,3 +16,6 @@ hex = { path = "../hex" }
 iroha_crypto = { path = "../iroha_crypto" }
 iroha_model_base = { path = "../iroha_model_base" }
 ed25519_dalek = { path = "../ed25519_dalek" }
+sha2 = { path = "../sha2" }
+sha3 = { path = "../sha3" }
+iroha_sumeragi = { path = "../iroha_sumeragi" }

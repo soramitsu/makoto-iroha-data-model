@@ -1,0 +1,718 @@
+use payload::Span;
+use payload::Layout;
+use sha3::Algorithm;
+
+#[derive(Copy)]
+struct Reader {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn read(s: Span) -> Reader {
+    Reader { at: s.start, end: s.end, ok: s.start <= s.end }
+}
+fn done(r: &Reader) -> bool {
+    r.ok && r.at == r.end
+}
+
+fn field(d: &[u8], r: &mut Reader) -> Span {
+    if r.ok {
+        match payload::read_field(&d, r.at, r.end, Layout::Compact) {
+            Some(s) => {
+                r.at = s.end;
+                return s;
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    Span { start: 0, end: 0 }
+}
+
+fn raw_word(d: &[u8], r: &mut Reader, n: usize) -> u64 {
+    if r.ok {
+        match payload::read_word(&d, r.at, r.end, n) {
+            Some(w) => {
+                r.at = w.next;
+                return w.value;
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    0
+}
+
+fn number(d: &[u8], r: &mut Reader, n: usize) -> u64 {
+    let s = field(&d, &mut r);
+    if s.end - s.start != n {
+        r.ok = false;
+        return 0;
+    }
+    let mut w = read(s);
+    let v = raw_word(&d, &mut w, n);
+    v
+}
+
+fn hash(d: &[u8], r: &mut Reader) -> [u8; 32] {
+    let s = field(&d, &mut r);
+    let mut out = [0u8; 32];
+    if s.end - s.start != 32 {
+        r.ok = false;
+        return out;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[i] = d[s.start + i];
+        i += 1;
+    }
+    out
+}
+
+fn equal(d: &[u8], a: Span, b: Span) -> bool {
+    let n = a.end - a.start;
+    if n != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if d[a.start + i] != d[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn bigword(d: &[u8], at: usize, n: usize) -> u64 {
+    let mut v: u64 = 0;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        v = (v << 8) | (d[at + i] as u64);
+        i += 1;
+    }
+    v
+}
+
+fn zero(d: &[u8], start: usize, end: usize) -> bool {
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        if d[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn same_bytes(d: &[u8], at: usize, other: &[u8]) -> bool {
+    if at > d.len() || other.len() > d.len() - at {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < other.len()
+        decreases other.len() - i
+    {
+        if d[at + i] != other[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn valid_x(d: &[u8], h: u64) -> bool {
+    let magic = b"SCCP/FINALITY/V1";
+    if !same_bytes(&d, 0, &magic) || h == 0 || bigword(&d, 48, 8) != h {
+        return false;
+    }
+    let flags = d[64];
+    if flags == 0 {
+        return zero(&d, 65, 221);
+    }
+    if (flags != 1 && flags != 3) || bigword(&d, 141, 8) == 0 || zero(&d, 149, 181) {
+        return false;
+    }
+    let count = bigword(&d, 65, 4);
+    let size = bigword(&d, 101, 8);
+    if count > 512
+        || (count == 0) != zero(&d, 69, 101)
+        || size > 4294967296u64
+        || (size == 0) != zero(&d, 109, 141) {
+        return false;
+    }
+    let ms = bigword(&d, 181, 8);
+    if flags == 1 {
+        return ms == 0 && zero(&d, 189, 221);
+    }
+    ms > 0
+        && ms <= 2592000000u64
+        && !zero(&d, 189, 221)
+        && h != u64::MAX
+        && bigword(&d, 141, 8) != u64::MAX
+}
+
+fn feed(state: &mut blake2::Stream, d: &[u8], start: usize, end: usize) {
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        let ok = blake2::push(&mut state, d[i]);
+        assert ok;
+        i += 1;
+    }
+}
+
+fn result_matches(d: &[u8], n: usize, expected: &[u8; 32]) -> bool {
+    let body_tag = b"iroha/sumeragi/result-body/v1";
+    let mut s = blake2::start();
+    feed(&mut s, &body_tag, 0, body_tag.len());
+    feed(&mut s, &d, 221, n);
+    let mut body = blake2::finish(&s);
+    body[31] |= 1;
+    let result_tag = b"iroha/sumeragi/result/v1";
+    let mut transcript = [0u8; 277];
+    let mut i: usize = 0;
+    while i < 24
+        decreases 24 - i
+    {
+        transcript[i] = result_tag[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 221
+        decreases 221 - i
+    {
+        transcript[i + 24] = d[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        transcript[i + 245] = body[i];
+        i += 1;
+    }
+    let got = sha2::digest(&transcript);
+    same_bytes(&got, 0, &expected)
+}
+
+// Context identity uses its own canonical root frame, including its root schema and CRC.
+fn context_hash(d: &[u8], s: Span) -> Option<[u8; 32]> {
+    // A 31-seat V1 context contains at most 31 original key/PoP pairs and the
+    // fixed layout, authorization and leader seed. Its canonical frame fits 8 KiB.
+    let mut bytes = [0u8; 8192];
+    let n = s.end - s.start;
+    if n > bytes.len() - 40 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[40 + i] = d[s.start + i];
+        i += 1;
+    }
+    let name = b"iroha_data_model::sumeragi::epoch::ValidatorEpochContextV1";
+    let schema = sha256::schema_hash(&name);
+    let sealed = frame::seal_frame(&mut bytes, &schema, Layout::Compact, 8, 40 + n);
+    if sealed != Some(40 + n) {
+        return None;
+    }
+    let tag = b"iroha:native-validator-epoch:v1";
+    let mut state = blake2::start();
+    feed(&mut state, &tag, 0, tag.len());
+    let ok = blake2::push(&mut state, 0);
+    assert ok;
+    feed(&mut state, &bytes, 0, 40 + n);
+    let mut got = blake2::finish(&state);
+    got[31] |= 1;
+    Some(got)
+}
+
+#[derive(Copy)]
+struct Authorization {
+    epoch: u64,
+    first: u64,
+    last: u64,
+    generation: u64,
+    network: [u8; 32],
+    authority: [u8; 32],
+    previous: [u8; 32],
+    transition: [u8; 32],
+    decision: u8,
+    installed: u8,
+    session: [u8; 32],
+    transcript: [u8; 32],
+}
+
+fn valid_auth(a: &Authorization) -> bool {
+    let z = [0u8; 32];
+    if a.network == z
+        || a.authority == z
+        || a.first == 0
+        || a.last < a.first
+        || a.last - a.first < 2 {
+        return false;
+    }
+    if a.decision == 0 {
+        return a.epoch == 0
+            && a.generation == 0
+            && a.first == 1
+            && a.previous == z
+            && a.transition == z
+            && a.installed == 0;
+    }
+    if a.epoch == 0
+        || a.first == 1
+        || a.previous == z
+        || a.installed != 1
+        || a.session == z
+        || a.transcript == z {
+        return false;
+    }
+    (a.decision == 2) == (a.transition == z)
+}
+
+fn authorization(d: &[u8], s: Span) -> Option<Authorization> {
+    let mut r = read(s);
+    let version = number(&d, &mut r, 2);
+    let network = hash(&d, &mut r);
+    let epoch = number(&d, &mut r, 8);
+    let first = number(&d, &mut r, 8);
+    let last = number(&d, &mut r, 8);
+    let generation = number(&d, &mut r, 8);
+    let authority = hash(&d, &mut r);
+    let b = field(&d, &mut r);
+    let previous = hash(&d, &mut r);
+    let transition = hash(&d, &mut r);
+    let decision = number(&d, &mut r, 4);
+    if version != 1 || !done(&r) || decision > 3 {
+        return None;
+    }
+    let mut br = read(b);
+    let installed = raw_word(&d, &mut br, 4);
+    let mut session = [0u8; 32];
+    let mut transcript = [0u8; 32];
+    if installed == 1 {
+        let b = field(&d, &mut br);
+        let mut c = read(b);
+        session = hash(&d, &mut c);
+        transcript = hash(&d, &mut c);
+        if !done(&c) {
+            return None;
+        }
+    }
+    if !done(&br) || installed > 1 {
+        return None;
+    }
+    let a = Authorization {
+        network: network,
+        epoch: epoch,
+        first: first,
+        last: last,
+        generation: generation,
+        authority: authority,
+        previous: previous,
+        transition: transition,
+        decision: decision as u8,
+        installed: installed as u8,
+        session: session,
+        transcript: transcript,
+    };
+    if !valid_auth(&a) {
+        return None;
+    }
+    Some(a)
+}
+
+fn word_bytes(word: u64) -> [u8; 8] {
+    let mut b = [0u8; 8];
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        b[i] = ((word >> ((8 * i) as u32)) & 255) as u8;
+        i += 1;
+    }
+    b
+}
+
+fn auth_id(a: &Authorization) -> [u8; 32] {
+    let tag = b"iroha:validator-epoch-authorization:v1";
+    let version = [0u8, 1, 0];
+    let mut s = sha2::new();
+    sha2::update(&mut s, &tag);
+    sha2::update(&mut s, &version);
+    sha2::update(&mut s, &a.network);
+    let e = word_bytes(a.epoch);
+    let f = word_bytes(a.first);
+    let l = word_bytes(a.last);
+    let g = word_bytes(a.generation);
+    sha2::update(&mut s, &e);
+    sha2::update(&mut s, &f);
+    sha2::update(&mut s, &l);
+    sha2::update(&mut s, &g);
+    sha2::update(&mut s, &a.authority);
+    let binding = [a.installed];
+    sha2::update(&mut s, &binding);
+    sha2::update(&mut s, &a.session);
+    sha2::update(&mut s, &a.transcript);
+    sha2::update(&mut s, &a.previous);
+    sha2::update(&mut s, &a.transition);
+    let decision = [a.decision];
+    sha2::update(&mut s, &decision);
+    sha2::finalize(&s)
+}
+
+#[derive(Copy)]
+struct Epoch {
+    authority: Authorization,
+    layout: Span,
+    roster: Span,
+}
+
+fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
+    let mut r = read(s);
+    let layout = field(&d, &mut r);
+    let version = number(&d, &mut r, 2);
+    let net = hash(&d, &mut r);
+    let mode = number(&d, &mut r, 4);
+    let auth = field(&d, &mut r);
+    let roster = field(&d, &mut r);
+    let seed = hash(&d, &mut r);
+    if !done(&r) || version != 1 || mode != 1 || seed == [0u8; 32] {
+        return None;
+    }
+    let a = match authorization(&d, auth) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if a.network != net {
+        return None;
+    }
+    Some(Epoch { authority: a, layout: layout, roster: roster })
+}
+
+fn related(d: &[u8], a: &Epoch, b: &Epoch) -> bool {
+    let x = a.authority;
+    let y = b.authority;
+    if x.epoch == u64::MAX
+        || x.last == u64::MAX
+        || y.epoch != x.epoch + 1
+        || y.first != x.last + 1
+        || y.previous != auth_id(&x)
+        || x.network != y.network
+        || !equal(&d, a.layout, b.layout) {
+        return false;
+    }
+    if y.decision == 1 {
+        return x.generation != u64::MAX
+            && y.generation == x.generation + 1
+            && y.authority != x.authority;
+    }
+    (y.decision == 2 || y.decision == 3)
+        && y.generation == x.generation
+        && y.authority == x.authority
+        && equal(&d, a.roster, b.roster)
+        && (x.installed == 0 || (x.session == y.session && x.transcript == y.transcript))
+}
+
+#[derive(Copy)]
+struct Roster {
+    keys: [u8; 1554],
+    proofs: [u8; 2976],
+    count: usize,
+    root: [u8; 32],
+}
+
+fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
+    let mut r = read(e.roster);
+    let count = raw_word(&d, &mut r, 8);
+    if !r.ok || count > 31 || !sumeragi::global_size(count as usize) {
+        return None;
+    }
+    let n = count as usize;
+    let mut keys = [0u8; 1554];
+    keys[3] = n as u8;
+    let mut proofs = [0u8; 2976];
+    let gen_tag = b"iroha:validator-generation:v1";
+    let version = [0u8, 1, 0];
+    let mut g = sha2::new();
+    sha2::update(&mut g, &gen_tag);
+    sha2::update(&mut g, &version);
+    sha2::update(&mut g, &e.authority.network);
+    let gen = word_bytes(e.authority.generation);
+    sha2::update(&mut g, &gen);
+    let length = [n as u8, 0, 0, 0];
+    sha2::update(&mut g, &length);
+    let root_tag = b"SCCP/COMMITTEE/V1";
+    let mut k = sha3::new(Algorithm::Keccak256);
+    sha3::update(&mut k, &root_tag);
+    let length = [n as u8];
+    sha3::update(&mut k, &length);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let m = field(&d, &mut r);
+        let mut member = read(m);
+        let peer = field(&d, &mut member);
+        let possession = field(&d, &mut member);
+        if !done(&member) {
+            return None;
+        }
+        let mut pr = read(peer);
+        let p = field(&d, &mut pr);
+        if !done(&pr) {
+            return None;
+        }
+        let mut p = read(p);
+        let key_len = raw_word(&d, &mut p, 8);
+        let alg = number(&d, &mut p, 1);
+        if key_len != 49 || alg != 2 {
+            return None;
+        }
+        let off = 4 + 50 * i;
+        keys[off + 1] = 48;
+        let mut key = [0u8; 48];
+        let mut j: usize = 0;
+        while j < 48
+            decreases 48 - j
+        {
+            let b = number(&d, &mut p, 1);
+            key[j] = b as u8;
+            keys[off + 2 + j] = b as u8;
+            j += 1;
+        }
+        if !done(&p) {
+            return None;
+        }
+        let mut pr = read(possession);
+        let len = raw_word(&d, &mut pr, 8);
+        if !pr.ok || len != 96 || pr.end - pr.at != 96 {
+            return None;
+        }
+        j = 0;
+        while j < 96
+            decreases 96 - j
+        {
+            proofs[i * 96 + j] = d[pr.at + j];
+            j += 1;
+        }
+        sha2::update(&mut g, &key);
+        sha3::update(&mut k, &key);
+        i += 1;
+    }
+    if !done(&r) || sha2::finalize(&g) != e.authority.authority {
+        return None;
+    }
+    let mut root = [0u8; 32];
+    let ok = sha3::finalize(&k, &mut root);
+    if !ok {
+        return None;
+    }
+    Some(Roster { keys: keys, proofs: proofs, count: n, root: root })
+}
+
+fn ready(d: &[u8], s: Span, h: u64) -> bool {
+    let mut r = read(s);
+    let tag = raw_word(&d, &mut r, 4);
+    let height = number(&d, &mut r, 8);
+    let p = field(&d, &mut r);
+    if !done(&r) || tag != 0 || height != h {
+        return false;
+    }
+    let mut q = read(p);
+    let cadence = number(&d, &mut q, 8);
+    let retry = number(&d, &mut q, 8);
+    let execution = number(&d, &mut q, 8);
+    let apply = number(&d, &mut q, 8);
+    let max_bytes = number(&d, &mut q, 4);
+    let epoch_length = number(&d, &mut q, 8);
+    done(&q) && retry > 0 && cadence <= retry && max_bytes <= 16777216
+}
+
+fn option_shape(d: &[u8], s: Span) -> bool {
+    let mut r = read(s);
+    let tag = raw_word(&d, &mut r, 1);
+    if tag == 1 {
+        let nested = field(&d, &mut r);
+        if nested.start == nested.end {
+            return false;
+        }
+    }
+    tag <= 1 && done(&r)
+}
+
+fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor> {
+    let h = incumbent.height;
+    let mut r = read(s);
+    let height = number(&d, &mut r, 8);
+    let execution = field(&d, &mut r);
+    let schedule = field(&d, &mut r);
+    let beacon = field(&d, &mut r);
+    let lanes = field(&d, &mut r);
+    // The observer authenticates the full result bytes but executes no World transitions.
+    if !done(&r)
+        || execution.start == execution.end
+        || lanes.start == lanes.end
+        || height != h
+        || !option_shape(&d, beacon) {
+        return None;
+    }
+    let mut sr = read(schedule);
+    let at = number(&d, &mut sr, 8);
+    let current = field(&d, &mut sr);
+    let bound = field(&d, &mut sr);
+    let one = field(&d, &mut sr);
+    let two = field(&d, &mut sr);
+    if !done(&sr) || at != h || !ready(&d, one, h + 1) || !ready(&d, two, h + 2) {
+        return None;
+    }
+    let mut opt = read(bound);
+    let tag = raw_word(&d, &mut opt, 1);
+    let content = field(&d, &mut opt);
+    if !done(&opt) || tag != 1 {
+        return None;
+    }
+    let mut b = read(content);
+    let version = number(&d, &mut b, 2);
+    let end_height = number(&d, &mut b, 8);
+    let parent = hash(&d, &mut b);
+    let anchor = hash(&d, &mut b);
+    let next = field(&d, &mut b);
+    let preparation = field(&d, &mut b);
+    if !done(&b)
+        || version != 1
+        || end_height != h
+        || parent != incumbent.epoch_context
+        || (anchor[31] & 1) == 0
+        || !option_shape(&d, preparation)
+        || context_hash(&d, current) != Some(parent) {
+        return None;
+    }
+    let a = match epoch(&d, current) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if a.authority.epoch != incumbent.epoch
+        || a.authority.last != h
+        || !same_bytes(&x, 16, &a.authority.network) {
+        return None;
+    }
+    let n = match epoch(&d, next) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !related(&d, &a, &n) {
+        return None;
+    }
+    let id = match context_hash(&d, next) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let members = match roster(&d, &n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if x[64] != 0 {
+        let prior = match roster(&d, &a) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !same_bytes(&x, 149, &prior.root) {
+            return None;
+        }
+        if members.root != prior.root || (x[64] == 3 && !same_bytes(&x, 189, &prior.root)) {
+            if x[64] != 3 || !same_bytes(&x, 189, &members.root) {
+                return None;
+            }
+        }
+    }
+    let expected = Context {
+        instance: incumbent.instance,
+        epoch: n.authority.epoch,
+        epoch_context: id,
+        height: n.authority.first,
+    };
+    let key_bytes = 4 + 50 * members.count;
+    if !qc_wire::admit_roster(
+        expected,
+        &members.keys,
+        key_bytes,
+        &members.proofs,
+        96 * members.count,
+    ) {
+        return None;
+    }
+    Some(Successor {
+        first: n.authority.first,
+        last: n.authority.last,
+        epoch: n.authority.epoch,
+        context: id,
+        selection_anchor: anchor,
+        timestamp_ms: bigword(&x, 56, 8),
+        seats: members.count,
+        keys: members.keys,
+        key_bytes: key_bytes,
+    })
+}
+
+pub fn successor(
+    preimage: &[u8],
+    used: usize,
+    result_hash: &[u8; 32],
+    incumbent: Context,
+) -> Option<Successor> {
+    if used < 261
+        || used > 65536
+        || used > preimage.len()
+        || incumbent.height > u64::MAX - 2
+        || !valid_x(&preimage, incumbent.height)
+        || !result_matches(&preimage, used, &result_hash) {
+        return None;
+    }
+    let mut body = [0u8; 65315];
+    let len = used - 221;
+    let mut i: usize = 0;
+    while i < len
+        decreases len - i
+    {
+        body[i] = preimage[221 + i];
+        i += 1;
+    }
+    let name = b"iroha_data_model::sumeragi_finality::ExecutionResultCommitment";
+    let schema = sha256::schema_hash(&name);
+    let f = match frame::open_frame(&body, len, &schema, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if f.layout != Layout::Compact {
+        return None;
+    }
+    project(&body, Span { start: f.start, end: len }, incumbent, &preimage)
+}
