@@ -1,6 +1,6 @@
 use payload::Layout;
 
-pub fn start() -> Entries {
+pub fn start(deployment: Deployment) -> Entries {
     Entries {
         part: Part::Count,
         count: 0,
@@ -9,6 +9,9 @@ pub fn start() -> Entries {
         left: 0,
         span: 0,
         hash: blake2::start(),
+        deployment: deployment,
+        signed: signed_payload::start(deployment),
+        signature: [0u8; 138],
         tree: iroha_merkle::empty(),
         failed: false,
     }
@@ -16,6 +19,10 @@ pub fn start() -> Entries {
 
 fn complete(e: &mut Entries) -> bool {
     if e.left != 0 || e.count == 0 {
+        return false;
+    }
+    let authentic = signed_payload::verify(&e.signed, &e.signature);
+    if !authentic {
         return false;
     }
     let mut digest = blake2::finish(&e.hash);
@@ -29,8 +36,8 @@ fn complete(e: &mut Entries) -> bool {
     true
 }
 
-// Every nested length is bounded by the enclosing entry. The enum body,
-// trailing option and a present option's value must each exhaust their parent.
+// Every nested length is bounded by the enclosing entry. The enum body
+// and absent multisignature option must each exhaust their parent.
 fn length(e: &mut Entries, byte: u8) -> bool {
     if e.used >= 10 {
         return false;
@@ -58,6 +65,7 @@ fn length(e: &mut Entries, byte: u8) -> bool {
         e.left = n;
         e.span = 4;
         e.hash = blake2::start();
+        e.signed = signed_payload::start(e.deployment);
         e.part = Part::Tag;
         return true;
     }
@@ -66,6 +74,9 @@ fn length(e: &mut Entries, byte: u8) -> bool {
     }
     e.span = n;
     if e.part == Part::SignatureLength {
+        if n != 138 {
+            return false;
+        }
         e.part = Part::Signature;
     } else if e.part == Part::PayloadLength {
         e.part = Part::Payload;
@@ -76,9 +87,10 @@ fn length(e: &mut Entries, byte: u8) -> bool {
         if e.part == Part::EnvelopeLength {
             e.part = Part::SignatureLength;
         } else if e.part == Part::ExtraLength {
+            if n != 1 {
+                return false;
+            }
             e.part = Part::ExtraTag;
-        } else if e.part == Part::InnerLength {
-            e.part = Part::Inner;
         } else {
             return false;
         }
@@ -116,21 +128,23 @@ fn consume(e: &mut Entries, byte: u8) -> bool {
         }
     }
     if e.part == Part::ExtraTag {
-        if byte == 0 {
-            return complete(&mut e);
-        }
-        if byte != 1 {
+        // TODO: verify multisig policies and bundles before accepting a present option.
+        if byte != 0 {
             return false;
         }
-        e.part = Part::InnerLength;
-        return true;
+        return complete(&mut e);
     }
-    if e.part == Part::Tag
-        || e.part == Part::Signature
-        || e.part == Part::Payload
-        || e.part == Part::Inner {
+    if e.part == Part::Tag || e.part == Part::Signature || e.part == Part::Payload {
         if e.span == 0 {
             return false;
+        }
+        if e.part == Part::Signature {
+            e.signature[138 - (e.span as usize)] = byte;
+        } else if e.part == Part::Payload {
+            let ok = signed_payload::push(&mut e.signed, byte);
+            if !ok {
+                return false;
+            }
         }
         e.span -= 1;
         if e.span != 0 {
@@ -140,10 +154,8 @@ fn consume(e: &mut Entries, byte: u8) -> bool {
             e.part = Part::EnvelopeLength;
         } else if e.part == Part::Signature {
             e.part = Part::PayloadLength;
-        } else if e.part == Part::Payload {
-            e.part = Part::ExtraLength;
         } else {
-            return complete(&mut e);
+            e.part = Part::ExtraLength;
         }
         return true;
     }
@@ -172,7 +184,7 @@ pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool {
 
 #[test]
 fn empty_and_partial_counts() {
-    let mut entries = start();
+    let mut entries = start(Deployment { genesis: true, network: [0u8; 32] });
     let mut i: usize = 0;
     while i < 8
         invariant i <= 8
@@ -190,55 +202,19 @@ fn empty_and_partial_counts() {
 }
 
 #[test]
-fn projection_excludes_both_signature_fields() {
-    let preimage = [0u8, 0, 0, 0, 1, 42];
-    let digest = iroha_hash::hash_bytes(&preimage);
-    let mut tree = iroha_merkle::empty();
-    let added = iroha_merkle::append(&mut tree, &digest);
-    let expected = iroha_merkle::root(&tree);
-    let mut data = [1u8, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 8, 1, 99, 1, 42, 3, 1, 1, 55];
-    let mut case: usize = 0;
-    while case < 7
-        invariant case <= 7
-        decreases 7 - case
+fn truncated_signature_fails_permanently() {
+    let data = [1u8, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 6, 1];
+    let mut entries = start(Deployment { genesis: true, network: [0u8; 32] });
+    let mut i: usize = 0;
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
     {
-        if case == 1 {
-            data[15] = 5;
-            data[21] = 7;
-        }
-        if case == 2 {
-            data[17] = 41;
-        }
-        if case == 3 {
-            data[17] = 42;
-            data[20] = 2;
-        }
-        if case == 4 {
-            data[20] = 1;
-            data[9] = 3;
-        }
-        if case == 5 {
-            data[9] = 0;
-            data[0] = 2;
-        }
-        if case == 6 {
-            data[0] = 1;
-            data[13] = 7;
-        }
-        let mut entries = start();
-        let mut i: usize = 0;
-        while i < data.len()
-            invariant i <= data.len()
-            decreases data.len() - i
-        {
-            let accepted = push(&mut entries, data[i]);
-            if case < 3 {
-                assert accepted;
-            }
-            i += 1;
-        }
-        let ok = matches_root(&entries, expected);
-        assert added && ok == (case < 2);
-        case += 1;
+        let ok = push(&mut entries, data[i]);
+        assert ok == (i + 1 < data.len());
+        i += 1;
     }
+    let more = push(&mut entries, 0);
+    let valid = matches_root(&entries, None);
+    assert !more && !valid;
 }

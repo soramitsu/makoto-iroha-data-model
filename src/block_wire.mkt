@@ -1,6 +1,6 @@
 use payload::Layout;
 
-pub fn begin(prefix: &[u8]) -> Option<Decoder> {
+pub fn begin(prefix: &[u8], deployment: Deployment) -> Option<Decoder> {
     if prefix.len() != 41 || prefix[0] != 1 {
         return None;
     }
@@ -35,7 +35,7 @@ pub fn begin(prefix: &[u8]) -> Option<Decoder> {
         prefix: [0u8; 11],
         header: [0u8; 512],
         header_len: 0,
-        entries: block_entries::start(),
+        entries: block_entries::start(deployment),
         bundle: blake2::start(),
         in_bundle: false,
         failed: false,
@@ -279,7 +279,7 @@ fn truncation_and_sticky_refusal() {
         prefix[i + 1] = frame_bytes[i];
         i += 1;
     }
-    let mut d = match begin(&prefix) {
+    let mut d = match begin(&prefix, Deployment { genesis: true, network: [0u8; 32] }) {
         Some(value) => value,
         None => {
             assert false;
@@ -293,7 +293,7 @@ fn truncation_and_sticky_refusal() {
     let again = push(&mut d, 0);
     let bad = finish(&d);
     prefix[0] = 2;
-    let version = begin(&prefix);
+    let version = begin(&prefix, Deployment { genesis: true, network: [0u8; 32] });
     assert sealed == Some(43) && left == 3 && incomplete == None;
     assert first && !overlong && !again && bad == None && version == None;
 }

@@ -29,3 +29,7 @@ pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize>;
 /// Compare the first field of a framed payload with a canonical NetworkId literal.
 /// The genesis marker never matches an ordinary deployment. Other fields remain unchecked.
 pub fn matches_network(data: &[u8], expected: &[u8]) -> bool;
+
+/// Authenticate one compact, single-Ed25519 SignedTransaction for an ordinary
+/// deployment. The network is the pinned genesis hash. This does not execute it.
+pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool;

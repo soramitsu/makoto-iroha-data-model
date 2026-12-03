@@ -1,0 +1,157 @@
+use payload::Layout;
+
+pub fn ed25519_key(data: &[u8], used: usize) -> Option<[u8; 32]> {
+    let controller = match payload::read_tag(&data, 0, used, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if controller.value != 0 {
+        return None;
+    }
+    // Single(PublicKey) and PeerId each wrap exactly one PublicKey field.
+    peer_id::ed25519_key(&data, controller.next, used)
+}
+
+#[test]
+fn rust_transaction_authority() {
+    // Authority from fixtures/norito_rpc/transaction_fixtures.manifest.json.
+    let mut wire = [
+        0u8,
+        0,
+        0,
+        0,
+        74,
+        33,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        31,
+        1,
+        133,
+        1,
+        127,
+        1,
+        233,
+        1,
+        128,
+        1,
+        82,
+        1,
+        74,
+        1,
+        46,
+        1,
+        228,
+        1,
+        254,
+        1,
+        101,
+        1,
+        229,
+        1,
+        211,
+        1,
+        70,
+        1,
+        247,
+        1,
+        170,
+        1,
+        173,
+        1,
+        203,
+        1,
+        99,
+        1,
+        106,
+        1,
+        100,
+        1,
+        15,
+        1,
+        29,
+        1,
+        25,
+        1,
+        29,
+        1,
+        28,
+        1,
+        110,
+        1,
+        21,
+        1,
+        134,
+        1,
+        7,
+        1,
+        186,
+        1,
+        30,
+        255,
+    ];
+    let expected = [
+        31u8,
+        133,
+        127,
+        233,
+        128,
+        82,
+        74,
+        46,
+        228,
+        254,
+        101,
+        229,
+        211,
+        70,
+        247,
+        170,
+        173,
+        203,
+        99,
+        106,
+        100,
+        15,
+        29,
+        25,
+        29,
+        28,
+        110,
+        21,
+        134,
+        7,
+        186,
+        30,
+    ];
+    let decoded = ed25519_key(&wire, 79);
+    assert decoded == Some(expected);
+    let mut n: usize = 0;
+    while n < 79
+        invariant n <= 79
+        decreases 79 - n
+    {
+        let short = ed25519_key(&wire, n);
+        assert short == None;
+        n += 1;
+    }
+    let trailing = ed25519_key(&wire, 80);
+    let past_end = ed25519_key(&wire, 81);
+    assert trailing == None && past_end == None;
+    wire[0] = 1;
+    let multisig = ed25519_key(&wire, 79);
+    assert multisig == None;
+    wire[0] = 0;
+    wire[3] = 1;
+    let unknown = ed25519_key(&wire, 79);
+    assert unknown == None;
+}

@@ -1,0 +1,11 @@
+[package]
+name = "verify_transfer"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_data_model = { path = ".." }
+norito = { path = "../../norito" }

@@ -1,0 +1,28 @@
+use blake2::Stream;
+
+/// Only the first block accepts the genesis signing domain.
+#[derive(Copy)]
+pub struct Deployment {
+    pub genesis: bool,
+    pub network: [u8; 32],
+}
+
+/// Compact TransactionPayload. Retain the authority and stream all nine fields.
+#[derive(Copy)]
+pub struct Verifier {
+    deployment: Deployment,
+    hash: Stream,
+    authority: [u8; 79],
+    prefix: [u8; 10],
+    used: usize,
+    field: usize,
+    left: u64,
+    failed: bool,
+}
+
+pub fn start(deployment: Deployment) -> Verifier;
+pub fn push(v: &mut Verifier, byte: u8) -> bool;
+
+/// Check the compact TransactionSignature over the marked bare payload digest.
+/// This authenticates bytes. Instruction semantics and permissions are separate.
+pub fn verify(v: &Verifier, signature: &[u8]) -> bool;

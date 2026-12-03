@@ -1,3 +1,4 @@
+use signed_payload::Deployment;
 use hex::LetterCase;
 use payload::Layout;
 use payload::Span;
@@ -361,4 +362,67 @@ fn ordinary_network_excludes_genesis_and_unmarked_hashes() {
     let zero_literal = b"hash:0000000000000000000000000000000000000000000000000000000000000000#D52F";
     let invalid = network_literal_matches(&unmarked, &zero_literal);
     assert made == Some(45) && !matched && !invalid;
+}
+
+pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool {
+    let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let schema = sha256::schema_hash(&name);
+    let view = match frame::open_frame(&envelope, envelope.len(), &schema, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if view.layout != Layout::Compact {
+        return false;
+    }
+    let sig = match payload::read_field(&envelope, view.start, envelope.len(), view.layout) {
+        Some(s) => s,
+        None => {
+            return false;
+        }
+    };
+    if sig.end - sig.start != 138 {
+        return false;
+    }
+    let body = match embedded_payload(&envelope, view.start, view.layout) {
+        Some(s) => s,
+        None => {
+            return false;
+        }
+    };
+    // The parsed trailing option must be absent for a single authority.
+    if envelope.len() - body.end != 2 || envelope[body.end + 1] != 0 {
+        return false;
+    }
+    let mut signature = [0u8; 138];
+    let mut i: usize = 0;
+    while i < 138
+        invariant i <= 138
+        decreases 138 - i
+    {
+        signature[i] = envelope[sig.start + i];
+        i += 1;
+    }
+    let d = Deployment { genesis: false, network: network };
+    let mut v = signed_payload::start(d);
+    i = body.start;
+    while i < body.end
+        invariant i <= body.end
+        decreases body.end - i
+    {
+        let ok = signed_payload::push(&mut v, envelope[i]);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    signed_payload::verify(&v, &signature)
+}
+
+#[test]
+fn reject_unframed_signature() {
+    let bytes = [0u8; 138];
+    let ok = verify_single(&bytes, [1u8; 32]);
+    assert !ok;
 }

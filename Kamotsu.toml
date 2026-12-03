@@ -7,10 +7,12 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["transaction", "block_header", "block_entries", "block_wire"]
+modules = ["account_id", "signed_payload", "transaction", "block_header", "block_entries", "block_wire"]
 
 [dependencies]
 blake2 = { path = "../blake2" }
 norito = { path = "../norito" }
 hex = { path = "../hex" }
 iroha_crypto = { path = "../iroha_crypto" }
+iroha_model_base = { path = "../iroha_model_base" }
+ed25519_dalek = { path = "../ed25519_dalek" }
