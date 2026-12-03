@@ -1,0 +1,244 @@
+use payload::Layout;
+
+pub fn start() -> Entries {
+    Entries {
+        part: Part::Count,
+        count: 0,
+        prefix: [0u8; 10],
+        used: 0,
+        left: 0,
+        span: 0,
+        hash: blake2::start(),
+        tree: iroha_merkle::empty(),
+        failed: false,
+    }
+}
+
+fn complete(e: &mut Entries) -> bool {
+    if e.left != 0 || e.count == 0 {
+        return false;
+    }
+    let mut digest = blake2::finish(&e.hash);
+    digest[31] |= 1;
+    let ok = iroha_merkle::append(&mut e.tree, &digest);
+    if !ok {
+        return false;
+    }
+    e.count -= 1;
+    e.part = Part::ItemLength;
+    true
+}
+
+// Every nested length is bounded by the enclosing entry. The enum body,
+// trailing option and a present option's value must each exhaust their parent.
+fn length(e: &mut Entries, byte: u8) -> bool {
+    if e.used >= 10 {
+        return false;
+    }
+    e.prefix[e.used] = byte;
+    e.used += 1;
+    if byte >= 128 {
+        return e.used < 10;
+    }
+    let word = match payload::read_length(&e.prefix, 0, e.used, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if word.next != e.used || word.value == 0 {
+        return false;
+    }
+    e.used = 0;
+    let n = word.value;
+    if e.part == Part::ItemLength {
+        if e.count == 0 || n < 5 {
+            return false;
+        }
+        e.left = n;
+        e.span = 4;
+        e.hash = blake2::start();
+        e.part = Part::Tag;
+        return true;
+    }
+    if n > e.left {
+        return false;
+    }
+    e.span = n;
+    if e.part == Part::SignatureLength {
+        e.part = Part::Signature;
+    } else if e.part == Part::PayloadLength {
+        e.part = Part::Payload;
+    } else {
+        if n != e.left {
+            return false;
+        }
+        if e.part == Part::EnvelopeLength {
+            e.part = Part::SignatureLength;
+        } else if e.part == Part::ExtraLength {
+            e.part = Part::ExtraTag;
+        } else if e.part == Part::InnerLength {
+            e.part = Part::Inner;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn consume(e: &mut Entries, byte: u8) -> bool {
+    if e.part == Part::Count {
+        e.count |= (byte as u64) << ((e.used * 8) as u32);
+        e.used += 1;
+        if e.used == 8 {
+            e.used = 0;
+            e.part = Part::ItemLength;
+        }
+        return true;
+    }
+    if e.part == Part::ItemLength {
+        return length(&mut e, byte);
+    }
+    if e.left == 0 {
+        return false;
+    }
+    e.left -= 1;
+    // ExternalEntrypointRef commits to tag zero and the length-prefixed
+    // payload. Both signature containers are outside this projection.
+    // TODO: implement typed sealed and ballot preimages before accepting them.
+    if e.part == Part::Tag && byte != 0 {
+        return false;
+    }
+    if e.part == Part::Tag || e.part == Part::PayloadLength || e.part == Part::Payload {
+        let ok = blake2::push(&mut e.hash, byte);
+        if !ok {
+            return false;
+        }
+    }
+    if e.part == Part::ExtraTag {
+        if byte == 0 {
+            return complete(&mut e);
+        }
+        if byte != 1 {
+            return false;
+        }
+        e.part = Part::InnerLength;
+        return true;
+    }
+    if e.part == Part::Tag
+        || e.part == Part::Signature
+        || e.part == Part::Payload
+        || e.part == Part::Inner {
+        if e.span == 0 {
+            return false;
+        }
+        e.span -= 1;
+        if e.span != 0 {
+            return true;
+        }
+        if e.part == Part::Tag {
+            e.part = Part::EnvelopeLength;
+        } else if e.part == Part::Signature {
+            e.part = Part::PayloadLength;
+        } else if e.part == Part::Payload {
+            e.part = Part::ExtraLength;
+        } else {
+            return complete(&mut e);
+        }
+        return true;
+    }
+    length(&mut e, byte)
+}
+
+pub fn push(entries: &mut Entries, byte: u8) -> bool {
+    if entries.failed {
+        return false;
+    }
+    let ok = consume(&mut entries, byte);
+    entries.failed = !ok;
+    ok
+}
+
+pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool {
+    if entries.failed
+        || entries.part != Part::ItemLength
+        || entries.used != 0
+        || entries.count != 0 {
+        return false;
+    }
+    let actual = iroha_merkle::root(&entries.tree);
+    actual == expected
+}
+
+#[test]
+fn empty_and_partial_counts() {
+    let mut entries = start();
+    let mut i: usize = 0;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let incomplete = matches_root(&entries, None);
+        let ok = push(&mut entries, 0);
+        assert !incomplete && ok;
+        i += 1;
+    }
+    let empty = matches_root(&entries, None);
+    let extra = push(&mut entries, 1);
+    let invalid = matches_root(&entries, None);
+    assert empty && !extra && !invalid;
+}
+
+#[test]
+fn projection_excludes_both_signature_fields() {
+    let preimage = [0u8, 0, 0, 0, 1, 42];
+    let digest = iroha_hash::hash_bytes(&preimage);
+    let mut tree = iroha_merkle::empty();
+    let added = iroha_merkle::append(&mut tree, &digest);
+    let expected = iroha_merkle::root(&tree);
+    let mut data = [1u8, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 8, 1, 99, 1, 42, 3, 1, 1, 55];
+    let mut case: usize = 0;
+    while case < 7
+        invariant case <= 7
+        decreases 7 - case
+    {
+        if case == 1 {
+            data[15] = 5;
+            data[21] = 7;
+        }
+        if case == 2 {
+            data[17] = 41;
+        }
+        if case == 3 {
+            data[17] = 42;
+            data[20] = 2;
+        }
+        if case == 4 {
+            data[20] = 1;
+            data[9] = 3;
+        }
+        if case == 5 {
+            data[9] = 0;
+            data[0] = 2;
+        }
+        if case == 6 {
+            data[0] = 1;
+            data[13] = 7;
+        }
+        let mut entries = start();
+        let mut i: usize = 0;
+        while i < data.len()
+            invariant i <= data.len()
+            decreases data.len() - i
+        {
+            let accepted = push(&mut entries, data[i]);
+            if case < 3 {
+                assert accepted;
+            }
+            i += 1;
+        }
+        let ok = matches_root(&entries, expected);
+        assert added && ok == (case < 2);
+        case += 1;
+    }
+}

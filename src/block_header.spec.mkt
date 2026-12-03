@@ -1,0 +1,15 @@
+/// Header identity and ancestry only. No signature or execution evidence is implied.
+/// A zero parent represents the absent genesis parent. Present hashes are marked.
+#[derive(Copy)]
+pub struct Identity {
+    pub height: u64,
+    /// Zero denotes an absent root. Every present hash carries the low-bit marker.
+    pub entry_root: [u8; 32],
+    pub parent: [u8; 32],
+    pub hash: [u8; 32],
+    pub creation_time_ms: u64,
+    pub view: u64,
+}
+
+/// Decode exactly one compact V1 header and hash its consensus projection.
+pub fn decode(data: &[u8], used: usize) -> Option<Identity>;

@@ -1,0 +1,241 @@
+use payload::Layout;
+
+// The digest contains optional byte arrays (each byte has a field prefix)
+// and three optional u32s. These arrays are not Iroha marked hashes.
+fn confidential(data: &[u8], start: usize, end: usize) -> bool {
+    let mut at = start;
+    let mut i: usize = 0;
+    while i < 5
+        invariant i <= 5
+        decreases 5 - i
+    {
+        let field = match payload::read_field(&data, at, end, Layout::Compact) {
+            Some(f) => f,
+            None => {
+                return false;
+            }
+        };
+        let option = match payload::read_option(&data, field.start, field.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if option.end != field.end {
+            return false;
+        }
+        if option.tag == 1 {
+            if i == 0 || i == 4 {
+                let mut bytes = [0u8; 32];
+                let next = payload::read_array(
+                    &data,
+                    option.start,
+                    option.end,
+                    Layout::Compact,
+                    &mut bytes,
+                );
+                if next != Some(option.end) {
+                    return false;
+                }
+            } else if option.end - option.start != 4 {
+                return false;
+            }
+        }
+        at = field.end;
+        i += 1;
+    }
+    at == end
+}
+
+pub fn decode(data: &[u8], used: usize) -> Option<Identity> {
+    // Three u64s, eight nullable hashes and a bounded five-field digest
+    // occupy fewer than 512 bytes even when every option is present.
+    if used > data.len() || used > 512 {
+        return None;
+    }
+    let mut offsets = [0usize; 13];
+    let mut height: u64 = 0;
+    let mut entry_root = [0u8; 32];
+    let mut parent = [0u8; 32];
+    let mut created: u64 = 0;
+    let mut view: u64 = 0;
+    let mut i: usize = 0;
+    while i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        let f = match payload::read_field(&data, offsets[i], used, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        offsets[i + 1] = f.end;
+        if i == 0 || i == 7 || i == 8 {
+            let word = match payload::read_word(&data, f.start, f.end, 8) {
+                Some(w) => w,
+                None => {
+                    return None;
+                }
+            };
+            if word.next != f.end {
+                return None;
+            }
+            if i == 0 {
+                height = word.value;
+            }
+            if i == 7 {
+                created = word.value;
+            }
+            if i == 8 {
+                view = word.value;
+            }
+        } else {
+            let option = match payload::read_option(&data, f.start, f.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if option.end != f.end {
+                return None;
+            }
+            if i == 1 && ((height == 1) != (option.tag == 0)) {
+                return None;
+            }
+            if option.tag == 1 {
+                if i == 9 {
+                    if !confidential(&data, option.start, option.end) {
+                        return None;
+                    }
+                } else {
+                    if option.end - option.start != 32 || (data[option.end - 1] & 1) == 0 {
+                        return None;
+                    }
+                    if i == 1 || i == 2 {
+                        let mut digest = [0u8; 32];
+                        let mut j: usize = 0;
+                        while j < 32
+                            invariant j <= 32
+                            decreases 32 - j
+                        {
+                            digest[j] = data[option.start + j];
+                            j += 1;
+                        }
+                        if i == 1 {
+                            parent = digest;
+                        } else {
+                            entry_root = digest;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if offsets[12] != used || height == 0 {
+        return None;
+    }
+
+    // BlockHeaderConsensusProjectionV1 starts with a length-prefixed u16.
+    // Its pulse and context precede time, view and the confidential digest.
+    let order = [0usize, 1, 2, 3, 4, 5, 6, 11, 10, 7, 8, 9];
+    let mut projection = [0u8; 515];
+    projection[0] = 2;
+    projection[1] = 1;
+    let mut n: usize = 3;
+    i = 0;
+    while i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        let index = order[i];
+        let mut at = offsets[index];
+        let end = offsets[index + 1];
+        while at < end
+            invariant at <= end
+            decreases end - at
+        {
+            projection[n] = data[at];
+            n += 1;
+            at += 1;
+        }
+        i += 1;
+    }
+    let hash = iroha_hash::hash_prefix(&projection, n);
+    Some(Identity {
+        height: height,
+        entry_root: entry_root,
+        parent: parent,
+        hash: hash,
+        creation_time_ms: created,
+        view: view,
+    })
+}
+
+#[test]
+fn digest_and_genesis_boundaries() {
+    let digest = [1u8, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+    let ok = confidential(&digest, 0, 10);
+    let short = confidential(&digest, 0, 9);
+    assert ok && !short;
+    let mut data = [
+        8u8,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        8,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+    ];
+    let parsed = decode(&data, 45);
+    let values = match parsed {
+        Some(h) => h.height == 1 && h.creation_time_ms == 2 && h.view == 3,
+        None => false,
+    };
+    let extra = decode(&data, 46);
+    data[1] = 2;
+    let missing = decode(&data, 45);
+    data[1] = 0;
+    let zero = decode(&data, 45);
+    assert values && extra == None && missing == None && zero == None;
+}

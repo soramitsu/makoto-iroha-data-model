@@ -1,0 +1,36 @@
+use block_header::Identity;
+use block_entries::Entries;
+use blake2::Stream;
+
+/// Bounded V1 frame walk. Retains the proposal header and incremental commitment state.
+#[derive(Copy)]
+pub struct Decoder {
+    left: usize,
+    expected_crc: u64,
+    crc: u64,
+    field: usize,
+    after_payload: usize,
+    length: usize,
+    position: usize,
+    prefix: [u8; 11],
+    header: [u8; 512],
+    header_len: usize,
+    entries: Entries,
+    bundle: Stream,
+    in_bundle: bool,
+    failed: bool,
+}
+
+/// Accept exactly the version byte and Norito header of a compact SignedBlockWire.
+pub fn begin(prefix: &[u8]) -> Option<Decoder>;
+
+/// Number of payload bytes still required by the outer frame.
+pub fn remaining(d: &Decoder) -> usize;
+
+/// Consume one payload byte. Any refusal permanently invalidates this decoder.
+pub fn push(d: &mut Decoder, byte: u8) -> bool;
+
+/// Check exact field boundaries, option framing, CRC, header projection and external entrypoint root.
+/// Compare direct compact payload hashes for policy, NPoS effects, beacon and execution context.
+/// Signatures, transactions, results and certificates remain unauthenticated.
+pub fn finish(d: &Decoder) -> Option<Identity>;

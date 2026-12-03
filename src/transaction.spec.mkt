@@ -1,0 +1,31 @@
+/// A projection of the nine-field TransactionPayload. The other six fields remain opaque.
+#[derive(Copy)]
+pub struct Timing {
+    pub creation_time_ms: u64,
+    ttl_or_zero: u64,
+    nonce_or_zero: u32,
+}
+
+/// Read timing and nonce from exactly one complete Norito TransactionPayload frame.
+/// This checks the outer layout, field boundaries and the three projected fields.
+pub fn timing(data: &[u8]) -> Option<Timing>;
+
+/// Lifetime in milliseconds, absent when no expiry was supplied.
+pub fn time_to_live_ms(t: &Timing) -> Option<u64>;
+
+/// Optional nonzero transaction nonce.
+pub fn nonce(t: &Timing) -> Option<u32>;
+
+/// Compare the embedded payload bytes with a separately framed payload of the same layout.
+/// Checks all three envelope field boundaries and the multisig option framing.
+/// The signature and multisig contents remain opaque. This does not authenticate the transaction.
+pub fn contains_payload(envelope: &[u8], data: &[u8]) -> bool;
+
+/// Write the V1 external-entrypoint hash preimage for an already canonical compact
+/// payload frame. The caller hashes exactly the returned byte count. This projection
+/// checks framing only. Typed validation and signature verification belong to admission.
+pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize>;
+
+/// Compare the first field of a framed payload with a canonical NetworkId literal.
+/// The genesis marker never matches an ordinary deployment. Other fields remain unchecked.
+pub fn matches_network(data: &[u8], expected: &[u8]) -> bool;

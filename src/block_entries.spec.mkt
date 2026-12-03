@@ -1,0 +1,37 @@
+use blake2::Stream;
+use iroha_merkle::Frontier;
+
+pub enum Part {
+    Count,
+    ItemLength,
+    Tag,
+    EnvelopeLength,
+    SignatureLength,
+    Signature,
+    PayloadLength,
+    Payload,
+    ExtraLength,
+    ExtraTag,
+    InnerLength,
+    Inner,
+}
+
+/// Compact external transaction sequence. Storage is independent of payload size.
+#[derive(Copy)]
+pub struct Entries {
+    part: Part,
+    count: u64,
+    prefix: [u8; 10],
+    used: usize,
+    left: u64,
+    span: u64,
+    hash: Stream,
+    tree: Frontier,
+    failed: bool,
+}
+
+pub fn start() -> Entries;
+pub fn push(entries: &mut Entries, byte: u8) -> bool;
+
+/// Require exact exhaustion and equality to the optional header commitment.
+pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool;

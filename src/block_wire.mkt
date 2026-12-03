@@ -1,0 +1,324 @@
+use payload::Layout;
+
+pub fn begin(prefix: &[u8]) -> Option<Decoder> {
+    if prefix.len() != 41 || prefix[0] != 1 {
+        return None;
+    }
+    let mut header = [0u8; 40];
+    let mut i: usize = 0;
+    while i < 40
+        invariant i <= 40
+        decreases 40 - i
+    {
+        header[i] = prefix[i + 1];
+        i += 1;
+    }
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let frame_header = match frame::inspect_header(&header, &schema) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    if frame_header.layout != Layout::Compact || frame_header.size == 0 {
+        return None;
+    }
+    Some(Decoder {
+        left: frame_header.size,
+        expected_crc: frame_header.checksum,
+        crc: 0,
+        field: 0,
+        after_payload: 0,
+        length: 0,
+        position: 0,
+        prefix: [0u8; 11],
+        header: [0u8; 512],
+        header_len: 0,
+        entries: block_entries::start(),
+        bundle: blake2::start(),
+        in_bundle: false,
+        failed: false,
+    })
+}
+
+pub fn remaining(d: &Decoder) -> usize {
+    d.left
+}
+
+// A present option consists of tag one, the canonical length, and exactly
+// that many bytes. Eleven retained bytes cover the tag and any u64 length.
+fn option_matches(prefix: &[u8; 11], length: usize) -> bool {
+    if length == 0 {
+        return false;
+    }
+    if prefix[0] == 0 {
+        return length == 1;
+    }
+    if prefix[0] != 1 {
+        return false;
+    }
+    let end = if length < 11 { length } else { 11 };
+    match payload::read_length(&prefix, 1, end, Layout::Compact) {
+        Some(w) => w.value == (length - w.next) as u64,
+        None => false,
+    }
+}
+
+// Walk signatures (0), payload container (1), its eight fields (2..9),
+// execution result (10) and commit certificate (11). Every one has a
+// nonempty representation, including absent options and empty sequences.
+fn length_byte(d: &mut Decoder, byte: u8) -> bool {
+    if d.position >= 10 {
+        return false;
+    }
+    d.prefix[d.position] = byte;
+    d.position += 1;
+    if byte >= 128 {
+        return d.position < 10;
+    }
+    let word = match payload::read_length(&d.prefix, 0, d.position, Layout::Compact) {
+        Some(w) => w,
+        None => {
+            return false;
+        }
+    };
+    if word.next != d.position || word.value == 0 || word.value > d.left as u64 {
+        return false;
+    }
+    let n = word.value as usize;
+    d.position = 0;
+    if d.field == 1 {
+        d.after_payload = d.left - n;
+        d.field = 2;
+        return true;
+    }
+    if d.field >= 2 && d.field <= 9 && d.left - n < d.after_payload {
+        return false;
+    }
+    if d.field == 2 {
+        if n > 512 {
+            return false;
+        }
+        d.header_len = n;
+    }
+    if (d.field == 0 || d.field == 3) && n < 8 {
+        return false;
+    }
+    d.length = n;
+    true
+}
+
+// These four fields commit directly to HashOf::new of the present value.
+// DA commitments and pin intents have separate versioned tree projections.
+fn direct_hash_field(field: usize) -> usize {
+    if field == 5 {
+        return 3;
+    }
+    if field == 7 {
+        return 6;
+    }
+    if field == 8 {
+        return 11;
+    }
+    if field == 9 {
+        return 10;
+    }
+    0
+}
+
+fn bundle_byte(d: &mut Decoder, byte: u8) -> bool {
+    if d.position == 0 {
+        d.in_bundle = false;
+        return true;
+    }
+    if d.in_bundle {
+        return blake2::push(&mut d.bundle, byte);
+    }
+    // Skip the option tag and its compact length. option_matches validates
+    // their canonical representation and exact extent when the field ends.
+    if byte < 128 {
+        d.bundle = blake2::start();
+        d.in_bundle = true;
+    }
+    true
+}
+
+fn matches_bundle(d: &Decoder, index: usize) -> bool {
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i <= index && i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        let f = match payload::read_field(&d.header, at, d.header_len, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if i == index {
+            let opt = match payload::read_option(&d.header, f.start, f.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if opt.end != f.end {
+                return false;
+            }
+            if d.prefix[0] == 0 {
+                return opt.tag == 0;
+            }
+            if opt.tag != 1 || opt.end - opt.start != 32 || !d.in_bundle {
+                return false;
+            }
+            let mut digest = blake2::finish(&d.bundle);
+            digest[31] |= 1;
+            let mut j: usize = 0;
+            while j < 32
+                invariant j <= 32
+                decreases 32 - j
+            {
+                if digest[j] != d.header[opt.start + j] {
+                    return false;
+                }
+                j += 1;
+            }
+            return true;
+        }
+        at = f.end;
+        i += 1;
+    }
+    false
+}
+
+fn body_byte(d: &mut Decoder, byte: u8) -> bool {
+    if d.field == 2 {
+        d.header[d.position] = byte;
+    }
+    if d.field == 3 {
+        let ok = block_entries::push(&mut d.entries, byte);
+        if !ok {
+            return false;
+        }
+    }
+    let index = direct_hash_field(d.field);
+    if index != 0 {
+        let ok = bundle_byte(&mut d, byte);
+        if !ok {
+            return false;
+        }
+    }
+    if d.field >= 4 && d.position < 11 {
+        d.prefix[d.position] = byte;
+    }
+    d.position += 1;
+    if d.position != d.length {
+        return true;
+    }
+    if d.field >= 4 && !option_matches(&d.prefix, d.length) {
+        return false;
+    }
+    if index != 0 && !matches_bundle(&d, index) {
+        return false;
+    }
+    if d.field == 9 && d.left != d.after_payload {
+        return false;
+    }
+    d.field += 1;
+    d.position = 0;
+    d.length = 0;
+    true
+}
+
+pub fn push(d: &mut Decoder, byte: u8) -> bool {
+    if d.failed || d.left == 0 || d.field >= 12 {
+        d.failed = true;
+        return false;
+    }
+    d.left -= 1;
+    d.crc = frame::extend_crc(d.crc, byte);
+    let ok = if d.length == 0 { length_byte(&mut d, byte) } else { body_byte(&mut d, byte) };
+    d.failed = !ok;
+    ok
+}
+
+pub fn finish(d: &Decoder) -> Option<Identity> {
+    if d.failed || d.left != 0 || d.field != 12 || d.crc != d.expected_crc {
+        return None;
+    }
+    // TODO: decode typed transactions and results, verify signatures, availability
+    // and the commit certificate against independently authenticated state.
+    let identity = match block_header::decode(&d.header, d.header_len) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    let expected = if identity.entry_root == [0u8; 32] { None } else { Some(identity.entry_root) };
+    if !block_entries::matches_root(&d.entries, expected) {
+        return None;
+    }
+    Some(identity)
+}
+
+#[test]
+fn truncation_and_sticky_refusal() {
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let mut frame_bytes = [0u8; 43];
+    let sealed = frame::seal_frame(&mut frame_bytes, &schema, Layout::Compact, 8, 43);
+    let mut prefix = [0u8; 41];
+    prefix[0] = 1;
+    let mut i: usize = 0;
+    while i < 40
+        invariant i <= 40
+        decreases 40 - i
+    {
+        prefix[i + 1] = frame_bytes[i];
+        i += 1;
+    }
+    let mut d = match begin(&prefix) {
+        Some(value) => value,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let left = remaining(&d);
+    let incomplete = finish(&d);
+    let first = push(&mut d, 129);
+    let overlong = push(&mut d, 0);
+    let again = push(&mut d, 0);
+    let bad = finish(&d);
+    prefix[0] = 2;
+    let version = begin(&prefix);
+    assert sealed == Some(43) && left == 3 && incomplete == None;
+    assert first && !overlong && !again && bad == None && version == None;
+}
+
+#[test]
+fn exact_option_span() {
+    let mut bytes = [0u8; 11];
+    let absent = option_matches(&bytes, 1);
+    let extra = option_matches(&bytes, 2);
+    bytes[0] = 1;
+    bytes[1] = 128;
+    bytes[2] = 1;
+    let present = option_matches(&bytes, 131);
+    let short = option_matches(&bytes, 130);
+    assert absent && !extra && present && !short;
+}
+
+#[test]
+fn direct_commitments_follow_header_order() {
+    let policies = direct_hash_field(5);
+    let effects = direct_hash_field(7);
+    let beacon = direct_hash_field(8);
+    let context = direct_hash_field(9);
+    let commitments = direct_hash_field(4);
+    let intents = direct_hash_field(6);
+    assert policies == 3 && effects == 6 && beacon == 11 && context == 10;
+    assert commitments == 0 && intents == 0;
+}

@@ -1,0 +1,364 @@
+use hex::LetterCase;
+use payload::Layout;
+use payload::Span;
+
+fn optional_nonzero(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    layout: Layout,
+    width: usize,
+) -> Option<u64> {
+    let field = match payload::read_option(&data, start, end, layout) {
+        Some(value) => value,
+        None => {
+            return None;
+        }
+    };
+    if field.end != end {
+        return None;
+    }
+    // Zero denotes an absent option internally. A present zero must be rejected.
+    if field.tag == 0 {
+        return Some(0);
+    }
+    match payload::read_nonzero(&data, field.start, field.end, width) {
+        Some(word) => if word.next == end { Some(word.value) } else { None },
+        None => None,
+    }
+}
+
+fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
+    let mut at = start;
+    let mut created: u64 = 0;
+    let mut ttl: u64 = 0;
+    let mut nonce: u32 = 0;
+    let mut index: usize = 0;
+    while index < 9
+        invariant index <= 9
+        decreases 9 - index
+    {
+        let field = match payload::read_field(&data, at, data.len(), layout) {
+            Some(span) => span,
+            None => {
+                return None;
+            }
+        };
+        if index == 2 {
+            let word = match payload::read_word(&data, field.start, field.end, 8) {
+                Some(value) => value,
+                None => {
+                    return None;
+                }
+            };
+            if word.next != field.end {
+                return None;
+            }
+            created = word.value;
+        }
+        if index == 4 {
+            let value = match optional_nonzero(&data, field.start, field.end, layout, 8) {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            };
+            ttl = value;
+        }
+        if index == 5 {
+            let value = match optional_nonzero(&data, field.start, field.end, layout, 4) {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            };
+            nonce = value as u32;
+        }
+        at = field.end;
+        index += 1;
+    }
+    if at != data.len() {
+        return None;
+    }
+    Some(Timing { creation_time_ms: created, ttl_or_zero: ttl, nonce_or_zero: nonce })
+}
+
+pub fn timing(data: &[u8]) -> Option<Timing> {
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    match frame::open_frame(&data, data.len(), &schema, 8) {
+        Some(view) => timing_fields(&data, view.start, view.layout),
+        None => None,
+    }
+}
+
+pub fn time_to_live_ms(t: &Timing) -> Option<u64> {
+    if t.ttl_or_zero == 0 { None } else { Some(t.ttl_or_zero) }
+}
+
+pub fn nonce(t: &Timing) -> Option<u32> {
+    if t.nonce_or_zero == 0 { None } else { Some(t.nonce_or_zero) }
+}
+
+#[test]
+fn projected_options() {
+    let absent = Timing { creation_time_ms: 7, ttl_or_zero: 0, nonce_or_zero: 0 };
+    let present = Timing { creation_time_ms: 8, ttl_or_zero: 1, nonce_or_zero: 4294967295 };
+    let a = time_to_live_ms(&absent);
+    let b = nonce(&absent);
+    let c = time_to_live_ms(&present);
+    let d = nonce(&present);
+    assert a == None && b == None && c == Some(1) && d == Some(4294967295);
+}
+
+#[test]
+fn option_boundaries() {
+    let input = [0u8, 1, 4, 0, 0, 0, 0];
+    let absent = optional_nonzero(&input, 0, 1, Layout::Compact, 4);
+    let extra = optional_nonzero(&input, 0, 2, Layout::Compact, 4);
+    let zero = optional_nonzero(&input, 1, 7, Layout::Compact, 4);
+    assert absent == Some(0) && extra == None && zero == None;
+}
+
+#[test]
+fn field_count_and_frame_identity() {
+    // Opaque fields can be empty in this projection test.
+    let data = [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+    let bare = timing(&data);
+    let ok = timing_fields(&data, 0, Layout::Compact);
+    let missing = timing_fields(&data, 1, Layout::Compact);
+    let extra = [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
+    let trailing = timing_fields(&extra, 0, Layout::Compact);
+    assert bare == None && missing == None && trailing == None;
+    assert ok == Some(Timing { creation_time_ms: 7, ttl_or_zero: 0, nonce_or_zero: 0 });
+}
+
+fn embedded_payload(envelope: &[u8], at: usize, layout: Layout) -> Option<Span> {
+    let sig = match payload::read_field(&envelope, at, envelope.len(), layout) {
+        Some(span) => span,
+        None => {
+            return None;
+        }
+    };
+    let body = match payload::read_field(&envelope, sig.end, envelope.len(), layout) {
+        Some(span) => span,
+        None => {
+            return None;
+        }
+    };
+    let multi = match payload::read_field(&envelope, body.end, envelope.len(), layout) {
+        Some(span) => span,
+        None => {
+            return None;
+        }
+    };
+    if multi.end != envelope.len() {
+        return None;
+    }
+    match payload::read_option(&envelope, multi.start, multi.end, layout) {
+        Some(field) => if field.end == multi.end { Some(body) } else { None },
+        None => None,
+    }
+}
+
+pub fn contains_payload(envelope: &[u8], data: &[u8]) -> bool {
+    let signed_name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let signed_schema = sha256::schema_hash(&signed_name);
+    let signed = match frame::open_frame(&envelope, envelope.len(), &signed_schema, 8) {
+        Some(view) => view,
+        None => {
+            return false;
+        }
+    };
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    let payload_view = match frame::open_frame(&data, data.len(), &schema, 8) {
+        Some(view) => view,
+        None => {
+            return false;
+        }
+    };
+    if signed.layout != payload_view.layout {
+        return false;
+    }
+    let body = match embedded_payload(&envelope, signed.start, signed.layout) {
+        Some(span) => span,
+        None => {
+            return false;
+        }
+    };
+    let n = data.len() - payload_view.start;
+    if body.end - body.start != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        if envelope[body.start + i] != data[payload_view.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[test]
+fn envelope_boundaries() {
+    let data = [1u8, 42, 2, 10, 11, 1, 0];
+    let span = embedded_payload(&data, 0, Layout::Compact);
+    let extra = [1u8, 42, 2, 10, 11, 1, 0, 0];
+    let trailing = embedded_payload(&extra, 0, Layout::Compact);
+    let bad = [1u8, 42, 2, 10, 11, 1, 2];
+    let option = embedded_payload(&bad, 0, Layout::Compact);
+    let bare = contains_payload(&data, &data);
+    assert span == Some(Span { start: 3, end: 5 });
+    assert trailing == None && option == None && !bare;
+}
+
+pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize> {
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    let view = match frame::open_frame(&data, data.len(), &schema, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // ExternalEntrypointRef writes variant zero and one length-prefixed compact
+    // payload. Other layouts would need a typed re-encoding before hashing.
+    if view.layout != Layout::Compact {
+        return None;
+    }
+    let n = data.len() - view.start;
+    let prefix = 4 + payload::length_size(Layout::Compact, n as u64);
+    if out.len() < prefix || n > out.len() - prefix {
+        return None;
+    }
+    let tag = payload::write_tag(&mut out, 0, Layout::Compact, 0);
+    if tag != Some(4) {
+        return None;
+    }
+    let size = payload::write_length(&mut out, 4, Layout::Compact, n as u64);
+    if size != Some(prefix) {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        out[prefix + i] = data[view.start + i];
+        i += 1;
+    }
+    Some(prefix + n)
+}
+
+#[test]
+fn entrypoint_framing_and_capacity() {
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    let body = [10u8, 11];
+    let mut data = [0u8; 42];
+    let made = frame::write_frame(&mut data, &schema, Layout::Compact, 8, &body, 2);
+    assert made == Some(42);
+    let mut small = [99u8; 6];
+    let refused = write_external_entrypoint(&data, &mut small);
+    assert refused == None && small[0] == 99;
+    let mut out = [99u8; 8];
+    let used = write_external_entrypoint(&data, &mut out);
+    let expected = [0u8, 0, 0, 0, 2, 10, 11, 99];
+    assert used == Some(7) && out == expected;
+    let fixed = frame::write_frame(&mut data, &schema, Layout::Fixed, 8, &body, 2);
+    let wrong_layout = write_external_entrypoint(&data, &mut out);
+    assert fixed == Some(42) && wrong_layout == None;
+}
+
+fn network_literal_matches(hash: &[u8; 32], expected: &[u8]) -> bool {
+    if expected.len() != 74 || (hash[31] & 1) == 0 {
+        return false;
+    }
+    let tag = b"hash";
+    let mut digits = [0u8; 64];
+    let encoded = hex::encode(&hash, &mut digits, LetterCase::Upper);
+    if !encoded {
+        return false;
+    }
+    let mut canonical = [0u8; 74];
+    let used = literal::format(&mut canonical, &tag, &digits);
+    if used != Some(canonical.len()) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < canonical.len()
+        invariant i <= canonical.len()
+        decreases canonical.len() - i
+    {
+        if canonical[i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn matches_network(data: &[u8], expected: &[u8]) -> bool {
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    let view = match frame::open_frame(&data, data.len(), &schema, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let domain = match payload::read_field(&data, view.start, data.len(), view.layout) {
+        Some(d) => d,
+        None => {
+            return false;
+        }
+    };
+    let tag = match payload::read_tag(&data, domain.start, domain.end, view.layout) {
+        Some(t) => t,
+        None => {
+            return false;
+        }
+    };
+    if tag.value != 0 {
+        return false;
+    }
+    let value = match payload::read_field(&data, tag.next, domain.end, view.layout) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if value.end != domain.end || value.end - value.start != 32 {
+        return false;
+    }
+    let mut hash = [0u8; 32];
+    let mut i: usize = 0;
+    while i < hash.len()
+        invariant i <= hash.len()
+        decreases hash.len() - i
+    {
+        hash[i] = data[value.start + i];
+        i += 1;
+    }
+    network_literal_matches(&hash, &expected)
+}
+
+#[test]
+fn ordinary_network_excludes_genesis_and_unmarked_hashes() {
+    let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
+    let schema = sha256::schema_hash(&name);
+    let genesis = [4u8, 1, 0, 0, 0];
+    let mut data = [0u8; 45];
+    let made = frame::write_frame(&mut data, &schema, Layout::Compact, 8, &genesis, 5);
+    let text = b"hash:32C903E5B3497E34C2B844EBFE8A39C19E6CF8F95D44C1FFB8BA9DCB42F91149#A2F0";
+    let matched = matches_network(&data, &text);
+    let unmarked = [0u8; 32];
+    let zero_literal = b"hash:0000000000000000000000000000000000000000000000000000000000000000#D52F";
+    let invalid = network_literal_matches(&unmarked, &zero_literal);
+    assert made == Some(45) && !matched && !invalid;
+}
