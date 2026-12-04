@@ -4,6 +4,11 @@ Check the deployment identity and read creation time, lifetime and nonce. Compar
 
 Only the deployment, authority, signature and top-level field boundaries are interpreted by the streaming signature check. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
 
+The [I105 decoder](src/i105_account.spec.mkt) reads a single Ed25519 account
+from a bounded UTF-8 span. It checks the selected network's named or numeric
+prefix, the canonical radix-105 body, the exact controller header and the
+six Bech32m checksum digits. Its caller authenticates account membership.
+
 ## Reading transfers for balance execution
 
 Use `transfer_input::entries` on a certified compact V1 resultless proposal. It validates the block envelope and original header, then locates the ordered external transaction vector. It accepts the global coordinator route and rejects lane merges, DA commitment and pin bundles, and NPoS evidence or penalty actions. From height three it requires a typed parent-service CommitQC for the preceding height. The node authenticates the original certified proposal and parent separately. A proposal with no attached route context requires a trusted global execution context from the caller.
@@ -53,6 +58,7 @@ git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_b
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
 git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
 git clone https://github.com/soramitsu/makoto-iroha-version.git iroha_version
+git clone https://github.com/soramitsu/makoto-bech32.git bech32
 git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-num-bigint.git num_bigint

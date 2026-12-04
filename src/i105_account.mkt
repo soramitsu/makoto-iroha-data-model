@@ -1,0 +1,183 @@
+use bech32_checksum::Variant;
+
+fn sentinel(discriminant: u16, out: &mut [u8; 6]) -> usize {
+    if discriminant == 753 {
+        out[0] = 115;
+        out[1] = 111;
+        out[2] = 114;
+        out[3] = 97;
+        return 4;
+    }
+    if discriminant == 369 {
+        out[0] = 116;
+        out[1] = 101;
+        out[2] = 115;
+        out[3] = 116;
+        return 4;
+    }
+    if discriminant == 0 {
+        out[0] = 100;
+        out[1] = 101;
+        out[2] = 118;
+        return 3;
+    }
+    out[0] = 110;
+    let mut n = discriminant;
+    let mut rev = [0u8; 5];
+    let mut len: usize = 0;
+    while n > 0
+        decreases n
+    {
+        rev[len] = 48 + (n % 10) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    let mut i: usize = 0;
+    while i < len
+        decreases len - i
+    {
+        out[i + 1] = rev[len - 1 - i];
+        i += 1;
+    }
+    1 + len
+}
+fn read_digit(text: &[u8], at: usize, end: usize) -> Option<u8> {
+    if at >= end || end > text.len() {
+        return None;
+    }
+    let latin = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if text[at] <= 127 {
+        let mut i: usize = 0;
+        while i < latin.len()
+            decreases latin.len() - i
+        {
+            if latin[i] == text[at] {
+                return Some(i as u8);
+            }
+            i += 1;
+        }
+        return None;
+    }
+    if end - at < 3 {
+        return None;
+    }
+    let kana = b"\xef\xbd\xb2\xef\xbe\x9b\xef\xbe\x8a\xef\xbe\x86\xef\xbe\x8e\xef\xbe\x8d\xef\xbe\x84\xef\xbe\x81\xef\xbe\x98\xef\xbe\x87\xef\xbe\x99\xef\xbd\xa6\xef\xbe\x9c\xef\xbd\xb6\xef\xbe\x96\xef\xbe\x80\xef\xbe\x9a\xef\xbd\xbf\xef\xbe\x82\xef\xbe\x88\xef\xbe\x85\xef\xbe\x97\xef\xbe\x91\xef\xbd\xb3\xe3\x83\xb0\xef\xbe\x89\xef\xbd\xb5\xef\xbd\xb8\xef\xbe\x94\xef\xbe\x8f\xef\xbd\xb9\xef\xbe\x8c\xef\xbd\xba\xef\xbd\xb4\xef\xbe\x83\xef\xbd\xb1\xef\xbd\xbb\xef\xbd\xb7\xef\xbe\x95\xef\xbe\x92\xef\xbe\x90\xef\xbd\xbc\xe3\x83\xb1\xef\xbe\x8b\xef\xbe\x93\xef\xbd\xbe\xef\xbd\xbd";
+    let mut i: usize = 0;
+    while i < 47
+        decreases 47 - i
+    {
+        let pos = i * 3;
+        if text[at] == kana[pos] && text[at + 1] == kana[pos + 1] && text[at + 2] == kana[pos + 2] {
+            return Some(58 + i as u8);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]> {
+    let mut label = [0u8; 6];
+    let prefix = sentinel(discriminant, &mut label);
+    if start > end || end > text.len() || end - start <= prefix || end - start > prefix + 150 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < prefix
+        decreases prefix - i
+    {
+        if text[start + i] != label[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let mut at = start + prefix;
+    let mut values = [0u8; 50];
+    let mut n: usize = 0;
+    while at < end
+        decreases end - at
+    {
+        if n >= values.len() {
+            return None;
+        }
+        let digit = match read_digit(&text, at, end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        values[n] = digit;
+        n += 1;
+        at += if digit < 58 { 1usize } else { 3usize };
+    }
+    if n <= 6 || values[0] == 0 {
+        return None;
+    }
+    let mut bytes = [0u8; 36];
+    i = 0;
+    while i < n - 6
+        decreases n - 6 - i
+    {
+        let mut carry = values[i] as u32;
+        let mut j = bytes.len();
+        while j > 0
+            decreases j
+        {
+            j -= 1;
+            let total = bytes[j] as u32 * 105 + carry;
+            bytes[j] = (total & 255) as u8;
+            carry = total >> 8;
+        }
+        if carry != 0 {
+            return None;
+        }
+        i += 1;
+    }
+    if bytes[0] != 2 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 32 {
+        return None;
+    }
+    let hrp = b"snx";
+    let checksum = match bech32_checksum::digits(Variant::Bech32m, &hrp, 3, &bytes, 36) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    i = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        if values[n - 6 + i] != checksum[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let mut key = [0u8; 32];
+    i = 0;
+    while i < key.len()
+        decreases key.len() - i
+    {
+        key[i] = bytes[i + 4];
+        i += 1;
+    }
+    Some(key)
+}
+
+#[test]
+fn rust_ed25519_vector_and_minimal_network_prefixes() {
+    let mut literal = b"[sorau\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1]";
+    let expected = b"\x0bQ:\xd9\xb4\x92@\x15\xca\x09\x02\xed\x07\x90D\xd3\xac]\xbe\xc20o\x06\x94\x8c\x10\xda\x8e\xb6\xe3\x9f-";
+    let key = ed25519_key(&literal, 1, literal.len() - 1, 753);
+    let other = ed25519_key(&literal, 1, literal.len() - 1, 369);
+    assert key == Some(expected) && other == None;
+    literal[literal.len() - 2] = 50;
+    let wrong = ed25519_key(&literal, 1, literal.len() - 1, 753);
+    assert wrong == None;
+    let custom = b"n754u\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1";
+    let fallback = ed25519_key(&custom, 0, custom.len(), 754);
+    let dev = b"devu\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1";
+    let local = ed25519_key(&dev, 0, dev.len(), 0);
+    assert fallback == Some(expected) && local == Some(expected);
+    let zero = b"sora1u\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1";
+    let extra = ed25519_key(&zero, 0, zero.len(), 753);
+    assert extra == None;
+}

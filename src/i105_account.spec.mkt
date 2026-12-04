@@ -1,0 +1,4 @@
+/// Decode a canonical I105 single-Ed25519 account for an independently selected
+/// chain discriminator. Verify the Bech32m digits, minimal radix-105 representation
+/// and exact first-release controller header. The caller validates key membership.
+pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]>;
