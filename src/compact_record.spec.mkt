@@ -15,3 +15,6 @@ pub fn word(data: &[u8], span: Span, width: usize) -> Option<u64>;
 pub fn count(data: &[u8], r: &mut Reader) -> usize;
 pub fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span>;
 pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span>;
+
+/// Inspect the V1 version and verify the entire declared compact SignedBlock frame.
+pub fn signed_block(data: &[u8], used: usize) -> Option<Span>;

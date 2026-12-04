@@ -221,12 +221,7 @@ fn same_executed_wire(data: &[u8], end: usize, execution: &Commitment) -> bool {
 }
 
 fn authenticate(data: &[u8], used: usize, height: u64, expected: &[u8; 32]) -> Option<Executed> {
-    if used < 41 || used > data.len() || data[0] != 1 {
-        return None;
-    }
-    let name = b"iroha_data_model::block::model::SignedBlock";
-    let schema = sha256::schema_hash(&name);
-    let body = match compact_record::compact_frame(&data, Span { start: 1, end: used }, &schema) {
+    let body = match compact_record::signed_block(&data, used) {
         Some(v) => v,
         None => {
             return None;

@@ -20,7 +20,7 @@ The observer projects voting authority from the certified schedule. Execution, b
 
 ## Certified execution outputs
 
-The peer supplies an independently verified CommitQC result digest, its height and an original Kura `SignedBlockWire`. `certified_outputs::world_root` authenticates the complete result preimage and returns its post-execution World root. Both entry points recompute the length, CRC and marked BLAKE2b-256 hash of the canonical executed block with its certificate field set to `None`, as Rust does.
+The peer supplies an independently verified CommitQC result digest, its height and an original Kura `SignedBlockWire`. `certified_outputs::world_root` authenticates the complete result preimage and returns its post-execution World root. The `iroha_version` library selects the first-release prefix before the data-model reader checks the full typed Norito frame. Both entry points recompute the length, CRC and marked BLAKE2b-256 hash of the canonical executed block with its certificate field set to `None`, as Rust does.
 
 `certified_outputs::verify` also reads ordinary network outputs in input order. It returns the World root, ordered input Merkle root and decision count, and fills the caller's decision buffer with 1 for applied and 0 for rejected. Compare this input root and count with the authenticated proposal before joining decisions to transactions. The supported baseline and C10 network rows have no internal invocations, lifecycle effects, per-leg receipts or contract emissions. Refusal preserves the decision buffer. Application state supplies admission, fee and permission rules.
 
@@ -52,6 +52,7 @@ git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
 git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_base
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
 git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
+git clone https://github.com/soramitsu/makoto-iroha-version.git iroha_version
 git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-num-bigint.git num_bigint

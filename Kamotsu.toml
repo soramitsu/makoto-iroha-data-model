@@ -10,6 +10,7 @@ makoto = "0.1.0"
 modules = ["account_id", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "compact_record", "certified_outputs"]
 
 [dependencies]
+iroha_version = { path = "../iroha_version" }
 iroha_primitives = { path = "../iroha_primitives" }
 blake2 = { path = "../blake2" }
 norito = { path = "../norito" }

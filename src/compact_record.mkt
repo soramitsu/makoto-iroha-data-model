@@ -1,3 +1,4 @@
+use version_wire::Kind;
 use payload::Layout;
 
 pub fn reader(data: &[u8], span: Span) -> Reader {
@@ -98,4 +99,25 @@ pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span> {
         return None;
     }
     Some(Span { start: start, end: span.end })
+}
+
+pub fn signed_block(data: &[u8], used: usize) -> Option<Span> {
+    let input = version_wire::open(&data, Span { start: 0, end: used });
+    if input.kind != Kind::V1 {
+        return None;
+    }
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    compact_frame(&data, input.bytes, &schema)
+}
+
+#[test]
+fn rejects_missing_unknown_and_unframed_block_versions() {
+    let short = [1u8, 0];
+    let unknown = [255u8; 41];
+    let missing = signed_block(&short, 0);
+    let unframed = signed_block(&short, short.len());
+    let wrong = signed_block(&unknown, unknown.len());
+    let out_of_range = signed_block(&short, 3);
+    assert missing == None && unframed == None && wrong == None && out_of_range == None;
 }
