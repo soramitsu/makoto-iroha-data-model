@@ -1,0 +1,502 @@
+use payload::Span;
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::word;
+use compact_record::count;
+use compact_record::variant;
+
+#[derive(Copy)]
+struct Leaves {
+    count: u64,
+    root: [u8; 32],
+}
+
+#[derive(Copy)]
+struct Commitment {
+    world: [u8; 32],
+    size: u64,
+    digest: [u8; 32],
+    inputs: Leaves,
+    outputs: u64,
+}
+#[derive(Copy)]
+struct Executed {
+    execution: Commitment,
+    block_result: Span,
+}
+
+fn some_value(data: &[u8], span: Span) -> Option<Span> {
+    match payload::read_option(&data, span.start, span.end, Layout::Compact) {
+        Some(v) => if v.tag == 1 && v.end == span.end {
+            Some(Span { start: v.start, end: v.end })
+        } else {
+            None
+        },
+        None => None,
+    }
+}
+
+fn hash_at(data: &[u8], s: Span) -> Option<[u8; 32]> {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != 32 {
+        return None;
+    }
+    let mut hash = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        hash[i] = data[s.start + i];
+        i += 1;
+    }
+    Some(hash)
+}
+
+// A typed Merkle commitment is absent for zero leaves. A present root is marked
+// and has a nonzero count. Hash and count use the canonical Rust struct shape.
+fn leaves(data: &[u8], s: Span) -> Option<Leaves> {
+    if word(&data, s, 1) == Some(0) {
+        return Some(Leaves { count: 0, root: [0u8; 32] });
+    }
+    let inner = match some_value(&data, s) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, inner);
+    let root = field(&data, &mut r);
+    let count = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let hash = match hash_at(&data, root) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match word(&data, count, 8) {
+        Some(n) => if n > 0 && (hash[31] & 1) == 1 {
+            Some(Leaves { count: n, root: hash })
+        } else {
+            None
+        },
+        None => None,
+    }
+}
+
+fn commitment(data: &[u8], span: Span, height: u64, expected: &[u8; 32]) -> Option<Commitment> {
+    let body = match epoch_boundary::authenticated_body(&data, span, height, &expected) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = reader(&data, body);
+    let at = field(&data, &mut outer);
+    let execution = field(&data, &mut outer);
+    let schedule = field(&data, &mut outer);
+    let beacon = field(&data, &mut outer);
+    let lanes = field(&data, &mut outer);
+    if !done(&outer)
+        || word(&data, at, 8) != Some(height)
+        || schedule.start == schedule.end
+        || lanes.start == lanes.end {
+        return None;
+    }
+    let mut r = reader(&data, execution);
+    let pre = field(&data, &mut r);
+    let post = field(&data, &mut r);
+    let writes = field(&data, &mut r);
+    let parent_world = field(&data, &mut r);
+    let world = field(&data, &mut r);
+    let events = field(&data, &mut r);
+    let wire_len = field(&data, &mut r);
+    let wire_hash = field(&data, &mut r);
+    let inputs = field(&data, &mut r);
+    let outputs = field(&data, &mut r);
+    if !done(&r)
+        || pre.end - pre.start != 32
+        || post.end - post.start != 32
+        || writes.end - writes.start != 32
+        || parent_world.end - parent_world.start != 32 {
+        return None;
+    }
+    let size = match word(&data, wire_len, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let root = match hash_at(&data, world) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let digest = match hash_at(&data, wire_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let input_count = match leaves(&data, inputs) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let output_count = match leaves(&data, outputs) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if size == 0 || size > 268435456 || input_count.count > output_count.count {
+        return None;
+    }
+    Some(Commitment {
+        world: root,
+        size: size,
+        digest: digest,
+        inputs: input_count,
+        outputs: output_count.count,
+    })
+}
+
+// Hash exactly the Rust executed wire, including version and the regenerated
+// length/CRC of the certificate-free frame. Preserve the original signature,
+// payload and result fields. The last field encodes None as compact [1,0].
+fn same_executed_wire(data: &[u8], end: usize, execution: &Commitment) -> bool {
+    if end < 41 || end > data.len() || execution.size != (end as u64) + 2 {
+        return false;
+    }
+    let mut crc: u64 = 0;
+    let mut i: usize = 41;
+    while i < end
+        decreases end - i
+    {
+        crc = frame::extend_crc(crc, data[i]);
+        i += 1;
+    }
+    crc = frame::extend_crc(frame::extend_crc(crc, 1), 0);
+    let mut header = [0u8; 41];
+    i = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        header[i] = data[i];
+        i += 1;
+    }
+    let length = payload::write_word(&mut header, 24, 8, execution.size - 41);
+    let checksum = payload::write_word(&mut header, 32, 8, crc);
+    if length != Some(32) || checksum != Some(40) {
+        return false;
+    }
+    let mut state = blake2::start();
+    i = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        let ok = blake2::push(&mut state, header[i]);
+        assert ok;
+        i += 1;
+    }
+    i = 41;
+    while i < end
+        decreases end - i
+    {
+        let ok = blake2::push(&mut state, data[i]);
+        assert ok;
+        i += 1;
+    }
+    let last_field = blake2::push(&mut state, 1);
+    let absent = blake2::push(&mut state, 0);
+    assert last_field && absent;
+    let mut got = blake2::finish(&state);
+    got[31] |= 1;
+    got == execution.digest
+}
+
+fn authenticate(data: &[u8], used: usize, height: u64, expected: &[u8; 32]) -> Option<Executed> {
+    if used < 41 || used > data.len() || data[0] != 1 {
+        return None;
+    }
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_record::compact_frame(&data, Span { start: 1, end: used }, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block = reader(&data, body);
+    let signatures = field(&data, &mut block);
+    let proposal = field(&data, &mut block);
+    let block_result = field(&data, &mut block);
+    let cert = field(&data, &mut block);
+    if !done(&block) {
+        return None;
+    }
+    let object = match some_value(&data, cert) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut c = reader(&data, object);
+    let header = field(&data, &mut c);
+    let qc = field(&data, &mut c);
+    let preimage = field(&data, &mut c);
+    let rows = field(&data, &mut c);
+    if !done(&c) {
+        return None;
+    }
+    let bytes = match payload::read_bytes(&data, preimage.start, preimage.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if bytes.end != preimage.end {
+        return None;
+    }
+    let execution = match commitment(&data, bytes, height, &expected) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let results = match some_value(&data, block_result) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !same_executed_wire(&data, block_result.end, &execution) {
+        return None;
+    }
+    Some(Executed { execution: execution, block_result: results })
+}
+
+pub fn world_root(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+) -> Option<[u8; 32]> {
+    match authenticate(&wire, used, height, &result_hash) {
+        Some(v) => Some(v.execution.world),
+        None => None,
+    }
+}
+
+// Read a single Network row. Only ordinary successful transfers with no invoked
+// data triggers, completions, per-leg batch receipts or contract emissions can
+// be reexecuted by the caller's balance projection. Keep a rejection's reason
+// opaque here: its complete bytes are already bound by the executed-wire hash.
+fn network_outcome(data: &[u8], row: Span, index: usize) -> Option<u8> {
+    let tag = match payload::read_tag(&data, row.start, row.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 0 && tag.value != 7 {
+        return None;
+    }
+    let inner = match variant(&data, row, tag.value as u32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, inner);
+    let mut source = field(&data, &mut r);
+    let transaction_result = field(&data, &mut r);
+    let completions = field(&data, &mut r);
+    if tag.value == 7 {
+        let lifecycle = field(&data, &mut r);
+        if word(&data, lifecycle, 1) != Some(0) {
+            return None;
+        }
+        source = match variant(&data, source, 0) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    if !done(&r)
+        || word(&data, source, 4) != Some(index as u64)
+        || word(&data, completions, 8) != Some(0) {
+        return None;
+    }
+    let mut t = reader(&data, transaction_result);
+    let outcome = field(&data, &mut t);
+    let batch = field(&data, &mut t);
+    let fee = field(&data, &mut t);
+    let emissions = field(&data, &mut t);
+    if !done(&t) || word(&data, batch, 8) != Some(0) || word(&data, emissions, 8) != Some(0) {
+        return None;
+    }
+    let fee_option = match payload::read_option(&data, fee.start, fee.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if fee_option.end != fee.end {
+        return None;
+    }
+    let v = match payload::read_result(&data, outcome.start, outcome.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if v.end != outcome.end || v.start == v.end {
+        return None;
+    }
+    if v.tag == 0 {
+        if word(&data, Span { start: v.start, end: v.end }, 8) != Some(0) {
+            return None;
+        }
+        return Some(1u8);
+    }
+    Some(0u8)
+}
+
+pub fn verify(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    verdicts: &mut [u8],
+) -> Option<Execution> {
+    let authenticated = match authenticate(&wire, used, height, &result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block_result = reader(&wire, authenticated.block_result);
+    let rows = field(&wire, &mut block_result);
+    let tree = field(&wire, &mut block_result);
+    let fragments = field(&wire, &mut block_result);
+    let fastpq = field(&wire, &mut block_result);
+    let axt = field(&wire, &mut block_result);
+    let policy = field(&wire, &mut block_result);
+    let spaces = field(&wire, &mut block_result);
+    if !done(&block_result) || word(&wire, axt, 8) != Some(0) || word(&wire, spaces, 8) != Some(0) {
+        return None;
+    }
+    let mut r = reader(&wire, rows);
+    let n = count(&wire, &mut r);
+    if !r.ok
+        || n == 0
+        || n > verdicts.len()
+        || n as u64 != authenticated.execution.inputs.count
+        || n as u64 != authenticated.execution.outputs {
+        return None;
+    }
+    // Keep output untouched on every refusal, including an unsupported final row.
+    let start = r.at;
+    let mut pass: usize = 0;
+    while pass < 2
+        decreases 2 - pass
+    {
+        r.at = start;
+        let mut i: usize = 0;
+        while i < n
+            decreases n - i
+        {
+            let row = field(&wire, &mut r);
+            let decision = match network_outcome(&wire, row, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if pass == 1 {
+                verdicts[i] = decision;
+            }
+            i += 1;
+        }
+        if !done(&r) {
+            return None;
+        }
+        pass += 1;
+    }
+    Some(Execution {
+        world_root: authenticated.execution.world,
+        count: n,
+        input_root: authenticated.execution.inputs.root,
+    })
+}
+
+#[test]
+fn ordinary_network_rows_bind_position_family_and_invocations() {
+    let mut baseline_ok = [0u8; 51];
+    let baseline_ok_hex = b"000000002e04000000001f0a000800000000000000000800000000000000000100080000000000000000080000000000000000";
+    let baseline_ok_read = hex::decode(&baseline_ok_hex, &mut baseline_ok);
+    assert baseline_ok_read == None;
+    let baseline_ok_found = network_outcome(
+        &baseline_ok,
+        Span { start: 0, end: baseline_ok.len() },
+        0,
+    );
+    assert baseline_ok_found == Some(1u8);
+    let mut baseline_err = [0u8; 58];
+    let baseline_err_hex = b"000000003504000000002611010f020000000a020000000500000000000800000000000000000100080000000000000000080000000000000000";
+    let baseline_err_read = hex::decode(&baseline_err_hex, &mut baseline_err);
+    assert baseline_err_read == None;
+    let baseline_err_found = network_outcome(
+        &baseline_err,
+        Span { start: 0, end: baseline_err.len() },
+        0,
+    );
+    assert baseline_err_found == Some(0u8);
+    let mut c10_ok = [0u8; 58];
+    let c10_ok_hex = b"0700000035090000000004000000001f0a0008000000000000000008000000000000000001000800000000000000000800000000000000000100";
+    let c10_ok_read = hex::decode(&c10_ok_hex, &mut c10_ok);
+    assert c10_ok_read == None;
+    let c10_ok_found = network_outcome(&c10_ok, Span { start: 0, end: c10_ok.len() }, 0);
+    assert c10_ok_found == Some(1u8);
+    let mut c10_err = [0u8; 65];
+    let c10_err_hex = b"070000003c090000000004000000002611010f020000000a0200000005000000000008000000000000000001000800000000000000000800000000000000000100";
+    let c10_err_read = hex::decode(&c10_err_hex, &mut c10_err);
+    assert c10_err_read == None;
+    let c10_err_found = network_outcome(&c10_err, Span { start: 0, end: c10_err.len() }, 0);
+    assert c10_err_found == Some(0u8);
+    let mut changed = c10_ok;
+    changed[5] = 1;
+    let wrong_source = network_outcome(&changed, Span { start: 0, end: changed.len() }, 0);
+    let wrong_index = network_outcome(&baseline_ok, Span { start: 0, end: baseline_ok.len() }, 1);
+    let mut trigger = baseline_ok;
+    trigger[14] = 1;
+    let nonempty = network_outcome(&trigger, Span { start: 0, end: trigger.len() }, 0);
+    assert wrong_source == None && wrong_index == None && nonempty == None;
+}
+#[test]
+fn malformed_certificate_preserves_destination() {
+    let bad = [1u8; 41];
+    let mut decisions = [29u8; 3];
+    let hash = [0u8; 32];
+    let no_root = world_root(&bad, bad.len(), 3, &hash);
+    let no_output = verify(&bad, bad.len(), 3, &hash, &mut decisions);
+    assert no_root == None && no_output == None && decisions == [29u8; 3];
+}
+#[test]
+fn commitment_counts_require_nonzero_root_and_count() {
+    let absent = [0u8; 1];
+    let undersized = [1u8, 1, 0];
+    let none = leaves(&absent, Span { start: 0, end: absent.len() });
+    let invalid = leaves(&undersized, Span { start: 0, end: undersized.len() });
+    let empty_hash = hash_at(&absent, Span { start: 1, end: 0 });
+    assert none == Some(Leaves { count: 0, root: [0u8; 32] })
+        && invalid == None
+        && empty_hash == None;
+}

@@ -1,0 +1,28 @@
+/// Post-execution World root and number of authenticated network input decisions.
+#[derive(Copy)]
+pub struct Execution {
+    pub world_root: [u8; 32],
+    pub count: usize,
+    /// Ordered network-input Merkle root to compare with the authenticated proposal.
+    pub input_root: [u8; 32],
+}
+
+/// Verify a result-bearing canonical SignedBlockWire using the height and result digest
+/// from the peer's independently verified CommitQC. Returns the exact post-execution World root.
+pub fn world_root(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+) -> Option<[u8; 32]>;
+
+/// Authenticate the full executed wire then extract its contiguous ordinary Network result
+/// decisions, indexed by input. Applied is 1 and rejected is 0. A refusal leaves the caller's
+/// verdict array unchanged. Additional invocation, lifecycle or batch effects are unsupported.
+pub fn verify(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    verdicts: &mut [u8],
+) -> Option<Execution>;

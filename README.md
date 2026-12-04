@@ -18,8 +18,16 @@ At the last height of the trusted epoch, verify the boundary block's ordinary Co
 
 The observer projects voting authority from the certified schedule. Execution, beacon ceremonies and candidate selection remain the validators' responsibility. A prepared E+2 candidate list cannot authorize votes at B+1. The returned selection anchor and timestamp allow a reader with the original Iroha block headers to check their correspondence.
 
+## Certified execution outputs
+
+The peer supplies an independently verified CommitQC result digest, its height and an original Kura `SignedBlockWire`. `certified_outputs::world_root` authenticates the complete result preimage and returns its post-execution World root. Both entry points recompute the length, CRC and marked BLAKE2b-256 hash of the canonical executed block with its certificate field set to `None`, as Rust does.
+
+`certified_outputs::verify` also reads ordinary network outputs in input order. It returns the World root, ordered input Merkle root and decision count, and fills the caller's decision buffer with 1 for applied and 0 for rejected. Compare this input root and count with the authenticated proposal before joining decisions to transactions. The supported baseline and C10 network rows have no internal invocations, lifecycle effects, per-leg receipts or contract emissions. Refusal preserves the decision buffer. Application state supplies admission, fee and permission rules.
+
 ## Modules
 
+- [certified_outputs](src/certified_outputs.spec.mkt) · [implementation](src/certified_outputs.mkt)
+- [compact_record](src/compact_record.spec.mkt) · [implementation](src/compact_record.mkt)
 - [transfer_input](src/transfer_input.spec.mkt) · [implementation](src/transfer_input.mkt)
 - [account_id](src/account_id.spec.mkt) · [implementation](src/account_id.mkt)
 - [signed_payload](src/signed_payload.spec.mkt) · [implementation](src/signed_payload.mkt)

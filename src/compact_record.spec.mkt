@@ -1,0 +1,17 @@
+use payload::Span;
+
+/// Cursor over a bounded compact record or counted sequence.
+#[derive(Copy)]
+pub struct Reader {
+    pub at: usize,
+    pub end: usize,
+    pub ok: bool,
+}
+
+pub fn reader(data: &[u8], span: Span) -> Reader;
+pub fn field(data: &[u8], r: &mut Reader) -> Span;
+pub fn done(r: &Reader) -> bool;
+pub fn word(data: &[u8], span: Span, width: usize) -> Option<u64>;
+pub fn count(data: &[u8], r: &mut Reader) -> usize;
+pub fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span>;
+pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span>;

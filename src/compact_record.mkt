@@ -1,0 +1,101 @@
+use payload::Layout;
+
+pub fn reader(data: &[u8], span: Span) -> Reader {
+    Reader { at: span.start, end: span.end, ok: span.start <= span.end && span.end <= data.len() }
+}
+
+pub fn field(data: &[u8], r: &mut Reader) -> Span {
+    if r.ok {
+        match payload::read_field(&data, r.at, r.end, Layout::Compact) {
+            Some(s) => {
+                r.at = s.end;
+                return s;
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    Span { start: 0, end: 0 }
+}
+
+pub fn done(r: &Reader) -> bool {
+    r.ok && r.at == r.end
+}
+
+pub fn word(data: &[u8], span: Span, width: usize) -> Option<u64> {
+    let w = match payload::read_word(&data, span.start, span.end, width) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if w.next == span.end { Some(w.value) } else { None }
+}
+
+pub fn count(data: &[u8], r: &mut Reader) -> usize {
+    if r.ok {
+        match payload::read_count(&data, r.at, r.end, Layout::Compact) {
+            Some(w) => {
+                // Each item occupies at least one byte for its compact field extent.
+                if w.value <= (r.end - w.next) as u64 {
+                    r.at = w.next;
+                    return w.value as usize;
+                }
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    0
+}
+
+pub fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span> {
+    let d = match payload::read_tag(&data, s.start, s.end, Layout::Compact) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if d.value != tag as u64 {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: d.next, end: s.end });
+    let content = field(&data, &mut r);
+    if done(&r) { Some(content) } else { None }
+}
+
+pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span> {
+    if span.end > data.len() || span.start > span.end || span.end - span.start < 40 {
+        return None;
+    }
+    let mut header = [0u8; 40];
+    let mut i: usize = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        header[i] = data[span.start + i];
+        i += 1;
+    }
+    let h = match frame::inspect_header(&header, &schema) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    let start = span.start + header.len();
+    if h.layout != Layout::Compact || h.size != span.end - start {
+        return None;
+    }
+    let mut crc: u64 = 0;
+    i = start;
+    while i < span.end
+        decreases span.end - i
+    {
+        crc = frame::extend_crc(crc, data[i]);
+        i += 1;
+    }
+    if crc != h.checksum {
+        return None;
+    }
+    Some(Span { start: start, end: span.end })
+}

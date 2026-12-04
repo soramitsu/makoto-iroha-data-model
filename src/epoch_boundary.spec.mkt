@@ -1,3 +1,4 @@
+use payload::Span;
 use sumeragi::Context;
 
 /// The only voting set released by a certified incumbent boundary. Keys use
@@ -26,3 +27,12 @@ pub fn successor(
     result_hash: &[u8; 32],
     incumbent: Context,
 ) -> Option<Successor>;
+
+/// Verify the complete X and compact result frame against an independently authenticated
+/// CommitQC result digest at this height. Returns the payload span in the supplied bytes.
+pub fn authenticated_body(
+    preimage: &[u8],
+    span: Span,
+    height: u64,
+    result_hash: &[u8; 32],
+) -> Option<Span>;
