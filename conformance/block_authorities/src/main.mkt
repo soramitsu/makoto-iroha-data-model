@@ -1,0 +1,82 @@
+fn fill(out: &mut [u8], used: usize) -> bool
+    uses io
+{
+    if used > out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        out[i] = match read_byte() {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut total: usize = 0;
+    let mut next = read_byte();
+    while total < 4096 && next != None
+        decreases 4096 - total
+    {
+        let lo = match next {
+            Some(x) => x as usize,
+            None => {
+                return 1;
+            }
+        };
+        let b = match read_byte() {
+            Some(x) => x as usize,
+            None => {
+                return 1;
+            }
+        };
+        let c = match read_byte() {
+            Some(x) => x as usize,
+            None => {
+                return 1;
+            }
+        };
+        let size = lo + 256 * b + 65536 * c;
+        let mut pin = [0u8; 32];
+        let mut expected = [0u8; 32];
+        let ok = fill(&mut pin, 32);
+        let ok_root = fill(&mut expected, 32);
+        if !ok || !ok_root || size > 1048576 {
+            return 1;
+        }
+        let mut e = block_entries::start(
+            signed_payload::Deployment { genesis: false, network: pin },
+        );
+        let mut pos: usize = 0;
+        let mut valid = true;
+        while pos < size
+            decreases size - pos
+        {
+            let v = match read_byte() {
+                Some(x) => x,
+                None => {
+                    return 1;
+                }
+            };
+            if valid {
+                valid = block_entries::push(&mut e, v);
+            }
+            pos += 1;
+        }
+        let good = valid && block_entries::matches_root(&e, Some(expected));
+        print_uint(if good { 1u64 } else { 0u64 });
+        println();
+        total += 1;
+        next = read_byte();
+    }
+    if total > 0 && next == None { 0 } else { 1 }
+}

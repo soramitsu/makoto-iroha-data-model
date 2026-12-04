@@ -107,3 +107,5 @@ iroha_data_model = { path = "../iroha_data_model" }
 `genesis_consensus::initial` reads the signed handshake and validates the initial NPoS parameters in the same pass over the original instructions. `initial_election` returns the selected epoch length and seed, currency identity, bond minima and scheduling limits for the NPoS mode. [Rust signed election controls](conformance/genesis_consensus/README.md)
 
 The streaming signed-payload verifier accepts the canonical SM2 single controller and its UTF-8 distinguishing identifier through the 8,191-byte limit. It authenticates the signature over the marked transaction digest using the independent [SM2 library](https://github.com/soramitsu/makoto-sm2).
+
+The streaming block-entry test compares 200 complete compact Rust transaction sequences and controls. It verifies all signatures and the original transaction Merkle root for 36 single-transaction sequences and four mixed Ed25519, secp256k1 and SM2 sequences. It also checks foreign network pins, altered roots, short originals and surplus bytes. The fixture drivers live in `conformance/authorities` and `conformance/block_authorities`.
