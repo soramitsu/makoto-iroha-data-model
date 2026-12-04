@@ -79,6 +79,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(out.join(format!("{name}.nrt")), frame)?;
         fs::write(out.join(format!("{name}.root")), tree.root())?;
         if name == "member" {
+            let mut keys: Vec<StateKeyV1> = [b"a".as_slice(), b"abc", b"abd", b"z"]
+                .into_iter()
+                .map(|key| StateKeyV1 {
+                    table: "world.assets".into(),
+                    key: key.to_vec(),
+                })
+                .collect();
+            keys.extend((0..27).map(|n| StateKeyV1 {
+                table: "world.assets".into(),
+                key: format!("b{n:02}").into_bytes(),
+            }));
+            keys.push(StateKeyV1 {
+                table: "world.cell".into(),
+                key: vec![],
+            });
+            keys.sort_by(|a, b| (&a.table, &a.key).cmp(&(&b.table, &b.key)));
+            let mut full = response.clone();
+            full.rows = keys
+                .into_iter()
+                .map(|position| {
+                    let value = tree.get(&position).map(<[u8]>::to_vec);
+                    let witness = tree.prove(&position).unwrap();
+                    assert!(witness.verify(&schema, &tree.root(), &position, value.as_deref()));
+                    KeyedStateRowV1 {
+                        position,
+                        value,
+                        witness,
+                    }
+                })
+                .collect();
+            fs::write(out.join("batch.nrt"), norito::encode_canonical(&full)?)?;
+            full.rows.swap(29, 30);
+            fs::write(
+                out.join("batch-unsorted.nrt"),
+                norito::encode_canonical(&full)?,
+            )?;
+            full.rows.swap(29, 30);
+            full.rows.pop();
+            fs::write(
+                out.join("batch-incomplete.nrt"),
+                norito::encode_canonical(&full)?,
+            )?;
+            full.rows.push(response.rows[0].clone());
+            fs::write(
+                out.join("batch-foreign.nrt"),
+                norito::encode_canonical(&full)?,
+            )?;
+
             let mut duplicate = response.clone();
             duplicate.rows.push(duplicate.rows[0].clone());
             fs::write(

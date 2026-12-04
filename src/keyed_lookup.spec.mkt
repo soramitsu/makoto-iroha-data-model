@@ -33,3 +33,35 @@ pub fn open(
     key: &[u8],
     key_used: usize,
 ) -> Option<Row>;
+
+/// table and key bytes are packed consecutively, in strict (table, key) order.
+/// For row i, its table starts at the preceding key end (zero for the first row).
+#[derive(Copy)]
+pub struct Requests {
+    pub count: usize,
+    pub table_ends: [usize; 32],
+    pub key_ends: [usize; 32],
+}
+/// Up to 32 authenticated original value ranges. Bit i in present marks row i as present.
+#[derive(Copy)]
+pub struct Rows {
+    pub count: usize,
+    pub present: u32,
+    pub starts: [usize; 32],
+    pub ends: [usize; 32],
+}
+/// Authenticate the entire canonical Torii batch against one independent cut and directory.
+/// Refuses duplicate, reordered, dropped or substituted keys and releases all row ranges together.
+pub fn open_batch(
+    frame: &[u8],
+    used: usize,
+    cut: Cut,
+    directory: &[u8],
+    directory_used: usize,
+    packed: &[u8],
+    packed_used: usize,
+    request: &Requests,
+) -> Option<Rows>;
+
+/// Check the exact byte extents, table alphabet, size limits and strict (table,key) order of a selection.
+pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool;

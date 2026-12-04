@@ -84,6 +84,95 @@ fn compare() -> bool
     }
     true
 }
+fn batch() -> bool
+    uses io
+{
+    let expect = byte();
+    let mut frame = [0u8; 32768];
+    let size = buffer(&mut frame);
+    let mut directory = [0u8; 512];
+    let directory_size = buffer(&mut directory);
+    let mut request = keyed_lookup::Requests {
+        count: byte() as usize,
+        table_ends: [0usize; 32],
+        key_ends: [0usize; 32],
+    };
+    let mut packed = [0u8; 2048];
+    let packed_size = buffer(&mut packed);
+    let mut i: usize = 0;
+    while i < request.count && i < 32
+        decreases 32 - i
+    {
+        let table_lo = byte() as usize;
+        let table_hi = byte() as usize;
+        let key_lo = byte() as usize;
+        let key_hi = byte() as usize;
+        request.table_ends[i] = table_lo + 256 * table_hi;
+        request.key_ends[i] = key_lo + 256 * key_hi;
+        i += 1;
+    }
+    let mut schema = [0u8; 32];
+    fill(&mut schema, 32);
+    let mut profile = [0u8; 32];
+    fill(&mut profile, 32);
+    let mut hash = [0u8; 32];
+    fill(&mut hash, 32);
+    let mut root = [0u8; 32];
+    fill(&mut root, 32);
+    let cut = keyed_lookup::Cut {
+        height: 2,
+        block_hash: hash,
+        schema: schema,
+        profile: profile,
+        root: root,
+    };
+    let got = keyed_lookup::open_batch(
+        &frame,
+        size,
+        cut,
+        &directory,
+        directory_size,
+        &packed,
+        packed_size,
+        &request,
+    );
+    let rows = match got {
+        Some(v) => v,
+        None => {
+            return expect == 0;
+        }
+    };
+    if expect == 0 || rows.count != request.count {
+        return false;
+    }
+    let mut value = [0u8; 128];
+    i = 0;
+    while i < rows.count
+        decreases rows.count - i
+    {
+        let present = byte() != 0;
+        let value_size = buffer(&mut value);
+        let start = rows.starts[i];
+        let end = rows.ends[i];
+        if ((rows.present & (1u32 << (i as u32))) != 0) != present
+            || start > end
+            || end > size
+            || end - start != value_size {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < value_size
+            decreases value_size - j
+        {
+            if frame[start + j] != value[j] {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
 fn main() -> u8
     uses io
 {
@@ -95,7 +184,7 @@ fn main() -> u8
         if next == 0 {
             return 0;
         }
-        let matches = compare();
+        let matches = if next == 2 { batch() } else { compare() };
         if !matches {
             print_uint(count);
             println();

@@ -1,9 +1,10 @@
-"""Compare the single-row keyed State verifier with a local Iroha Rust build."""
+"""Compare single and batched keyed State proofs with a local Iroha Rust build."""
 import argparse
 from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 
@@ -116,6 +117,54 @@ def cases(directory):
                 yield replace(actual, expected=0, frame=read(filename))
 
 
+def batch_cases(directory):
+    def load(name):
+        return (directory / name).read_bytes()
+
+    keys = sorted([(b"world.assets", k) for k in [b"a", b"abc", b"abd", b"z"] +
+                   [f"b{i:02}".encode() for i in range(27)]] + [(b"world.cell", b"")])
+    values = {keys[0]: b"", (b"world.assets", b"abc"): b"12345",
+              (b"world.assets", b"z"): b"xyz", (b"world.cell", b""): b"cell"}
+    def blob(value):
+        return struct.pack("<H", len(value)) + value
+    def case(frame, names, success=False, extra=b"", adjust=None):
+        original = bytearray()
+        ranges = []
+        for t, k in names:
+            original.extend(t)
+            te = len(original)
+            original.extend(k)
+            ranges.append((te, len(original)))
+        if adjust:
+            ranges[adjust[0]] = adjust[1]
+        original.extend(extra)
+        fields = [bytes([2, int(success)]), blob(frame), blob(load("directory")), bytes([len(names)]),
+                  blob(original), b"".join(struct.pack("<HH", *r) for r in ranges[:32]),
+                  load("schema"), load("profile"), load("block"), load("member.root")]
+        if success:
+            fields.extend(bytes([int(k in values)]) + blob(values.get(k, b"")) for k in names)
+        return b"".join(fields)
+
+    frame = load("batch.nrt")
+    yield case(frame, keys, True)
+    for path in ("batch-unsorted.nrt", "batch-incomplete.nrt", "batch-foreign.nrt", "member.nrt", "empty-tree.nrt"):
+        yield case(load(path), keys)
+    for names in ([], keys[:-1], keys + [keys[-1]], keys[::-1], [keys[1], *keys[1:]],
+                  [*keys[:-1], (b"world.cell", b"x")], [(b"world.other", k[1]) for k in keys]):
+        yield case(frame, names)
+    yield case(frame, keys, extra=b"x")
+    for ranges in ((0, (0, 0)), (1, (0, 4096)), (25, (256, 255)), (31, (2234, 2234))):
+        yield case(frame, keys, adjust=ranges)
+    for index in (0, 5, 39, 40, 49, 81, 181, len(frame) // 2, len(frame) - 3, len(frame) - 1):
+        changed = bytearray(frame)
+        changed[index] ^= 1
+        if index >= 40:
+            changed[31:39] = crc64(changed[40:])
+        yield case(bytes(changed), keys)
+    for i in range(1, 33):
+        yield case(frame[:-i], keys)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deps", type=Path, required=True)
@@ -135,11 +184,12 @@ def main():
         )
         subprocess.run([args.kamotsu.resolve(), "--package", root, "build"], check=True)
         inputs = list(cases(root))
-        wire = b"".join(case.encode() for case in inputs) + b"\x00"
+        batches = list(batch_cases(root))
+        wire = b"".join(case.encode() for case in inputs) + b"".join(batches) + b"\x00"
         result = subprocess.run([root / "target/debug/keyed_check"], input=wire, capture_output=True)
         if result.returncode:
             raise AssertionError(f"native divergence at case {result.stdout.decode().strip()}: {result.stderr.decode().strip()}")
-        print(f"{len(inputs)} canonical Rust row, independent cut, resealed corruption and truncation checks matched.")
+        print(f"{len(inputs)} single-row and {len(batches)} atomic batch cases matched the Rust row witnesses.")
 
 
 if __name__ == "__main__":
