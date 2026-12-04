@@ -1,0 +1,279 @@
+use payload::Layout;
+fn same(a: &[u8], s: Span, b: &[u8], t: Span) -> bool {
+    if s.start > s.end
+        || s.end > a.len()
+        || t.start > t.end
+        || t.end > b.len()
+        || s.end - s.start != t.end - t.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.end - s.start
+        decreases s.end - s.start - i
+    {
+        if a[s.start + i] != b[t.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn text(data: &[u8], s: Span) -> Option<Span> {
+    let decoded = payload::read_string(&data, s.start, s.end, Layout::Compact);
+    match decoded {
+        Some(v) => { if v.end == s.end { Some(v) } else { None } },
+        None => None,
+    }
+}
+fn blob(data: &[u8], s: Span) -> Option<Span> {
+    let n = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n.value != (s.end - n.next) as u64 {
+        return None;
+    }
+    Some(Span { start: n.next, end: s.end })
+}
+fn optional(data: &[u8], s: Span) -> Option<Span> {
+    let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if v.end != s.end {
+        return None;
+    }
+    Some(Span { start: v.start, end: v.end })
+}
+fn raw(data: &[u8], s: Span) -> Option<[u8; 32]> {
+    if s.start > s.end || s.end > data.len() {
+        return None;
+    }
+    let n = s.end - s.start;
+    if n != 32 && n != 64 {
+        return None;
+    }
+    let mut x = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32usize - i
+    {
+        if n == 64 {
+            if data[s.start + 2 * i] != 1 {
+                return None;
+            }
+            x[i] = data[s.start + 2 * i + 1];
+        } else {
+            x[i] = data[s.start + i];
+        }
+        i += 1;
+    }
+    Some(x)
+}
+fn component(c: u8) -> bool {
+    (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+}
+fn portable(data: &[u8], s: Span) -> bool {
+    if s.start >= s.end
+        || s.end > data.len()
+        || s.end - s.start > 256
+        || !component(data[s.start])
+        || !component(data[s.end - 1]) {
+        return false;
+    }
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        let c = data[i];
+        if !component(c) && c != 45 && c != 95 && c != 47 && c != 58 && c != 46 {
+            return false;
+        }
+        if i > s.start {
+            let prev = data[i - 1];
+            if (c == 46 || c == 47 || c == 58) && (prev == 46 || prev == 47 || prev == 58) {
+                if c != 58 || prev != 58 || (i > s.start + 1 && data[i - 2] == 58) {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+fn label(data: &[u8], s: Span) -> bool {
+    let family = b"pipa-r/pasta";
+    if !portable(&data, s) || s.end - s.start < family.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < family.len()
+        decreases family.len() - i
+    {
+        if data[s.start + i] != family[i] {
+            return false;
+        }
+        i += 1;
+    }
+    s.end - s.start == family.len()
+        || (s.end - s.start > family.len() + 1 && data[s.start + family.len()] == 47)
+}
+// LanePrivacyProof::validate_structure_v1 checks a dense path of canonical, marked sibling
+// digests. Membership in the committed lane registry is an independent state transition.
+fn valid_lane(data: &[u8], span: Span) -> bool {
+    let mut r = compact_record::reader(&data, span);
+    let id = compact_record::field(&data, &mut r);
+    let witness = compact_record::field(&data, &mut r);
+    let mut id_record = compact_record::reader(&data,id);
+    let number = compact_record::field(&data,&mut id_record);
+    if !compact_record::done(&r) || !compact_record::done(&id_record)
+        || compact_record::word(&data,number,2) == None { return false; }
+    let merkle = match compact_record::variant(&data, witness, 0) {
+        Some(v) => v, None => { return false; }
+    };
+    let mut record = compact_record::reader(&data,merkle);
+    let leaf = compact_record::field(&data,&mut record);
+    let path = compact_record::field(&data,&mut record);
+    if !compact_record::done(&record) || leaf.end - leaf.start != 32 { return false; }
+    let mut path_record = compact_record::reader(&data,path);
+    let index_field = compact_record::field(&data,&mut path_record);
+    let siblings = compact_record::field(&data,&mut path_record);
+    let index = match compact_record::word(&data,index_field,4) {
+        Some(v) => v, None => { return false; }
+    };
+    if !compact_record::done(&path_record) { return false; }
+    let mut items = compact_record::reader(&data,siblings);
+    let count = compact_record::count(&data,&mut items);
+    if count == 0 || count > 255 || (count < 32 && index >= (1u64 << (count as u32))) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count decreases count - i {
+        let node = compact_record::field(&data,&mut items);
+        if !items.ok { return false; }
+        let h = match optional(&data,node) { Some(v) => v, None => { return false; } };
+        if h.end - h.start != 32 || (data[h.end-1] & 1) != 1 { return false; }
+        i += 1;
+    }
+    compact_record::done(&items)
+}
+
+pub fn read(data: &[u8], bare: Span) -> Option<Fields> {
+    if bare.start >= bare.end || bare.end > data.len() || bare.end - bare.start > 16777216 {
+        return None;
+    }
+    let mut ins = compact_record::reader(&data, bare);
+    let root = compact_record::field(&data, &mut ins);
+    if !compact_record::done(&ins) {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, root);
+    let label_f = compact_record::field(&data, &mut r);
+    let backend = match text(&data, label_f) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !label(&data, backend) {
+        return None;
+    }
+    let carrier = compact_record::field(&data, &mut r);
+    let key_id = compact_record::field(&data, &mut r);
+    let mut requested = [0u8; 32];
+    let mut key_present = false;
+    let mut tail: usize = 0;
+    let mut last_present = false;
+    let mut lane = Span { start: 0, end: 0 };
+    let mut bound_envelope: Option<[u8; 32]> = None;
+    while r.at < r.end && tail < 3
+        decreases 3usize - tail
+    {
+        let f = compact_record::field(&data, &mut r);
+        let opt = match optional(&data, f) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        last_present = opt.start != opt.end;
+        if last_present && tail == 2 {
+            if !valid_lane(&data,opt) { return None; }
+            lane = opt;
+        } else if last_present {
+            if opt.end - opt.start != 64 {
+                return None;
+            }
+            let h = match raw(&data, opt) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if h == [0u8; 32] {
+                return None;
+            }
+            if tail == 0 {
+                requested = h;
+                key_present = true;
+            } else {
+                bound_envelope = Some(h);
+            }
+        }
+        tail += 1;
+    }
+    if !compact_record::done(&r) || (tail != 0 && !last_present) {
+        return None;
+    }
+    let mut k = compact_record::reader(&data, key_id);
+    let klabel = compact_record::field(&data, &mut k);
+    let name = compact_record::field(&data, &mut k);
+    let kname = match text(&data, name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !compact_record::done(&k)
+        || !portable(&data, kname)
+        || !same(&data, klabel, &data, label_f) {
+        return None;
+    }
+    let mut p = compact_record::reader(&data, carrier);
+    let plabel = compact_record::field(&data, &mut p);
+    let bytes = compact_record::field(&data, &mut p);
+    let envelope = match blob(&data, bytes) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !compact_record::done(&p)
+        || envelope.start == envelope.end
+        || !same(&data, plabel, &data, label_f) {
+        return None;
+    }
+    if bound_envelope != None {
+        let digest = iroha_hash::hash_range(&data,envelope.start,envelope.end-envelope.start);
+        if digest != bound_envelope {
+            return None;
+        }
+    }
+    Some(Fields {
+        backend: backend, backend_field: label_f, envelope: envelope, key_id: key_id,
+        key_hash_present: key_present, requested_key: requested, lane_witness: lane,
+    })
+}
+
+#[test]
+fn refuse_out_of_range_bare_instruction() {
+    let bytes = [0u8;8];
+    let zero = read(&bytes,Span { start: 4,end: 4 });
+    let long = read(&bytes,Span { start: 8,end: 10 });
+    assert zero == None;
+    assert long == None;
+}

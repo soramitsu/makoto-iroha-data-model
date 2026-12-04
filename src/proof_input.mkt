@@ -1,0 +1,70 @@
+pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> Option<Action> {
+    let signed = match transaction::authenticated_payload(&data, envelope, network) {
+        Some(v) => v,
+        None => { return None; }
+    };
+    let mut tx = compact_record::reader(&data, signed);
+    let domain = compact_record::field(&data, &mut tx);
+    let authority = compact_record::field(&data, &mut tx);
+    let created = compact_record::field(&data, &mut tx);
+    let executable = compact_record::field(&data, &mut tx);
+    // Timing, fee and metadata have separate execution policy. All remaining
+    // fields must still lie inside the authenticated original payload.
+    let ttl = compact_record::field(&data, &mut tx);
+    let nonce = compact_record::field(&data, &mut tx);
+    let fee = compact_record::field(&data, &mut tx);
+    let metadata = compact_record::field(&data, &mut tx);
+    let attachments = compact_record::field(&data, &mut tx);
+    if !compact_record::done(&tx) { return None; }
+    let sequence = match compact_record::variant(&data, executable, 0) {
+        Some(v) => v,
+        None => { return None; }
+    };
+    let mut items = compact_record::reader(&data, sequence);
+    let n = compact_record::count(&data, &mut items);
+    if !items.ok || index >= n || n > items.end - items.at { return None; }
+    let mut found: Option<Span> = None;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = compact_record::field(&data, &mut items);
+        if !items.ok { return None; }
+        if i == index {
+            let wire_id = b"\x25iroha.instruction.v1::zk::VerifyProof";
+            let schema = b"iroha_data_model::isi::zk::VerifyProof";
+            found = transfer_input::typed_box(&data, item, &wire_id, &schema);
+            match found {
+                Some(bare) => {
+                    let fields = proof_attachment::read(&data, bare);
+                    if fields == None { return None; }
+                },
+                None => { return None; }
+            }
+        }
+        i += 1;
+    }
+    if !compact_record::done(&items) { return None; }
+    match found {
+        Some(body) => Some(Action { authority: authority, index: index, count: n, body: body }),
+        None => None,
+    }
+}
+
+pub fn select_frame(data: &[u8], used: usize, network: [u8; 32], index: usize) -> Option<Action> {
+    let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let schema = sha256::schema_hash(&name);
+    let signed = match compact_record::compact_frame(&data, Span { start: 0, end: used }, &schema) {
+        Some(v) => v, None => { return None; }
+    };
+    select(&data, signed, network, index)
+}
+
+#[test]
+fn truncated_originals_refuse() {
+    let bytes = [0u8; 7];
+    let a = select_frame(&bytes, 7, [0u8; 32], 0);
+    let b = select(&bytes, Span { start: 1, end: 7 }, [0u8; 32], 0);
+    assert a == None;
+    assert b == None;
+}

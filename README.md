@@ -109,3 +109,9 @@ iroha_data_model = { path = "../iroha_data_model" }
 The streaming signed-payload verifier accepts the canonical SM2 single controller and its UTF-8 distinguishing identifier through the 8,191-byte limit. It authenticates the signature over the marked transaction digest using the independent [SM2 library](https://github.com/soramitsu/makoto-sm2).
 
 The streaming block-entry test compares 200 complete compact Rust transaction sequences and controls. It verifies all signatures and the original transaction Merkle root for 36 single-transaction sequences and four mixed Ed25519, secp256k1 and SM2 sequences. It also checks foreign network pins, altered roots, short originals and surplus bytes. The fixture drivers live in `conformance/authorities` and `conformance/block_authorities`.
+
+### Signed VerifyProof instructions
+
+Use `proof_input::select` with an original block transaction, or `select_frame` with a standalone transaction. Supply the trusted network hash and zero-based instruction index. Both functions authenticate the single controller, validate the complete instruction vector framing and return the authority and original bare VerifyProof bytes. `proof_attachment::read` checks the native PIPA-R backend and verifying-key ID, optional envelope hash and inline lane witness shape. The execution layer owns registry membership, lane membership and the proof verdict.
+
+Compare original Rust signed transactions by running `python3 conformance/proof_input/compare.py --model-rlib /path/to/libiroha_data_model.rlib --stock-dir ../iroha_core_zk/conformance/envelope/fixtures --kamotsu /path/to/kamotsu` with the matching SM-enabled Rust build. The cases cover all five stock relations and Ed25519, secp256k1 and SM2 authorities.

@@ -1,0 +1,62 @@
+fn take(out: &mut [u8], used: usize) -> bool uses io {
+    if used > out.len() { return false; }
+    let mut i: usize = 0;
+    while i < used decreases used - i {
+        out[i] = match read_byte() { Some(v) => v, None => { return false; } };
+        i += 1;
+    }
+    true
+}
+fn width(low: u8) -> Option<usize> uses io {
+    let mut value = low as usize;
+    let mut i: usize = 1;
+    while i < 4 decreases 4 - i {
+        let v = match read_byte() { Some(v) => v, None => { return None; } };
+        value |= (v as usize) << ((8*i) as u32);
+        i += 1;
+    }
+    Some(value)
+}
+fn compare(data: &[u8], s: payload::Span) -> bool uses io {
+    let low = match read_byte() { Some(v) => v, None => { return false; } };
+    let size = width(low);
+    if size != Some(s.end - s.start) { return false; }
+    let mut i = s.start;
+    while i < s.end decreases s.end - i {
+        if read_byte() != Some(data[i]) { return false; }
+        i += 1;
+    }
+    true
+}
+fn main() -> u8 uses io {
+    let mut data = [0u8; 32768];
+    let mut network = [0u8;32];
+    let mut cases: usize = 0;
+    let mut positives: usize = 0;
+    let mut low = read_byte();
+    while low != None && cases < 2048 decreases 2048 - cases {
+        let first = match low { Some(v) => v, None => { return 1; } };
+        let size = match width(first) { Some(v) => v, None => { return 1; } };
+        let a = take(&mut data,size);
+        let b = take(&mut network,32);
+        if !a || !b { return 1; }
+        let index = match read_byte() { Some(v) => v as usize, None => { return 1; } };
+        let expected = read_byte();
+        let v = proof_input::select_frame(&data,size,network,index);
+        if (v != None) != (expected == Some(1u8)) { print_uint(cases as u64); println(); return 1; }
+        match v {
+            Some(x) => {
+                if x.index != index || read_byte() != Some(x.count as u8) { return 1; }
+                let ok = compare(&data,x.authority);
+                let body = compare(&data,x.body);
+                if !ok || !body { return 1; }
+                positives += 1;
+            },
+            None => {}
+        }
+        cases += 1;
+        low = read_byte();
+    }
+    print_uint(cases as u64); println(); print_uint(positives as u64); println();
+    0
+}

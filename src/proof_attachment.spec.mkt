@@ -1,0 +1,20 @@
+use payload::Span;
+
+/// Structural fields of an inline native PIPA-R VerifyProof attachment within a block.
+/// All spans refer to the unchanged original input buffer.
+#[derive(Copy)]
+pub struct Fields {
+    pub backend: Span,
+    pub backend_field: Span,
+    pub envelope: Span,
+    pub key_id: Span,
+    pub key_hash_present: bool,
+    pub requested_key: [u8; 32],
+    /// Empty when the original attachment omits its optional lane witness.
+    pub lane_witness: Span,
+}
+
+/// Validate the original bare instruction within the 16 MiB proposal limit. This verifies
+/// backend consistency, canonical registry identifiers, option tails, the marked envelope
+/// hash and the shape of an inline lane Merkle witness. The ledger owns registry membership.
+pub fn read(data: &[u8], bare: Span) -> Option<Fields>;

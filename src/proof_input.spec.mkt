@@ -1,0 +1,18 @@
+use payload::Span;
+
+/// Signed authority, original instruction index and canonical bare VerifyProof bytes.
+/// All spans refer to the caller's original transaction.
+#[derive(Copy)]
+pub struct Action {
+    pub authority: Span,
+    pub index: usize,
+    pub count: usize,
+    pub body: Span,
+}
+
+/// Select a VerifyProof from an original externally signed transaction inside a certified block.
+/// Checks the signature against the trusted deployment and the entire instruction vector framing.
+pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> Option<Action>;
+
+/// Select a VerifyProof from a canonical compact SignedTransaction frame.
+pub fn select_frame(data: &[u8], used: usize, network: [u8; 32], index: usize) -> Option<Action>;
