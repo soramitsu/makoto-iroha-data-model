@@ -856,6 +856,8 @@ struct Found {
     npos: Span,
     election: bool,
     collect_parameters: bool,
+    collect_fees: bool,
+    fees: Span,
     parameter_mask: u8,
     parameters: [u64; 8],
 }
@@ -960,7 +962,9 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
     }
     let owner = exact(&d, key, &v_consensus_handshake_meta);
     let other = b"sumeragi_npos_parameters";
-    if !owner && (!found.election || !exact(&d, key, &other)) {
+    let fee_name = b"root_fees_v1";
+    let fee = found.collect_fees && exact(&d, key, &fee_name);
+    if !owner && !fee && (!found.election || !exact(&d, key, &other)) {
         return true;
     }
     let wrapped = match single(&d, json) {
@@ -983,6 +987,11 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
             return false;
         }
         found.handshake = bytes;
+    } else if fee {
+        if found.fees.start != 0 {
+            return false;
+        }
+        found.fees = bytes;
     } else {
         if found.npos.start != 0 {
             return false;
@@ -1056,7 +1065,13 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
     }
     done(&seq)
 }
-fn selections(wire: &[u8], used: usize, election: bool, collect_parameters: bool) -> Option<Found> {
+fn selections(
+    wire: &[u8],
+    used: usize,
+    election: bool,
+    collect_parameters: bool,
+    collect_fees: bool,
+) -> Option<Found> {
     let v_x00 = b"\x00";
 
     if used > 8388608 {
@@ -1098,6 +1113,8 @@ fn selections(wire: &[u8], used: usize, election: bool, collect_parameters: bool
         npos: missing,
         election: election,
         collect_parameters: collect_parameters,
+        collect_fees: collect_fees,
+        fees: missing,
         parameter_mask: 0,
         parameters: [0u64; 8],
     };
@@ -1121,7 +1138,7 @@ fn selections(wire: &[u8], used: usize, election: bool, collect_parameters: bool
     Some(found)
 }
 pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
-    let f = match selections(&wire, used, false, false) {
+    let f = match selections(&wire, used, false, false, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1351,7 +1368,7 @@ pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election> {
     policy(&wire, span, true)
 }
 pub fn initial(wire: &[u8], used: usize) -> Option<Initial> {
-    let f = match selections(&wire, used, true, false) {
+    let f = match selections(&wire, used, true, false, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1421,7 +1438,7 @@ fn clock_and_transport(cadence: u64, p: &[u64; 8]) -> bool {
 }
 
 pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]> {
-    let f = match selections(&wire, used, true, true) {
+    let f = match selections(&wire, used, true, true, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1506,4 +1523,22 @@ fn signed_v1_clock_and_retry_bounds() {
     let excessive = clock_and_transport(1000, &p);
     let overflow = clock_and_transport(u64::MAX, &p);
     assert good && !short && !excessive && !overflow;
+}
+
+pub fn root_fee_json(wire: &[u8], used: usize) -> Option<Span> {
+    let f = match selections(&wire, used, true, false, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if f.fees.start == 0 { None } else { Some(f.fees) }
+}
+
+#[test]
+fn fee_instruction_scan_requires_a_signed_block_frame() {
+    let empty = [0u8; 1];
+    let value = root_fee_json(&empty, 0);
+    let malformed = root_fee_json(&empty, empty.len());
+    assert value == None && malformed == None;
 }

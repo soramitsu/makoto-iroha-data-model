@@ -58,3 +58,8 @@ pub fn initial_election(original: &Initial) -> Option<Election>;
 /// and the canonical, complete initial epoch frame. The caller must derive that epoch from
 /// this same issuer-authenticated block before using the result as a handshake identity.
 pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]>;
+
+/// Locate the intact original JSON value of the sole typed root_fees_v1 SetParameter
+/// in the canonical height-one block. The caller authenticates the original signatures
+/// and validates the monetary policy against the signed root scope before using it.
+pub fn root_fee_json(wire: &[u8], used: usize) -> Option<Span>;
