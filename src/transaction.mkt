@@ -364,9 +364,12 @@ fn ordinary_network_excludes_genesis_and_unmarked_hashes() {
 }
 
 pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool {
+    verify_single_prefix(&envelope, envelope.len(), network)
+}
+pub fn verify_single_prefix(envelope: &[u8], used: usize, network: [u8; 32]) -> bool {
     let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
     let schema = sha256::schema_hash(&name);
-    let view = match frame::open_frame(&envelope, envelope.len(), &schema, 8) {
+    let view = match frame::open_frame(&envelope, used, &schema, 8) {
         Some(v) => v,
         None => {
             return false;
@@ -375,11 +378,7 @@ pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool {
     if view.layout != Layout::Compact {
         return false;
     }
-    let body = authenticated_payload(
-        &envelope,
-        Span { start: view.start, end: envelope.len() },
-        network,
-    );
+    let body = authenticated_payload(&envelope, Span { start: view.start, end: used }, network);
     body != None
 }
 

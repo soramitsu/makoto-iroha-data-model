@@ -18,6 +18,19 @@ pub fn ed25519_key_at(data: &[u8], at: usize, used: usize) -> Option<[u8; 32]> {
     peer_id::ed25519_key(&data, controller.next, used)
 }
 
+pub fn secp256k1_key(data: &[u8], used: usize) -> Option<[u8; 33]> {
+    let controller = match payload::read_tag(&data, 0, used, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if controller.value != 0 {
+        return None;
+    }
+    peer_id::secp256k1_key(&data, controller.next, used)
+}
+
 #[test]
 fn rust_transaction_authority() {
     // Authority from fixtures/norito_rpc/transaction_fixtures.manifest.json.

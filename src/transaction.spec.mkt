@@ -32,10 +32,13 @@ pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize>;
 /// The genesis marker never matches an ordinary deployment. Other fields remain unchecked.
 pub fn matches_network(data: &[u8], expected: &[u8]) -> bool;
 
-/// Authenticate one compact, single-Ed25519 SignedTransaction for an ordinary
+/// Authenticate one compact, single-key Ed25519 or secp256k1 SignedTransaction for an ordinary
 /// deployment. The network is the pinned genesis hash. This does not execute it.
 pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool;
 
-/// Verify a Compact single-Ed25519 envelope embedded in its parent buffer. Return the
+/// Verify an exact initialized envelope prefix under the pinned network.
+pub fn verify_single_prefix(envelope: &[u8], used: usize, network: [u8; 32]) -> bool;
+
+/// Verify a Compact single-key Ed25519 or secp256k1 envelope embedded in its parent buffer. Return the
 /// authenticated bare payload extent, requiring exact consumption and the pinned deployment.
 pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span>;

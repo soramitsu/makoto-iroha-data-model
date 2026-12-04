@@ -1,0 +1,59 @@
+fn fill(out: &mut [u8], used: usize) -> bool
+    uses io
+{
+    if used > out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        out[i] = match read_byte() {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 65536
+        decreases 65536 - i
+    {
+        let lo = match read_byte() {
+            Some(v) => v as usize,
+            None => {
+                return 0;
+            }
+        };
+        let hi = match read_byte() {
+            Some(v) => v as usize,
+            None => {
+                return 1;
+            }
+        };
+        let n = lo + 256 * hi;
+        let mut network = [0u8; 32];
+        let mut wire = [0u8; 4096];
+        let got_network = fill(&mut network, 32);
+        let got_envelope = fill(&mut wire, n);
+        if !got_network || !got_envelope {
+            return 1;
+        }
+        let valid = transaction::verify_single_prefix(&wire, n, network);
+        if valid {
+            print_uint(1);
+        } else {
+            print_uint(0);
+        }
+        println();
+        i += 1;
+    }
+    2
+}

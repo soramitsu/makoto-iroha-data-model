@@ -4,7 +4,8 @@ pub fn start(deployment: Deployment) -> Verifier {
     Verifier {
         deployment: deployment,
         hash: blake2::start(),
-        authority: [0u8; 79],
+        authority: [0u8; 81],
+        authority_len: 0,
         prefix: [0u8; 10],
         used: 0,
         field: 0,
@@ -41,8 +42,11 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
             return false;
         }
     }
-    if v.field == 1 && n != 79 {
-        return false;
+    if v.field == 1 {
+        if n != 79 && n != 81 {
+            return false;
+        }
+        v.authority_len = n as usize;
     }
     v.left = n;
     true
@@ -73,7 +77,7 @@ fn consume(v: &mut Verifier, byte: u8) -> bool {
         }
     }
     if v.field == 1 {
-        v.authority[79 - (v.left as usize)] = byte;
+        v.authority[v.authority_len - (v.left as usize)] = byte;
     }
     // TODO: decode and re-encode the remaining typed fields before admission.
     v.left -= 1;
@@ -124,12 +128,6 @@ pub fn verify(v: &Verifier, signature: &[u8]) -> bool {
     if v.failed || v.field != 9 || v.used != 0 || v.left != 0 {
         return false;
     }
-    let key = match account_id::ed25519_key(&v.authority, 79) {
-        Some(k) => k,
-        None => {
-            return false;
-        }
-    };
     let sig = match decode_signature(&signature) {
         Some(s) => s,
         None => {
@@ -138,7 +136,16 @@ pub fn verify(v: &Verifier, signature: &[u8]) -> bool {
     };
     let mut digest = blake2::finish(&v.hash);
     digest[31] |= 1;
-    ed25519_dalek::verify_prime_order(&key, &sig, &digest)
+    if v.authority_len == 79 {
+        return match account_id::ed25519_key(&v.authority, v.authority_len) {
+            Some(key) => ed25519_dalek::verify_prime_order(&key, &sig, &digest),
+            None => false,
+        };
+    }
+    match account_id::secp256k1_key(&v.authority, v.authority_len) {
+        Some(key) => iroha_secp256k1::verify(&key, &digest, &sig),
+        None => false,
+    }
 }
 
 #[test]

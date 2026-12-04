@@ -1,6 +1,6 @@
 # Iroha 3 transaction projections and streaming block checks
 
-Check the deployment identity and read creation time, lifetime and nonce. Compare the embedded payload of a signed envelope with a separately framed payload and encode the compact external-entrypoint hash input. Stream compact signed blocks, check external entrypoint roots and directly hashed bundles, and reconstruct header hashes. For compact external transactions, the reader accepts a single Ed25519 authority. It verifies the signature over the marked BLAKE2b-256 digest of the bare payload, separate from the entrypoint hash. Pass a `Deployment` to `block_wire::begin` with `genesis` true only for height one and `network` set to the independently pinned genesis header hash. Check ancestry and that pin separately. Use `transaction::verify_single` for an ordinary standalone frame.
+Check the deployment identity and read creation time, lifetime and nonce. Compare the embedded payload of a signed envelope with a separately framed payload and encode the compact external-entrypoint hash input. Stream compact signed blocks, check external entrypoint roots and directly hashed bundles, and reconstruct header hashes. For compact external transactions, the reader accepts single Ed25519 and secp256k1 authorities. The ECDSA path applies Iroha’s SHA-256 message hash to the marked payload digest and requires a compressed key and low-S signature. It verifies the signature over the marked BLAKE2b-256 digest of the bare payload, separate from the entrypoint hash. Pass a `Deployment` to `block_wire::begin` with `genesis` true only for height one and `network` set to the independently pinned genesis header hash. Check ancestry and that pin separately. Use `transaction::verify_single` for an ordinary standalone frame.
 
 Only the deployment, authority, signature and top-level field boundaries are interpreted by the streaming signature check. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
 
@@ -61,6 +61,7 @@ git clone https://github.com/soramitsu/makoto-curve25519-dalek.git curve25519_da
 git clone https://github.com/soramitsu/makoto-ed25519-dalek.git ed25519_dalek
 git clone https://github.com/soramitsu/makoto-ed25519.git ed25519
 git clone https://github.com/soramitsu/makoto-hex.git hex
+git clone https://github.com/soramitsu/makoto-k256.git k256
 git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
 git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_base
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
@@ -95,3 +96,8 @@ iroha_data_model = { path = "../iroha_data_model" }
 
 
 `keyed_schema::reopen` reads the canonical deployment bundle carrying the selected runtime and installed native storage descriptors. Supply the independently authenticated schema digest. The implementation reconstructs each stock definition ID, resolves the exact installed set and verifies the canonical ordered directory before writing it to the caller’s output. [Rust deployment bundle differential](conformance/keyed_schema/README.md)
+
+
+### Single-controller transaction conformance
+
+`conformance/authorities/reference.rs` signs ordinary transactions using Iroha’s stock Ed25519 and secp256k1 implementations. Compile it with the Iroha workspace’s `iroha_crypto`, `iroha_data_model` and `norito` dependencies. Run `python3 conformance/authorities/compare.py --rust-reference /path/to/reference --kamotsu /path/to/kamotsu` to compare both algorithms, deployment pins, schema identities, signatures and mutations of re-framed payloads.

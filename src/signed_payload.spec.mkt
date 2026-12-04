@@ -12,7 +12,8 @@ pub struct Deployment {
 pub struct Verifier {
     deployment: Deployment,
     hash: Stream,
-    authority: [u8; 79],
+    authority: [u8; 81],
+    authority_len: usize,
     prefix: [u8; 10],
     used: usize,
     field: usize,
