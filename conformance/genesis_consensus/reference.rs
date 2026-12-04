@@ -1,5 +1,6 @@
 //! Read original typed handshake metadata, and author signed selection controls with Rust Iroha.
 mod election;
+mod native_config;
 use iroha_crypto::{Algorithm, KeyPair};
 use iroha_data_model::{
     block::{
@@ -98,6 +99,12 @@ fn run() -> Option<()> {
     set_instruction_registry(iroha_data_model::instruction_registry::default());
     let args: Vec<_> = env::args().collect();
     let path = Path::new(args.get(2)?);
+    if args[1] == "config-fixtures" {
+        return native_config::fixtures(path, Path::new(args.get(3)?));
+    }
+    if args[1] == "config" {
+        return native_config::read(path, Path::new(args.get(3)?), Path::new(args.get(4)?));
+    }
     if args[1] == "election-fixtures" {
         return election::fixtures(path, Path::new(args.get(3)?));
     }

@@ -53,3 +53,8 @@ pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election>;
 
 /// Return the verified native election only for a signed NPoS mode.
 pub fn initial_election(original: &Initial) -> Option<Election>;
+
+/// Compute Rust's V1 consensus configuration fingerprint from the signed explicit parameters
+/// and the canonical, complete initial epoch frame. The caller must derive that epoch from
+/// this same issuer-authenticated block before using the result as a handshake identity.
+pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]>;

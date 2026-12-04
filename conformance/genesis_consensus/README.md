@@ -15,3 +15,9 @@ MAKOTO_BLST_PREFIX=/path/to/makoto/target/host-libs/blst python3 -B conformance/
 `genesis_consensus::initial` selects the handshake and NPoS custom parameter from the same signed transaction list. Permissioned mode permits an absent election parameter and validates every field of a supplied one. NPoS requires exactly one and checks the active Global XOR currency precision and minimum epoch length. Both paths check committee size, the canonical XOR asset identity, positive quantities, nonzero seed and scheduling fields, and the three-epoch evidence retention bound using checked arithmetic. `initial_election` returns the active election for a verified NPoS selection.
 
 The Rust comparison checks every original seed byte, currency UUID, quantity and timing value. It covers a permissioned block with no parameter, overlapping and unrelated signed owners, multiple separate transactions, the distinct permissioned versus active bond precision rule, all permitted committee sizes, the synthetic XOR identity, a 511-bit quantity, arithmetic overflow and the exact retention boundary.
+
+The native configuration check compares the complete domain-bound V1 configuration digest
+with `consensus_configuration_fingerprint` for each stock original and re-signed parameter
+changes. Rust emits the canonical epoch and tuple. Makoto reopens the epoch frame and
+independently verifies all eight typed Sumeragi parameters. Negative cases cover missing
+and repeated parameters, clock drift, retry interval, payload capacity and epoch framing.

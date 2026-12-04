@@ -85,6 +85,29 @@ def compare(root, programs, originals):
 
     for f in originals:
         case("stock " + str(f), "block", f, True)
+        epoch = root / "epoch.nrt"
+        frame = root / "configuration.nrt"
+        reference = subprocess.check_output([programs[0], "config", f, epoch, frame])
+        native = subprocess.check_output([programs[1], "config", f, epoch])
+        assert len(reference.splitlines()) == 32 and native == reference
+        original = epoch.read_bytes()
+        for bad in (original[:-1], original+b"!", bytes(40), frame.read_bytes()):
+            epoch.write_bytes(bad)
+            assert subprocess.run([programs[1], "config", f, epoch], capture_output=True).returncode == 2
+            totals[1] += 1
+        totals[0] += 1
+    subprocess.run([programs[0], "config-fixtures", originals[0], fixture], check=True)
+    for name in ("copy", "valid-edit", "missing", "repeat", "clock", "retry", "capacity"):
+        new = fixture / ("config-" + name)
+        epoch = root / "epoch.nrt"
+        # Missing or invalid parameters are rejected after Rust authenticated the genesis epoch.
+        # Supply a valid stock epoch to the native refusal, so malformed epoch bytes cannot mask it.
+        subprocess.check_output([programs[0], "config", originals[0], epoch, frame])
+        reference = subprocess.run([programs[0], "config", new, epoch, frame], capture_output=True)
+        native = subprocess.run([programs[1], "config", new, epoch], capture_output=True)
+        assert reference.returncode == native.returncode == (0 if name in ("copy","valid-edit") else 2), (name, reference.stderr, native.stderr)
+        assert reference.stdout == native.stdout, name
+        totals[0 if native.returncode == 0 else 1] += 1
     for name in ("one", "foreign", "two", "separate", "preceded", "followed"):
         case("signed " + name, "block", fixture / name, name in ("one", "preceded", "followed"))
     source = (fixture / "metadata.json").read_bytes()

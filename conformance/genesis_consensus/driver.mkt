@@ -100,6 +100,16 @@ fn check(wire: &mut [u8]) -> u8
             return 2;
         }
     };
+    if n == 6 && cmd[0] == 99 {
+        let mut epoch=[0u8;8192];
+        let read_epoch=load(3,&mut epoch);
+        let size=match read_epoch { Some(v)=>v, None=>{return 2;} };
+        let hash=match genesis_consensus::configuration(&wire,used,&epoch,size) {
+            Some(v)=>v,None=>{return 2;}
+        };
+        digest(&hash);
+        return 0;
+    }
     if n == 6 && cmd[0] == 112 {
         let parsed = match genesis_consensus::election_parameters(
             &wire,

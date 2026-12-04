@@ -855,6 +855,9 @@ struct Found {
     handshake: Span,
     npos: Span,
     election: bool,
+    collect_parameters: bool,
+    parameter_mask: u8,
+    parameters: [u64; 8],
 }
 fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
     let v_consensus_handshake_meta = b"consensus_handshake_meta";
@@ -897,6 +900,40 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
             return false;
         }
     };
+    if tag.value == 0 && found.collect_parameters {
+        let choice = match payload::read_tag(&d, value.start, value.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if choice.value >= 8 {
+            return false;
+        }
+        let bit = 1u8 << (choice.value as u32);
+        if (found.parameter_mask & bit) != 0 {
+            return false;
+        }
+        let scalar = match variant(&d, value, choice.value as u32) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let width = if choice.value == 5 { 4usize } else { 8usize };
+        let n = match compact_record::word(&d, scalar, width) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if choice.value != 0 && n == 0 {
+            return false;
+        }
+        found.parameter_mask |= bit;
+        found.parameters[choice.value as usize] = n;
+        return true;
+    }
     if tag.value != 5 {
         return true;
     }
@@ -1019,7 +1056,7 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
     }
     done(&seq)
 }
-fn selections(wire: &[u8], used: usize, election: bool) -> Option<Found> {
+fn selections(wire: &[u8], used: usize, election: bool, collect_parameters: bool) -> Option<Found> {
     let v_x00 = b"\x00";
 
     if used > 8388608 {
@@ -1056,7 +1093,14 @@ fn selections(wire: &[u8], used: usize, election: bool) -> Option<Found> {
     let mut seq = reader(&wire, entries);
     let n = count(&wire, &mut seq);
     let missing = Span { start: 0, end: 0 };
-    let mut found = Found { handshake: missing, npos: missing, election: election };
+    let mut found = Found {
+        handshake: missing,
+        npos: missing,
+        election: election,
+        collect_parameters: collect_parameters,
+        parameter_mask: 0,
+        parameters: [0u64; 8],
+    };
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -1077,7 +1121,7 @@ fn selections(wire: &[u8], used: usize, election: bool) -> Option<Found> {
     Some(found)
 }
 pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
-    let f = match selections(&wire, used, false) {
+    let f = match selections(&wire, used, false, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1307,7 +1351,7 @@ pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election> {
     policy(&wire, span, true)
 }
 pub fn initial(wire: &[u8], used: usize) -> Option<Initial> {
-    let f = match selections(&wire, used, true) {
+    let f = match selections(&wire, used, true, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1364,4 +1408,102 @@ fn election_distinguishes_basic_policy_from_the_active_global_election() {
     e.evidence_horizon_blocks = u64::MAX;
     let overflow = valid_election(&e, false);
     assert basic && !short && admitted && !overflow;
+}
+
+// Parameter indices are the tags of the signed SumeragiParameter V1 enum.
+fn clock_and_transport(cadence: u64, p: &[u64; 8]) -> bool {
+    cadence != 0
+        && cadence <= u64::MAX / 7201
+        && p[0] <= 60000
+        && p[1] >= 2 * p[0] + 4 * cadence
+        && p[2] >= cadence
+        && p[5] <= 16777216
+}
+
+pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]> {
+    let f = match selections(&wire, used, true, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if f.parameter_mask != 255 {
+        return None;
+    }
+    let h = match metadata(&wire, f.handshake) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !clock_and_transport(h.block_cadence_ms, &f.parameters) || epoch_len > 8192 {
+        return None;
+    }
+    // Norito schema identifiers for the Rust V1 context and its native configuration tuple.
+    let epoch_schema = b"\x2f\x8d\xdb\xce\x70\xdf\xe2\x01\xd8\x82\xe5\xbb\x2d\x3f\x88\x89";
+    let tuple_schema = b"\x2b\xdc\xa8\x54\xd1\xbe\x15\x00\x34\x5d\xbf\x49\xe3\x45\xff\x6e";
+    let body = match compact_record::compact_frame(
+        &epoch,
+        Span { start: 0, end: epoch_len },
+        &epoch_schema,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut buf = [0u8; 8288];
+    let mut w = encoder::start(Layout::Compact, 1);
+    let version = b"\x01\x00";
+    encoder::write_field(&mut w, &mut buf, &version);
+    encoder::write_length(&mut w, &mut buf, (body.end - body.start) as u64);
+    let mut i = body.start;
+    while i < body.end
+        decreases body.end - i
+    {
+        encoder::write_word(&mut w, &mut buf, 1, epoch[i] as u64);
+        i += 1;
+    }
+    let record = encoder::begin_field(&mut w, &mut buf);
+    let mut j: usize = 0;
+    while j < 6
+        decreases 6 - j
+    {
+        let width = if j == 4 { 4usize } else { 8usize };
+        let value = if j == 0 { h.block_cadence_ms } else { f.parameters[j + 1] };
+        encoder::write_length(&mut w, &mut buf, width as u64);
+        encoder::write_word(&mut w, &mut buf, width, value);
+        j += 1;
+    }
+    encoder::finish_field(&mut w, &mut buf, record);
+    let sealed = encoder::seal(&w, &mut buf, &tuple_schema);
+    let n = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"iroha:native-config:v1";
+    let mut hash = blake2::start();
+    let a = blake2::update(&mut hash, &domain, 0, domain.len());
+    let b = blake2::update(&mut hash, &buf, 0, n);
+    if !a || !b {
+        return None;
+    }
+    let mut id = blake2::finish(&hash);
+    id[31] |= 1;
+    Some(id)
+}
+
+#[test]
+fn signed_v1_clock_and_retry_bounds() {
+    let mut p = [0u64, 4000u64, 1000u64, 1u64, 1u64, 16777216u64, 1u64, 1u64];
+    let good = clock_and_transport(1000, &p);
+    p[1] = 3999;
+    let short = clock_and_transport(1000, &p);
+    p[1] = 4000;
+    p[5] += 1;
+    let excessive = clock_and_transport(1000, &p);
+    let overflow = clock_and_transport(u64::MAX, &p);
+    assert good && !short && !excessive && !overflow;
 }
