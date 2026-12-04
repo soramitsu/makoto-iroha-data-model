@@ -10,69 +10,23 @@ fn singleton_zero(data: &[u8], field_value: Span, width: usize) -> bool {
     done(&r) && word(&data, v, width) == Some(0u64)
 }
 
-fn schedule(
-    data: &[u8],
-    fields: Span,
-    payload_bytes: u64,
-    instructions: u64,
-    policy: Option<Schedule>,
-) -> Option<Quantity> {
-    if instructions > u64::MAX / 180 {
+pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity> {
+    if instructions > u64::MAX / 180 || !quantity::valid(policy.base) {
         return None;
     }
-    let mut r = reader(&data, fields);
-    let bytes = field(&data, &mut r);
-    let count = field(&data, &mut r);
-    let gas = field(&data, &mut r);
-    // Native TransferBox::Asset under the baseline instruction cost table.
-    let units = instructions * 180;
-    if word(&data, bytes, 8) != Some(payload_bytes)
-        || word(&data, count, 8) != Some(instructions)
-        || word(&data, gas, 8) != Some(units) {
-        return None;
-    }
-    let base = field(&data, &mut r);
-    let mut total = match transfer_input::amount(&data, base) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    match policy {
-        Some(p) => {
-            if p.base != total {
-                return None;
-            }
-        }
-        None => {}
-    }
-    let counts = [payload_bytes, instructions, units];
+    let counts = [payload_bytes, instructions, instructions * 180];
+    let mut total = policy.base;
     let mut i: usize = 0;
     while i < 3
         decreases 3 - i
     {
-        let rate_value = field(&data, &mut r);
-        let rate = match transfer_input::amount(&data, rate_value) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
+        let rate = if i == 0 {
+            policy.per_byte
+        } else if i == 1 {
+            policy.per_instruction
+        } else {
+            policy.per_gas
         };
-        match policy {
-            Some(p) => {
-                let required = if i == 0 {
-                    p.per_byte
-                } else if i == 1 {
-                    p.per_instruction
-                } else {
-                    p.per_gas
-                };
-                if required != rate {
-                    return None;
-                }
-            }
-            None => {}
-        }
         let component = match quantity::checked_mul_count(rate, counts[i]) {
             Some(v) => v,
             None => {
@@ -87,7 +41,71 @@ fn schedule(
         };
         i += 1;
     }
-    if done(&r) { Some(total) } else { None }
+    Some(total)
+}
+
+fn schedule(
+    data: &[u8],
+    fields: Span,
+    payload_bytes: u64,
+    instructions: u64,
+    policy: Option<Schedule>,
+) -> Option<Quantity> {
+    if instructions > u64::MAX / 180 {
+        return None;
+    }
+    let mut r = reader(&data, fields);
+    let bytes = field(&data, &mut r);
+    let count = field(&data, &mut r);
+    let gas = field(&data, &mut r);
+    if word(&data, bytes, 8) != Some(payload_bytes)
+        || word(&data, count, 8) != Some(instructions)
+        || word(&data, gas, 8) != Some(instructions * 180) {
+        return None;
+    }
+    let zero = quantity::zero();
+    let mut rates = Schedule {
+        asset: [0u8; 16],
+        base: zero,
+        per_byte: zero,
+        per_instruction: zero,
+        per_gas: zero,
+    };
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let item = field(&data, &mut r);
+        let rate = match transfer_input::amount(&data, item) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 0 {
+            rates.base = rate;
+        } else if i == 1 {
+            rates.per_byte = rate;
+        } else if i == 2 {
+            rates.per_instruction = rate;
+        } else {
+            rates.per_gas = rate;
+        }
+        i += 1;
+    }
+    if !done(&r) {
+        return None;
+    }
+    match policy {
+        Some(expected) => {
+            rates.asset = expected.asset;
+            if expected != rates {
+                return None;
+            }
+        }
+        None => {}
+    }
+    charge(rates, payload_bytes, instructions)
 }
 
 fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) -> Option<u64> {
@@ -266,4 +284,20 @@ fn present(
         }
     }
     schedule(&receipt_wire, rates, n, batch.count as u64, policy) == Some(amount)
+}
+
+#[test]
+fn meter_uses_widened_quantities_and_rejects_gas_overflow() {
+    let one = quantity::from_u64(1);
+    let policy = Schedule {
+        asset: [0u8; 16],
+        base: one,
+        per_byte: one,
+        per_instruction: one,
+        per_gas: one,
+    };
+    let cost = charge(policy, 560, 1);
+    let expected = quantity::from_u64(742);
+    let overflow = charge(policy, 16, u64::MAX);
+    assert cost == Some(expected) && overflow == None;
 }

@@ -6,6 +6,8 @@ use quantity::Quantity;
 pub struct Batch {
     pub authority: [u8; 32],
     pub count: usize,
+    /// Original bare TransactionPayload length plus its 40-byte canonical frame.
+    pub payload_bytes: u64,
     pub remaining: usize,
     pub fee_asset: [u8; 16],
     pub fee_limit: Quantity,

@@ -195,6 +195,7 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
     Some(Batch {
         authority: key,
         count: n,
+        payload_bytes: (body.end - body.start) as u64 + 40,
         remaining: n,
         fee_asset: payer.id,
         fee_limit: payer.max,
@@ -577,6 +578,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     let mut batch = Batch {
         authority: [0u8; 32],
         count: 1,
+        payload_bytes: 560,
         remaining: 1,
         fee_asset: [0u8; 16],
         fee_limit: quantity::zero(),
