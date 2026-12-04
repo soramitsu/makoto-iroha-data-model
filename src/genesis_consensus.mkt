@@ -32,7 +32,7 @@ struct Cursor {
 }
 #[derive(Copy)]
 struct Token {
-    bytes: [u8; 74],
+    bytes: [u8; 155],
     used: usize,
 }
 fn peek(d: &[u8], c: &Cursor) -> u8 {
@@ -94,7 +94,7 @@ fn unit(d: &[u8], c: &mut Cursor) -> u32 {
 // Every recognized scalar and key is ASCII. Longer or non-ASCII strings are still
 // consumed and validated, including Unicode surrogate pairs, for skipped enum fields.
 fn string(d: &[u8], c: &mut Cursor) -> Token {
-    let mut t = Token { bytes: [0u8; 74], used: 0 };
+    let mut t = Token { bytes: [0u8; 155], used: 0 };
     let consumed = take(&d, &mut c, 34);
     if !consumed {
         return t;
@@ -257,7 +257,15 @@ fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32] {
             c.ok = false;
         }
         let tag = b"hash";
-        if literal::parse(&tag, &t.bytes) == None {
+        let mut original = [0u8; 74];
+        let mut i: usize = 0;
+        while i < original.len()
+            decreases original.len() - i
+        {
+            original[i] = t.bytes[i];
+            i += 1;
+        }
+        if literal::parse(&tag, &original) == None {
             c.ok = false;
         }
         start = 5;
@@ -844,8 +852,9 @@ fn single(d: &[u8], s: Span) -> Option<Span> {
 }
 #[derive(Copy)]
 struct Found {
-    one: bool,
-    bytes: Span,
+    handshake: Span,
+    npos: Span,
+    election: bool,
 }
 fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
     let v_consensus_handshake_meta = b"consensus_handshake_meta";
@@ -912,7 +921,9 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
     if key.end != id.end {
         return false;
     }
-    if !exact(&d, key, &v_consensus_handshake_meta) {
+    let owner = exact(&d, key, &v_consensus_handshake_meta);
+    let other = b"sumeragi_npos_parameters";
+    if !owner && (!found.election || !exact(&d, key, &other)) {
         return true;
     }
     let wrapped = match single(&d, json) {
@@ -927,11 +938,21 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
             return false;
         }
     };
-    if bytes.end != wrapped.end || found.one {
+    if bytes.end != wrapped.end {
         return false;
     }
-    found.one = true;
-    found.bytes = bytes;
+    if owner {
+        if found.handshake.start != 0 {
+            return false;
+        }
+        found.handshake = bytes;
+    } else {
+        if found.npos.start != 0 {
+            return false;
+        }
+        found.npos = bytes;
+    }
+
     true
 }
 fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
@@ -948,7 +969,7 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
         }
     };
     if tag.value != 0 {
-        return tag.value == 1 || tag.value == 2 || tag.value == 4;
+        return !found.election && (tag.value == 1 || tag.value == 2 || tag.value == 4);
     }
     let mut e = reader(&d, env);
     let sig = field(&d, &mut e);
@@ -978,7 +999,7 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
         }
     };
     if tag.value != 0 {
-        return tag.value <= 4;
+        return !found.election && tag.value <= 4;
     }
     let mut seq = reader(&d, values);
     let n = count(&d, &mut seq);
@@ -998,7 +1019,7 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
     }
     done(&seq)
 }
-pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
+fn selections(wire: &[u8], used: usize, election: bool) -> Option<Found> {
     let v_x00 = b"\x00";
 
     if used > 8388608 {
@@ -1034,7 +1055,8 @@ pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
     }
     let mut seq = reader(&wire, entries);
     let n = count(&wire, &mut seq);
-    let mut found = Found { one: false, bytes: Span { start: 0, end: 0 } };
+    let missing = Span { start: 0, end: 0 };
+    let mut found = Found { handshake: missing, npos: missing, election: election };
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -1049,10 +1071,19 @@ pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
         }
         i += 1;
     }
-    if !done(&seq) || !found.one {
+    if !done(&seq) || found.handshake.start == 0 {
         return None;
     }
-    metadata(&wire, found.bytes)
+    Some(found)
+}
+pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
+    let f = match selections(&wire, used, false) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    metadata(&wire, f.handshake)
 }
 
 #[test]
@@ -1086,4 +1117,251 @@ fn scope_extension_skips_one_complete_json_value() {
     c = Cursor { at: 0, end: bad.len(), ok: true };
     let refused = skip_value(&bad, &mut c, 30);
     assert !refused;
+}
+
+fn empty_election() -> Election {
+    Election {
+        epoch_seed: [0u8; 32],
+        epoch_length_blocks: 0,
+        xor_asset_definition_id: [0u8; 16],
+        max_validators: 0,
+        min_self_bond: quantity::zero(),
+        min_nomination_bond: quantity::zero(),
+        finality_margin_blocks: 0,
+        evidence_horizon_blocks: 0,
+        activation_lag_blocks: 0,
+        slashing_delay_blocks: 0,
+    }
+}
+fn bond(wire: &[u8], c: &mut Cursor) -> Option<quantity::Quantity> {
+    let t = string(&wire, &mut c);
+    quantity::parse_decimal(&t.bytes, 0, t.used)
+}
+fn valid_election(p: &Election, active: bool) -> bool {
+    let synthetic = b"\x5e\xcd\x1e\x80\xac\x7d\x4d\x18\xb2\x27\x72\x09\x1a\x73\xfc\x13";
+    if p.xor_asset_definition_id == synthetic
+        || p.epoch_seed == [0u8; 32]
+        || p.max_validators < 4
+        || p.max_validators > 31
+        || (p.max_validators - 1) % 3 != 0
+        || p.min_self_bond.magnitude == [0u8; 64]
+        || p.min_nomination_bond.magnitude == [0u8; 64]
+        || p.finality_margin_blocks == 0
+        || p.activation_lag_blocks == 0
+        || p.evidence_horizon_blocks == 0
+        || p.slashing_delay_blocks == 0
+        || p.epoch_length_blocks == 0 {
+        return false;
+    }
+    if p.evidence_horizon_blocks > u64::MAX - p.slashing_delay_blocks
+        || p.epoch_length_blocks > u64::MAX / 3 {
+        return false;
+    }
+    if p.evidence_horizon_blocks + p.slashing_delay_blocks > p.epoch_length_blocks * 3 {
+        return false;
+    }
+    !active
+        || (p.epoch_length_blocks >= 3
+            && p.min_self_bond.scale <= 9
+            && p.min_nomination_bond.scale <= 9)
+}
+fn policy(wire: &[u8], span: Span, active: bool) -> Option<Election> {
+    if span.start > span.end
+        || span.end > wire.len()
+        || !simdutf8::valid_utf8(&wire, span.start, span.end) {
+        return None;
+    }
+    let mut c = Cursor { at: span.start, end: span.end, ok: true };
+    let opened = take(&wire, &mut c, 123);
+    if !opened {
+        return None;
+    }
+    let mut p = empty_election();
+    let mut members = Members { started: false };
+    let mut mask: u32 = 0;
+    let xor_asset_definition_id = b"xor_asset_definition_id";
+    let epoch_seed = b"epoch_seed";
+    let max_validators = b"max_validators";
+    let min_self_bond = b"min_self_bond";
+    let min_nomination_bond = b"min_nomination_bond";
+    let finality_margin_blocks = b"finality_margin_blocks";
+    let evidence_horizon_blocks = b"evidence_horizon_blocks";
+    let activation_lag_blocks = b"activation_lag_blocks";
+    let slashing_delay_blocks = b"slashing_delay_blocks";
+    let epoch_length_blocks = b"epoch_length_blocks";
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&wire, &mut c, &mut members);
+        let k = match part {
+            Some(v) => v,
+            None => {
+                ws(&wire, &mut c);
+                if c.ok && c.at == c.end && mask == 1023 && valid_election(&p, active) {
+                    return Some(p);
+                }
+                return None;
+            }
+        };
+        if same(&k, &xor_asset_definition_id) {
+            if (mask & 1) != 0 {
+                return None;
+            }
+            mask |= 1;
+            let t = string(&wire, &mut c);
+            p.xor_asset_definition_id = match asset_literal::definition(
+                &t.bytes,
+                Span { start: 0, end: t.used },
+            ) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        } else if same(&k, &epoch_seed) {
+            if (mask & 2) != 0 {
+                return None;
+            }
+            mask |= 2;
+            let t = string(&wire, &mut c);
+            if t.used != 64 {
+                return None;
+            }
+            p.epoch_seed = match hash_text(&t, 0, 0) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        } else if same(&k, &max_validators) {
+            if (mask & 4) != 0 {
+                return None;
+            }
+            mask |= 4;
+            let n = decimal(&wire, &mut c);
+            if n > 31 {
+                return None;
+            }
+            p.max_validators = n as u32;
+        } else if same(&k, &min_self_bond) {
+            if (mask & 8) != 0 {
+                return None;
+            }
+            mask |= 8;
+            let value = bond(&wire, &mut c);
+            p.min_self_bond = match value {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        } else if same(&k, &min_nomination_bond) {
+            if (mask & 16) != 0 {
+                return None;
+            }
+            mask |= 16;
+            let value = bond(&wire, &mut c);
+            p.min_nomination_bond = match value {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        } else if same(&k, &finality_margin_blocks) {
+            if (mask & 32) != 0 {
+                return None;
+            }
+            mask |= 32;
+            p.finality_margin_blocks = decimal(&wire, &mut c);
+        } else if same(&k, &evidence_horizon_blocks) {
+            if (mask & 64) != 0 {
+                return None;
+            }
+            mask |= 64;
+            p.evidence_horizon_blocks = decimal(&wire, &mut c);
+        } else if same(&k, &activation_lag_blocks) {
+            if (mask & 128) != 0 {
+                return None;
+            }
+            mask |= 128;
+            p.activation_lag_blocks = decimal(&wire, &mut c);
+        } else if same(&k, &slashing_delay_blocks) {
+            if (mask & 256) != 0 {
+                return None;
+            }
+            mask |= 256;
+            p.slashing_delay_blocks = decimal(&wire, &mut c);
+        } else if same(&k, &epoch_length_blocks) {
+            if (mask & 512) != 0 {
+                return None;
+            }
+            mask |= 512;
+            p.epoch_length_blocks = decimal(&wire, &mut c);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election> {
+    policy(&wire, span, true)
+}
+pub fn initial(wire: &[u8], used: usize) -> Option<Initial> {
+    let f = match selections(&wire, used, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let h = match metadata(&wire, f.handshake) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut e = empty_election();
+    if f.npos.start != 0 {
+        let p = match policy(&wire, f.npos, h.npos) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if h.npos {
+            e = p;
+        }
+    } else if h.npos {
+        return None;
+    }
+    Some(Initial { handshake: h, election: e })
+}
+pub fn initial_election(original: &Initial) -> Option<Election> {
+    if original.handshake.npos { Some(original.election) } else { None }
+}
+pub fn election(wire: &[u8], used: usize) -> Option<Election> {
+    match initial(&wire, used) {
+        Some(v) => initial_election(&v),
+        None => None,
+    }
+}
+
+#[test]
+fn election_distinguishes_basic_policy_from_the_active_global_election() {
+    let mut e = empty_election();
+    e.epoch_seed = [2u8; 32];
+    e.epoch_length_blocks = 2;
+    e.max_validators = 4;
+    e.min_self_bond = quantity::from_u64(1);
+    e.min_nomination_bond = quantity::from_u64(1);
+    e.finality_margin_blocks = 1;
+    e.evidence_horizon_blocks = 1;
+    e.activation_lag_blocks = 1;
+    e.slashing_delay_blocks = 1;
+    let basic = valid_election(&e, false);
+    let short = valid_election(&e, true);
+    e.epoch_length_blocks = 3;
+    let admitted = valid_election(&e, true);
+    e.evidence_horizon_blocks = u64::MAX;
+    let overflow = valid_election(&e, false);
+    assert basic && !short && admitted && !overflow;
 }

@@ -47,10 +47,51 @@ fn digest(hash: &[u8; 32])
         i += 1;
     }
 }
+fn print_election(e: &genesis_consensus::Election)
+    uses io
+{
+    field(e.epoch_length_blocks);
+    field(e.max_validators as u64);
+    field(e.finality_margin_blocks);
+    field(e.evidence_horizon_blocks);
+    field(e.activation_lag_blocks);
+    field(e.slashing_delay_blocks);
+    digest(&e.epoch_seed);
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        field(e.xor_asset_definition_id[i] as u64);
+        i += 1;
+    }
+    let mut kind: usize = 0;
+    while kind < 2
+        decreases 2 - kind
+    {
+        let mut bytes = [0u8; 155];
+        let q = if kind == 0 { e.min_self_bond } else { e.min_nomination_bond };
+        let stored = quantity::write_decimal(q, &mut bytes);
+        let n = match stored {
+            Some(v) => v,
+            None => {
+                return;
+            }
+        };
+        field(n as u64);
+        i = 0;
+        while i < n
+            decreases n - i
+        {
+            field(bytes[i] as u64);
+            i += 1;
+        }
+        kind += 1;
+    }
+}
 fn check(wire: &mut [u8]) -> u8
     uses io
 {
-    let mut cmd = [0u8; 5];
+    let mut cmd = [0u8; 6];
     let n = os_arg(1, &mut cmd);
     let read = load(2, &mut wire);
     let used = match read {
@@ -59,6 +100,38 @@ fn check(wire: &mut [u8]) -> u8
             return 2;
         }
     };
+    if n == 6 && cmd[0] == 112 {
+        let parsed = match genesis_consensus::election_parameters(
+            &wire,
+            payload::Span { start: 0, end: used },
+        ) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        print_election(&parsed);
+        return 0;
+    }
+    if n == 5 && cmd[0] == 115 {
+        let selection = match genesis_consensus::initial(&wire, used) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let active = genesis_consensus::initial_election(&selection);
+        match active {
+            Some(e) => {
+                field(1);
+                print_election(&e);
+            },
+            None => {
+                field(0);
+            }
+        }
+        return 0;
+    }
     let answer = if n == 4 && cmd[0] == 106 {
         genesis_consensus::metadata(&wire, payload::Span { start: 0, end: used })
     } else {

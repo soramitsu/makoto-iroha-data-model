@@ -56,7 +56,7 @@ def build(root, deps, kamotsu):
     dep = lambda p: json.dumps(os.path.relpath(p, root))
     (root / "Kamotsu.toml").write_text(
         '[package]\nname="metadata_check"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
-        + f'iroha_data_model={{path={dep(package)}}}\nnorito={{path={dep(package.parent/"norito")}}}\n'
+        + f'iroha_data_model={{path={dep(package)}}}\nnorito={{path={dep(package.parent/"norito")}}}\niroha_primitives={{path={dep(package.parent/"iroha_primitives")}}}\n'
     )
     subprocess.run([kamotsu, "--package", root, "build"], check=True)
     return rust, root / "target/debug/metadata_check"
@@ -76,7 +76,7 @@ def compare(root, programs, originals):
         if (
             got[0] != got[1]
             or got[0][0] != (0 if valid else 2)
-            or (valid and len(got[0][1].splitlines()) != 137)
+            or (valid and mode in ("block", "json") and len(got[0][1].splitlines()) != 137)
         ):
             raise AssertionError(
                 f"{label}: rust/native exit and output bounds {[(s,len(b)) for s,b in got]}, expected {valid}"
@@ -201,6 +201,89 @@ def compare(root, programs, originals):
     ]:
         p.write_bytes(data)
         case(label, "block", p, False)
+    subprocess.run([programs[0], "election-fixtures", originals[0], fixture], check=True)
+    for f in originals:
+        case("stock initial " + str(f), "state", f, True)
+    for name in (
+        "required",
+        "missing",
+        "foreign-only",
+        "duplicate-policy",
+        "unrelated-included",
+        "permissioned-empty",
+        "permissioned-valid",
+        "permissioned-duplicate",
+        "permissioned-malformed",
+        "permissioned-dust",
+        "npos-dust",
+    ):
+        case(
+            "signed policy " + name,
+            "state",
+            fixture / name,
+            name
+            in (
+                "required",
+                "unrelated-included",
+                "permissioned-empty",
+                "permissioned-valid",
+                "permissioned-dust",
+            ),
+        )
+    template = json.loads((fixture / "npos.json").read_text())
+
+    def policy(label, patch, valid):
+        p.write_text(json.dumps({**template, **patch}, separators=(",", ":")))
+        case(label, "policy", p, valid)
+
+    for name in template:
+        gone = dict(template)
+        del gone[name]
+        p.write_text(json.dumps(gone))
+        case("missing " + name, "policy", p, False)
+        src = json.dumps(template, separators=(",", ":"))
+        key = json.dumps(name) + ":"
+        val = json.dumps(template[name])
+        p.write_text(src.replace(key, key + val + "," + key, 1))
+        case("duplicate " + name, "policy", p, False)
+    policy("unknown election field", {"unrecognized": 42}, False)
+    policy("max decimal", {"min_self_bond": str((1 << 511) - 1)}, True)
+    policy("fractional XOR", {"min_nomination_bond": "0.000000001"}, True)
+    for k, v in (
+        ("epoch_seed", "00" * 32),
+        ("epoch_seed", "ab" * 33),
+        ("xor_asset_definition_id", (fixture / "synthetic-xor").read_text()),
+        ("xor_asset_definition_id", template["xor_asset_definition_id"][:-1] + "0"),
+        ("max_validators", 3),
+        ("max_validators", 6),
+        ("max_validators", 32),
+        ("min_self_bond", str(1 << 511)),
+        ("min_nomination_bond", "0"),
+        ("min_nomination_bond", "1.0"),
+        ("min_nomination_bond", "0.0000000001"),
+        ("min_nomination_bond", 1),
+        ("finality_margin_blocks", 0),
+        ("evidence_horizon_blocks", 0),
+        ("activation_lag_blocks", 0),
+        ("slashing_delay_blocks", 0),
+        ("epoch_length_blocks", 0),
+        ("evidence_horizon_blocks", 2**64 - 1),
+        ("epoch_length_blocks", 2**64 // 3 + 1),
+    ):
+        policy("invalid " + k, {k: v}, False)
+    for count in range(4, 32, 3):
+        policy("signed committee " + str(count), {"max_validators": count}, True)
+    for length, window, valid in ((2, 2, False), (3, 8, True), (3, 9, False)):
+        policy(
+            "three epoch window",
+            {
+                "epoch_length_blocks": length,
+                "evidence_horizon_blocks": window,
+                "slashing_delay_blocks": 1,
+            },
+            valid,
+        )
+    policy("seed high even byte", {"epoch_seed": "a0" * 32}, True)
     print(
         f"{sum(totals)} Rust/native signed-block and typed metadata comparisons passed ({totals[0]} accepted, {totals[1]} refused).",
         flush=True,

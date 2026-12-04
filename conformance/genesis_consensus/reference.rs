@@ -1,4 +1,5 @@
 //! Read original typed handshake metadata, and author signed selection controls with Rust Iroha.
+mod election;
 use iroha_crypto::{Algorithm, KeyPair};
 use iroha_data_model::{
     block::{
@@ -97,6 +98,12 @@ fn run() -> Option<()> {
     set_instruction_registry(iroha_data_model::instruction_registry::default());
     let args: Vec<_> = env::args().collect();
     let path = Path::new(args.get(2)?);
+    if args[1] == "election-fixtures" {
+        return election::fixtures(path, Path::new(args.get(3)?));
+    }
+    if args[1] == "policy" || args[1] == "state" {
+        return election::read(&args[1], path);
+    }
     if args[1] == "fixtures" {
         return fixtures(path, Path::new(args.get(3)?));
     }

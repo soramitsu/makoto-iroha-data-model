@@ -20,3 +20,36 @@ pub struct Metadata {
 pub fn read(wire: &[u8], used: usize) -> Option<Metadata>;
 /// Parse and intrinsically validate the signed handshake's original Norito JSON text.
 pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata>;
+
+/// The signed first-release validator election parameters, including full currency and timing bounds.
+#[derive(Copy)]
+pub struct Election {
+    pub epoch_seed: [u8; 32],
+    pub epoch_length_blocks: u64,
+    pub xor_asset_definition_id: [u8; 16],
+    pub max_validators: u32,
+    pub min_self_bond: quantity::Quantity,
+    pub min_nomination_bond: quantity::Quantity,
+    pub finality_margin_blocks: u64,
+    pub evidence_horizon_blocks: u64,
+    pub activation_lag_blocks: u64,
+    pub slashing_delay_blocks: u64,
+}
+#[derive(Copy)]
+pub struct Initial {
+    pub handshake: Metadata,
+    /// The signed NPoS election. Zero storage for a permissioned initial state.
+    pub election: Election,
+}
+/// Read the handshake and its signed election policy in one instruction-list scan. A
+/// permissioned genesis still validates any present NPoS custom parameter. A native
+/// NPoS genesis additionally requires the frozen Global XOR precision and epoch bounds.
+/// The deployment, block, transaction and issuer signatures are checked by the caller.
+pub fn initial(wire: &[u8], used: usize) -> Option<Initial>;
+/// Project the complete election from a signed NPoS original after validating its mode.
+pub fn election(wire: &[u8], used: usize) -> Option<Election>;
+/// Parse the signed NPoS JSON and check the active election bounds for native NPoS.
+pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election>;
+
+/// Return the verified native election only for a signed NPoS mode.
+pub fn initial_election(original: &Initial) -> Option<Election>;
