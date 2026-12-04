@@ -1,0 +1,106 @@
+use payload::Span;
+use asset_amount_isi::Kind;
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn value(width: usize) -> u32
+    uses io
+{
+    let mut n: u32 = 0;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        n |= (b as u32) << (i * 8) as u32;
+        i += 1;
+    }
+    n
+}
+
+fn fill(out: &mut [u8], at: usize, n: usize)
+    uses io
+{
+    assert at <= out.len() && n <= out.len() - at;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = byte();
+        i += 1;
+    }
+}
+
+fn compare(mode:u8) -> bool uses io {
+    let n = value(2) as usize;
+    let mut wire = [0u8;4096];
+    fill(&mut wire,0,n);
+    let mut network = [0u8;32];
+    fill(&mut network,0,32);
+    let tag = byte();
+    let mut holder = [0u8;32];
+    let mut definition = [0u8;16];
+    let mut recipient = [0u8;32];
+    let mut decimal = [0u8;160];
+    let mut quantity_len: usize = 0;
+    let mut gas: u64 = 0;
+    if tag != 255 {
+        fill(&mut holder,0,32);
+        fill(&mut definition,0,16);
+        fill(&mut recipient,0,32);
+        quantity_len = byte() as usize;
+        fill(&mut decimal,0,quantity_len);
+        gas = value(2) as u64;
+    }
+    let instruction = if mode == 1 {
+        asset_amount_isi::decode(&wire,Span {start:0,end:n})
+    } else {
+        let mut batch = match transfer_input::open_frame(&wire,n,network) { Some(v) => v, None => {return tag==255;} };
+        if batch.count != 1 { return false; }
+        let metered = asset_amount_isi::batch_gas(&wire,batch);
+        let got = asset_amount_isi::next(&wire,&mut batch);
+        if got != None && (metered != Some(gas) || batch.remaining != 0) { return false; }
+        got
+    };
+    let leg = match instruction {Some(v)=>v,None=>{return tag==255;}};
+    let code = match leg.kind {
+        Kind::Mint=>1u8,
+        Kind::Burn=>2u8,
+        Kind::Transfer=>3u8,
+    };
+    let q = quantity::parse_decimal(&decimal,0,quantity_len);
+    code == tag && leg.asset.holder==holder && leg.asset.definition==definition
+        && leg.recipient==recipient && Some(leg.amount) == q && asset_amount_isi::gas(leg)==gas
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 4096
+        decreases 4096 - i
+    {
+        let next = byte();
+        if next == 0 {
+            return 0;
+        }
+        let matches = compare(next);
+        if !matches {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    2
+}

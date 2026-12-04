@@ -43,3 +43,17 @@ pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer>;
 pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]>;
 /// Read a canonical compact Quantity field.
 pub fn amount(data: &[u8], span: Span) -> Option<Quantity>;
+
+/// Pull the next complete InstructionBox from the authenticated instruction vector.
+pub fn next_box(data: &[u8], batch: &mut Batch) -> Option<Span>;
+/// Verify a native InstructionBox's wire ID and its complete framed enum schema.
+pub fn typed_box(data: &[u8], wrapped: Span, wire_id: &[u8], type_name: &[u8]) -> Option<Span>;
+/// Original Ed25519 holder and UUID of an ordinary Global asset bucket.
+#[derive(Copy)]
+pub struct Bucket {
+    pub holder: [u8; 32],
+    pub definition: [u8; 16],
+}
+pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>;
+/// Decode a single previously extracted transfer InstructionBox.
+pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>;

@@ -17,6 +17,8 @@ Read each vector element with `transfer_input::envelope` and authenticate it wit
 
 Call `transfer_input::next` exactly `batch.count` times with the original immutable bytes. Each successful read returns the Ed25519 source and destination keys, the global bucket's UUIDv4 definition, and the normalized nonnegative Iroha Quantity. A failed read invalidates the entire transaction. The caller checks ownership, registration, asset policy, fees and applicable State before committing any balances. Comparing a projected asset with State requires accounting for any fees, triggers or other execution effects touching that asset.
 
+For a batch containing supply instructions, use `asset_amount_isi::next` on the same authenticated cursor. It decodes Global `Mint<Quantity, Asset>`, `Burn<Quantity, Asset>` and quantity transfer instructions. Each mint or burn carries its destination asset ID, holder and amount. The fee meter charges 150 gas units per mint or burn and 180 per transfer. See the [Rust comparison](conformance/supply/README.md) for signed transactions and malformed input cases.
+
 ## Following an NPoS boundary
 
 At the last height of the trusted epoch, verify the boundary block's ordinary CommitQC under the incumbent keys. Pass that result hash, the complete incumbent context, and the original certified result preimage to `epoch_boundary::successor`. The function checks the framed result, the incumbent context ID, the authorization chain, the new epoch interval and generation, the committee root when SCCP is active, and every successor proof of possession. It returns the new context and ordered keys for the first height of the next epoch. The original QC and result preimage are required again on replay.

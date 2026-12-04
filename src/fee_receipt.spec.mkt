@@ -38,3 +38,11 @@ pub fn governed(
 /// Price a signed nonempty native transfer from its complete payload frame size,
 /// instruction count and the parent State's rates. Each transfer instruction uses 180 gas.
 pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity>;
+
+/// Price a native batch with the instruction gas derived from its typed original instructions.
+pub fn charge_metered(
+    policy: Schedule,
+    payload_bytes: u64,
+    instructions: u64,
+    metered: u64,
+) -> Option<Quantity>;

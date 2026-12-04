@@ -215,12 +215,11 @@ pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch> 
     open(&data, body, network)
 }
 
-fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
+pub fn typed_box(data: &[u8], wrapped: Span, wire_id: &[u8], type_name: &[u8]) -> Option<Span> {
     let mut instr = reader(&data, wrapped);
     let name = field(&data, &mut instr);
     let carrier = field(&data, &mut instr);
-    let expected = b"\x0eiroha.transfer";
-    if !done(&instr) || !equal(&data, name, &expected) {
+    if !done(&instr) || !equal(&data, name, &wire_id) {
         return None;
     }
     let raw = match payload::read_bytes(&data, carrier.start, carrier.end, Layout::Compact) {
@@ -232,9 +231,14 @@ fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
     if raw.end != carrier.end {
         return None;
     }
-    let ty = b"iroha_data_model::isi::transfer::TransferBox";
-    let schema = sha256::schema_hash(&ty);
-    let box = match compact_frame(&data, raw, &schema) {
+    let schema = sha256::schema_hash(&type_name);
+    compact_frame(&data, raw, &schema)
+}
+
+pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
+    let wire_id = b"\x0eiroha.transfer";
+    let name = b"iroha_data_model::isi::transfer::TransferBox";
+    let box = match typed_box(&data, wrapped, &wire_id, &name) {
         Some(v) => v,
         None => {
             return None;
@@ -253,7 +257,34 @@ fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
     if !done(&fields) {
         return None;
     }
-    let mut bucket = reader(&data, source);
+    let source_asset = match bucket(&data, source) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let dst = match account_id::ed25519_key_at(&data, destination.start, destination.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let q = match amount(&data, object) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(AssetTransfer {
+        source: source_asset.holder,
+        destination: dst,
+        definition: source_asset.definition,
+        amount: q,
+    })
+}
+
+pub fn bucket(data: &[u8], span: Span) -> Option<Bucket> {
+    let mut bucket = reader(&data, span);
     let owner = field(&data, &mut bucket);
     let def = field(&data, &mut bucket);
     let scope = field(&data, &mut bucket);
@@ -266,28 +297,16 @@ fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
             return None;
         }
     };
-    let dst = match account_id::ed25519_key_at(&data, destination.start, destination.end) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let id = match asset(&data, def) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let q = match amount(&data, object) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    Some(AssetTransfer { source: src, destination: dst, definition: id, amount: q })
+    Some(Bucket { holder: src, definition: id })
 }
 
-pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
+pub fn next_box(data: &[u8], batch: &mut Batch) -> Option<Span> {
     if batch.remaining == 0 {
         return None;
     }
@@ -296,14 +315,27 @@ pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
     if !r.ok || (batch.remaining == 1 && !done(&r)) {
         return None;
     }
+    batch.cursor.start = r.at;
+    batch.remaining -= 1;
+    Some(wrapped)
+}
+
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
+    let mut candidate: Batch = batch;
+    let item = next_box(&data, &mut candidate);
+    let wrapped = match item {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let value = match transfer(&data, wrapped) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    batch.cursor.start = r.at;
-    batch.remaining -= 1;
+    batch = candidate;
     Some(value)
 }
 

@@ -123,6 +123,10 @@ pub fn classify(
     if text.end - text.start == custody.len() && prefix(&wire, text.start, text.end, &custody) {
         return Some(130u8);
     }
+    let zero_mint = b"asset mint amount must be non-zero";
+    if text.end - text.start == zero_mint.len() && prefix(&wire, text.start, text.end, &zero_mint) {
+        return Some(131u8);
+    }
     if chain > 65535 {
         return None;
     }

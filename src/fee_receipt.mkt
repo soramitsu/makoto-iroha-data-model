@@ -11,10 +11,22 @@ fn singleton_zero(data: &[u8], field_value: Span, width: usize) -> bool {
 }
 
 pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity> {
-    if instructions > u64::MAX / 180 || !quantity::valid(policy.base) {
+    if instructions > u64::MAX / 180 {
         return None;
     }
-    let counts = [payload_bytes, instructions, instructions * 180];
+    charge_metered(policy, payload_bytes, instructions, instructions * 180)
+}
+
+pub fn charge_metered(
+    policy: Schedule,
+    payload_bytes: u64,
+    instructions: u64,
+    metered: u64,
+) -> Option<Quantity> {
+    if !quantity::valid(policy.base) {
+        return None;
+    }
+    let counts = [payload_bytes, instructions, metered];
     let mut total = policy.base;
     let mut i: usize = 0;
     while i < 3
@@ -49,18 +61,16 @@ fn schedule(
     fields: Span,
     payload_bytes: u64,
     instructions: u64,
+    metered: u64,
     policy: Option<Schedule>,
 ) -> Option<Quantity> {
-    if instructions > u64::MAX / 180 {
-        return None;
-    }
     let mut r = reader(&data, fields);
     let bytes = field(&data, &mut r);
     let count = field(&data, &mut r);
     let gas = field(&data, &mut r);
     if word(&data, bytes, 8) != Some(payload_bytes)
         || word(&data, count, 8) != Some(instructions)
-        || word(&data, gas, 8) != Some(instructions * 180) {
+        || word(&data, gas, 8) != Some(metered) {
         return None;
     }
     let zero = quantity::zero();
@@ -105,7 +115,7 @@ fn schedule(
         }
         None => {}
     }
-    charge(rates, payload_bytes, instructions)
+    charge_metered(rates, payload_bytes, instructions, metered)
 }
 
 fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) -> Option<u64> {
@@ -185,7 +195,7 @@ pub fn governed(
                 }
             };
             match transfer_input::open(&proposal, envelope, network) {
-                Some(b) => b.count > 0,
+                Some(b) => b.count > 0 && asset_amount_isi::batch_gas(&proposal, b) != None,
                 None => false,
             }
         }
@@ -213,7 +223,7 @@ fn present(
             return false;
         }
     };
-    let mut batch = match transfer_input::open(&proposal, envelope, network) {
+    let batch = match transfer_input::open(&proposal, envelope, network) {
         Some(v) => v,
         None => {
             return false;
@@ -275,15 +285,13 @@ fn present(
             return false;
         }
     };
-    while batch.remaining > 0
-        decreases batch.remaining
-    {
-        let leg = transfer_input::next(&proposal, &mut batch);
-        if leg == None {
+    let metered = match asset_amount_isi::batch_gas(&proposal, batch) {
+        Some(v) => v,
+        None => {
             return false;
         }
-    }
-    schedule(&receipt_wire, rates, n, batch.count as u64, policy) == Some(amount)
+    };
+    schedule(&receipt_wire, rates, n, batch.count as u64, metered, policy) == Some(amount)
 }
 
 #[test]

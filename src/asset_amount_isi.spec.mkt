@@ -1,0 +1,36 @@
+use payload::Span;
+use quantity::Quantity;
+use transfer_input::Batch;
+use transfer_input::Bucket;
+
+/// A supply change targets the original canonical Global AssetId.
+#[derive(Copy)]
+pub struct Supply {
+    pub target: Bucket,
+    pub amount: Quantity,
+}
+
+/// Typed native quantity instructions admitted by the ordinary asset projection.
+pub enum Kind {
+    Transfer,
+    Mint,
+    Burn,
+}
+#[derive(Copy)]
+pub struct Instruction {
+    pub kind: Kind,
+    /// Transfer source, mint target, or burn target.
+    pub asset: Bucket,
+    pub amount: Quantity,
+    /// Transfer recipient, or the supply instruction's holder for mint and burn.
+    pub recipient: [u8; 32],
+}
+
+/// Decode an exact compact InstructionBox including its authenticated wire ID, schema and variant.
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction>;
+/// Advance a signed batch only when its next instruction was completely decoded.
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<Instruction>;
+/// Original Rust base gas of the admitted ordinary quantity instruction.
+pub fn gas(instruction: Instruction) -> u64;
+/// Sum native gas for a complete authenticated batch without consuming the caller's cursor.
+pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64>;

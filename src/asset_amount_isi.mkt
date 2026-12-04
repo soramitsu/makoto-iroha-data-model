@@ -1,0 +1,134 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+fn supply(data: &[u8], box: Span) -> Option<Supply> {
+    let body = match compact_record::variant(&data, box, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let amount = field(&data, &mut r);
+    let target = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let q = match transfer_input::amount(&data, amount) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let asset = match transfer_input::bucket(&data, target) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Supply { amount: q, target: asset })
+}
+
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction> {
+    let mint_id = b"\x0airoha.mint";
+    let mint_name = b"iroha_data_model::isi::mint_burn::MintBox";
+    match transfer_input::typed_box(&data, wrapped, &mint_id, &mint_name) {
+        Some(box) => match supply(&data, box) {
+            Some(v) => {
+                return Some(Instruction {
+                    kind: Kind::Mint,
+                    asset: v.target,
+                    amount: v.amount,
+                    recipient: v.target.holder,
+                });
+            }
+            None => {
+                return None;
+            }
+        },
+        None => {}
+    }
+    let burn_id = b"\x0airoha.burn";
+    let burn_name = b"iroha_data_model::isi::mint_burn::BurnBox";
+    match transfer_input::typed_box(&data, wrapped, &burn_id, &burn_name) {
+        Some(box) => match supply(&data, box) {
+            Some(v) => {
+                return Some(Instruction {
+                    kind: Kind::Burn,
+                    asset: v.target,
+                    amount: v.amount,
+                    recipient: v.target.holder,
+                });
+            }
+            None => {
+                return None;
+            }
+        },
+        None => {}
+    }
+    match transfer_input::transfer(&data, wrapped) {
+        Some(v) => Some(Instruction {
+            kind: Kind::Transfer,
+            asset: Bucket { holder: v.source, definition: v.definition },
+            amount: v.amount,
+            recipient: v.destination,
+        }),
+        None => None,
+    }
+}
+
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<Instruction> {
+    let mut candidate: Batch = batch;
+    let item = transfer_input::next_box(&data, &mut candidate);
+    let wrapped = match item {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let instruction = match decode(&data, wrapped) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    batch = candidate;
+    Some(instruction)
+}
+
+pub fn gas(instruction: Instruction) -> u64 {
+    if instruction.kind == Kind::Transfer { 180u64 } else { 150u64 }
+}
+
+pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
+    let mut cursor = batch;
+    let mut metered: u64 = 0;
+    while cursor.remaining > 0
+        decreases cursor.remaining
+    {
+        let leg = next(&data, &mut cursor);
+        let instruction = match leg {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let cost = gas(instruction);
+        if cost > u64::MAX - metered {
+            return None;
+        }
+        metered += cost;
+    }
+    Some(metered)
+}
+
+#[test]
+fn rejects_missing_and_truncated_instruction_carriers() {
+    let empty = b"";
+    let fake = b"\x0b\x0airoha.mint\x01\x00";
+    let bad = decode(&fake, Span { start: 0, end: fake.len() });
+    let truncated = decode(&fake, Span { start: 0, end: fake.len() - 1 });
+    let absent = decode(&empty, Span { start: 0, end: 0 });
+    assert bad == None && truncated == None && absent == None;
+}

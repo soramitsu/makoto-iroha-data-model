@@ -32,6 +32,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             130,
             Instruction::InvariantViolation("insufficient fee custody balance".into()),
         ),
+        (
+            131,
+            Instruction::InvariantViolation("asset mint amount must be non-zero".into()),
+        ),
+        (
+            255,
+            Instruction::InvariantViolation("asset mint amount must be nonzero".into()),
+        ),
         (255, Instruction::Math(MathError::Overflow)),
         (255, Instruction::Math(MathError::DivideByZero)),
         (255, Instruction::Conversion(message.to_string())),
