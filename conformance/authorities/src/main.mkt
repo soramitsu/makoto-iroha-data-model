@@ -40,7 +40,7 @@ fn main() -> u8
         };
         let n = lo + 256 * hi;
         let mut network = [0u8; 32];
-        let mut wire = [0u8; 4096];
+        let mut wire = [0u8; 20480];
         let got_network = fill(&mut network, 32);
         let got_envelope = fill(&mut wire, n);
         if !got_network || !got_envelope {

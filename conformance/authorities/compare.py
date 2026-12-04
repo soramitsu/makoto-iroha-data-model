@@ -22,7 +22,7 @@ def main():
     if decisions != expected:
         index = next((i for i,(a,b) in enumerate(zip(decisions,expected)) if a!=b),len(decisions))
         raise ValueError(f"transaction comparison differs at case {index}")
-    print(f"All {len(expected)} vectors matched Rust on signed Ed25519 and secp256k1 transaction envelopes.")
+    print(f"All {len(expected)} vectors matched Rust on signed Ed25519, secp256k1 and SM2 transaction envelopes.")
 
 
 if __name__ == "__main__":

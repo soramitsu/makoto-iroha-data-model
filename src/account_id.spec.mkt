@@ -8,3 +8,7 @@ pub fn ed25519_key_at(data: &[u8], at: usize, used: usize) -> Option<[u8; 32]>;
 
 /// Extract a compressed secp256k1 public key from a compact single-controller authority.
 pub fn secp256k1_key(data: &[u8], used: usize) -> Option<[u8; 33]>;
+
+/// Decode a single-controller SM2 authority into the caller's canonical binary key buffer.
+/// The raw key contains its distinguishing identity and uncompressed SEC1 material.
+pub fn sm2_key(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;

@@ -4,7 +4,7 @@ pub fn start(deployment: Deployment) -> Verifier {
     Verifier {
         deployment: deployment,
         hash: blake2::start(),
-        authority: [0u8; 81],
+        authority: [0u8; 16533],
         authority_len: 0,
         prefix: [0u8; 10],
         used: 0,
@@ -43,7 +43,8 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
         }
     }
     if v.field == 1 {
-        if n != 79 && n != 81 {
+        // SM2 can carry an 8191-byte identity in the single controller.
+        if n != 79 && n != 81 && (n < 150 || n > v.authority.len() as u64) {
             return false;
         }
         v.authority_len = n as usize;
@@ -139,6 +140,14 @@ pub fn verify(v: &Verifier, signature: &[u8]) -> bool {
     if v.authority_len == 79 {
         return match account_id::ed25519_key(&v.authority, v.authority_len) {
             Some(key) => ed25519_dalek::verify_prime_order(&key, &sig, &digest),
+            None => false,
+        };
+    }
+    if v.authority_len > 81 {
+        let mut raw = [0u8; 8258];
+        let decoded = account_id::sm2_key(&v.authority, v.authority_len, &mut raw);
+        return match decoded {
+            Some(n) => sm2_verify::verify(&raw, n, &digest, 0, 32, &sig, 64),
             None => false,
         };
     }

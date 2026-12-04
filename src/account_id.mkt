@@ -172,3 +172,39 @@ fn rust_transaction_authority() {
     let unknown = ed25519_key(&wire, 79);
     assert unknown == None;
 }
+
+pub fn sm2_key(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    let tag = match payload::read_tag(&data, 0, used, Layout::Compact) {
+        Some(v) => v, None => { return None; }
+    };
+    if tag.value != 0 { return None; }
+    let field = match payload::read_field(&data, tag.next, used, Layout::Compact) {
+        Some(v) => v, None => { return None; }
+    };
+    if field.end != used { return None; }
+    let count = match payload::read_count(&data, field.start, field.end, Layout::Compact) {
+        Some(v) => v, None => { return None; }
+    };
+    // One algorithm byte followed by u16 identity length, up to 8191 UTF-8 bytes,
+    // and a 65-byte uncompressed SEC1 point. Each byte is a one-byte compact field.
+    if count.value < 68 || count.value > 8259 { return None; }
+    let size = count.value as usize - 1;
+    if size > out.len() || used - count.next != 2 * (size + 1)
+        || data[count.next] != 1 || data[count.next + 1] != 10 { return None; }
+    let mut i: usize = 0;
+    while i < size decreases size - i {
+        let at = count.next + 2 + 2 * i;
+        if data[at] != 1 { return None; }
+        out[i] = data[at+1];
+        i += 1;
+    }
+    Some(size)
+}
+
+#[test]
+fn sm2_key_requires_a_complete_single_controller() {
+    let short = [0u8; 12];
+    let mut out = [0u8; 67];
+    let key = sm2_key(&short, short.len(), &mut out);
+    assert key == None;
+}

@@ -10,6 +10,7 @@ makoto = "0.1.0"
 modules = ["account_id", "i105_account", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "asset_amount_isi", "compact_record", "certified_outputs", "transfer_rejection", "asset_literal", "fee_receipt", "keyed_lookup", "keyed_schema", "genesis_consensus"]
 
 [dependencies]
+sm2 = { path = "../sm2" }
 simdutf8 = { path = "../simdutf8" }
 blake3 = { path = "../blake3" }
 bech32 = { path = "../bech32" }

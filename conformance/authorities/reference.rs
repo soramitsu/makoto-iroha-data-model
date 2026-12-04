@@ -33,9 +33,20 @@ fn network(v: u8) -> NetworkId {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     set_instruction_registry(iroha_data_model::instruction_registry::default());
     let mut out = io::stdout().lock();
-    for alg in [Algorithm::Ed25519, Algorithm::Secp256k1] {
+    for alg in [Algorithm::Ed25519, Algorithm::Secp256k1, Algorithm::Sm2] {
         for seed in 1..=12u8 {
-            let pair = KeyPair::from_seed(vec![seed; 32], alg);
+            // Include both identity-length boundaries and a multibyte UTF-8 controller.
+            let pair = if alg == Algorithm::Sm2 && seed <= 3 {
+                let id = match seed {
+                    1 => String::new(),
+                    2 => "署名者-é".into(),
+                    _ => "z".repeat(8191),
+                };
+                let key = iroha_crypto::sm::encode_sm2_private_key_payload(&id, &[seed; 32])?;
+                KeyPair::from_private_key(iroha_crypto::PrivateKey::from_bytes(alg, &key)?)?
+            } else {
+                KeyPair::from_seed(vec![seed; 32], alg)
+            };
             let pin = network(0x41);
             let mut builder = TransactionBuilder::new(
                 pin,

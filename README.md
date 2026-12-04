@@ -100,8 +100,10 @@ iroha_data_model = { path = "../iroha_data_model" }
 
 ### Single-controller transaction conformance
 
-`conformance/authorities/reference.rs` signs ordinary transactions using Iroha’s stock Ed25519 and secp256k1 implementations. Compile it with the Iroha workspace’s `iroha_crypto`, `iroha_data_model` and `norito` dependencies. Run `python3 conformance/authorities/compare.py --rust-reference /path/to/reference --kamotsu /path/to/kamotsu` to compare both algorithms, deployment pins, schema identities, signatures and mutations of re-framed payloads.
+`conformance/authorities/reference.rs` signs ordinary transactions using Iroha’s stock Ed25519, secp256k1 and SM2 implementations. Compile it with the Iroha workspace’s `iroha_crypto`, `iroha_data_model` and `norito` dependencies. Run `python3 conformance/authorities/compare.py --rust-reference /path/to/reference --kamotsu /path/to/kamotsu` to compare all three algorithms, deployment pins, schema identities, signatures and mutations of re-framed payloads.
 
 `genesis_consensus::read` validates the one signed handshake parameter in the original height-one block. It returns the exact root scope, protocol version, block cadence, consensus fingerprint, both policy commitments, and RS16 availability layout. Supply the same original to the independent genesis issuer and signature verifier. [Stock Rust comparison](conformance/genesis_consensus/README.md)
 
 `genesis_consensus::initial` reads the signed handshake and validates the initial NPoS parameters in the same pass over the original instructions. `initial_election` returns the selected epoch length and seed, currency identity, bond minima and scheduling limits for the NPoS mode. [Rust signed election controls](conformance/genesis_consensus/README.md)
+
+The streaming signed-payload verifier accepts the canonical SM2 single controller and its UTF-8 distinguishing identifier through the 8,191-byte limit. It authenticates the signature over the marked transaction digest using the independent [SM2 library](https://github.com/soramitsu/makoto-sm2).
