@@ -104,9 +104,6 @@ pub fn classify(
         }
         None => {}
     }
-    if chain > 65535 {
-        return None;
-    }
     let message = match compact_record::variant(&wire, instruction, 10) {
         Some(v) => v,
         None => {
@@ -120,6 +117,13 @@ pub fn classify(
         }
     };
     if text.end != message.end {
+        return None;
+    }
+    let custody = b"insufficient fee custody balance";
+    if text.end - text.start == custody.len() && prefix(&wire, text.start, text.end, &custody) {
+        return Some(130u8);
+    }
+    if chain > 65535 {
         return None;
     }
     subject(&wire, text, definition, chain as u16, &keys, accounts)
@@ -183,4 +187,15 @@ fn issuer_requires_an_exact_asset_and_a_participating_subject() {
     let missing = subject(&message, span, asset, 753, &account, 0);
     let foreign = subject(&message, span, asset, 369, &account, 1);
     assert actual == Some(2u8) && missing == None && foreign == None;
+}
+
+#[test]
+fn fee_custody_shortfall_matches_the_exact_certified_rust_invariant() {
+    let mut reason = b"\x02\x00\x00\x00+\x02\x00\x00\x00&\x0a\x00\x00\x00! insufficient fee custody balance";
+    let span = Span { start: 0, end: reason.len() };
+    let keys = b"";
+    let expected = classify(&reason, span, [0u8; 16], 65536, &keys, 0);
+    reason[reason.len() - 1] ^= 1;
+    let other = classify(&reason, span, [0u8; 16], 753, &keys, 0);
+    assert expected == Some(130u8) && other == None;
 }

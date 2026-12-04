@@ -541,7 +541,12 @@ fn check_rows(
                     &keys,
                     scope.accounts,
                 ) {
-                    Some(value) => value,
+                    Some(value) => {
+                        if value == 130 && scope.fees.asset != scope.definition {
+                            return None;
+                        }
+                        value
+                    }
                     None => {
                         return None;
                     }

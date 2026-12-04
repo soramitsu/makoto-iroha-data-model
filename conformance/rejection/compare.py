@@ -50,11 +50,13 @@ def main():
             cases.append((int(expected), bytes.fromhex(code), asset, chain, keys))
         issuer = (HERE / "issuer.bin").read_bytes()
         overdraft = (HERE / "overdraft.bin").read_bytes()
-        for i in range(len(issuer)):
-            changed = bytearray(issuer)
-            changed[i] ^= 1
-            cases.append((255, changed, asset, chain, keys))
-        for reason in [issuer, overdraft]:
+        custody = (HERE / "fee-custody.bin").read_bytes()
+        for reason in (issuer, custody):
+            for i in range(len(reason)):
+                changed = bytearray(reason)
+                changed[i] ^= 1
+                cases.append((255, changed, asset, chain, keys))
+        for reason in (issuer, overdraft, custody):
             for n in range(len(reason)):
                 cases.append((255, reason[:n], asset, chain, keys))
             cases.append((255, reason + b"\x00", asset, chain, keys))

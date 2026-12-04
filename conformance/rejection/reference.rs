@@ -18,6 +18,7 @@ fn emit(expected: u8, wire: Vec<u8>) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let issuer = include_bytes!("issuer.bin");
     let overdraft = include_bytes!("overdraft.bin");
+    let custody = include_bytes!("fee-custody.bin");
     let Baseline::Validation(ValidationFail::InstructionFailed(Instruction::InvariantViolation(
         message,
     ))) = norito::codec::decode_bare_with_layout(issuer, WireLayout::Compact)?
@@ -27,6 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cases = [
         (0, Instruction::Math(MathError::NotEnoughQuantity)),
         (2, Instruction::InvariantViolation(message.clone())),
+        (
+            130,
+            Instruction::InvariantViolation("insufficient fee custody balance".into()),
+        ),
         (255, Instruction::Math(MathError::Overflow)),
         (255, Instruction::Math(MathError::DivideByZero)),
         (255, Instruction::Conversion(message.to_string())),
@@ -55,6 +60,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if expected == 2 {
             assert_eq!(ordinary.as_slice(), issuer);
             assert_eq!(c10.as_slice(), issuer);
+        }
+        if expected == 130 {
+            assert_eq!(ordinary.as_slice(), custody);
+            assert_eq!(c10.as_slice(), custody);
         }
         emit(expected, ordinary);
         emit(expected, c10);

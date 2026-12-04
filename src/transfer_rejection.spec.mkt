@@ -1,7 +1,8 @@
 use payload::Span;
 
 /// Classify a baseline or C10 ordinary-transfer rejection at its exact canonical span.
-/// Returns zero for NotEnoughQuantity and 2 + subject index for an issuer-policy refusal.
+/// Returns zero for NotEnoughQuantity, 2 + subject index for an issuer-policy refusal, and 130
+/// for the exact fee-custody shortfall invariant.
 /// For a missing subject, both the checksummed asset and the selected I105 chain must match.
 pub fn classify(
     wire: &[u8],

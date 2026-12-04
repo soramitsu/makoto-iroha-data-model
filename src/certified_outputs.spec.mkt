@@ -41,7 +41,8 @@ pub struct TransferScope {
 /// Additionally validate each certified direct fee burn against the corresponding signed
 /// P2P transfer, its fee cap, canonical payload length, instruction count and native gas.
 /// The output is 1 for an applied transfer, 0 for insufficient quantity, and 2 plus
-/// the selected account index for an explicit issuer binding refusal. Other reasons fail.
+/// the selected account index for an explicit issuer binding refusal, or 130 for the
+/// fee-custody shortfall after a transfer in the governed fee asset. Other reasons fail.
 pub fn verify_transfer_receipts(
     wire: &[u8],
     used: usize,
