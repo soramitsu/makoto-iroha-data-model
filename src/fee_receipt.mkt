@@ -1,4 +1,3 @@
-use quantity::Quantity;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -11,7 +10,13 @@ fn singleton_zero(data: &[u8], field_value: Span, width: usize) -> bool {
     done(&r) && word(&data, v, width) == Some(0u64)
 }
 
-fn schedule(data: &[u8], fields: Span, payload_bytes: u64, instructions: u64) -> Option<Quantity> {
+fn schedule(
+    data: &[u8],
+    fields: Span,
+    payload_bytes: u64,
+    instructions: u64,
+    policy: Option<Schedule>,
+) -> Option<Quantity> {
     if instructions > u64::MAX / 180 {
         return None;
     }
@@ -33,6 +38,14 @@ fn schedule(data: &[u8], fields: Span, payload_bytes: u64, instructions: u64) ->
             return None;
         }
     };
+    match policy {
+        Some(p) => {
+            if p.base != total {
+                return None;
+            }
+        }
+        None => {}
+    }
     let counts = [payload_bytes, instructions, units];
     let mut i: usize = 0;
     while i < 3
@@ -45,6 +58,21 @@ fn schedule(data: &[u8], fields: Span, payload_bytes: u64, instructions: u64) ->
                 return None;
             }
         };
+        match policy {
+            Some(p) => {
+                let required = if i == 0 {
+                    p.per_byte
+                } else if i == 1 {
+                    p.per_instruction
+                } else {
+                    p.per_gas
+                };
+                if required != rate {
+                    return None;
+                }
+            }
+            None => {}
+        }
         let component = match quantity::checked_mul_count(rate, counts[i]) {
             Some(v) => v,
             None => {
@@ -110,6 +138,51 @@ pub fn matches(
     network: [u8; 32],
     height: u64,
 ) -> bool {
+    present(&receipt_wire, receipt, &proposal, entry, network, height, None)
+}
+
+pub fn governed(
+    receipt_wire: &[u8],
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
+) -> bool {
+    match receipt {
+        Some(s) => present(&receipt_wire, s, &proposal, entry, network, height, Some(policy)),
+        None => {
+            let zero = quantity::zero();
+            if policy.base != zero
+                || policy.per_byte != zero
+                || policy.per_instruction != zero
+                || policy.per_gas != zero {
+                return false;
+            }
+            let envelope = match transfer_input::envelope(&proposal, entry) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            match transfer_input::open(&proposal, envelope, network) {
+                Some(b) => b.count > 0,
+                None => false,
+            }
+        }
+    }
+}
+
+fn present(
+    receipt_wire: &[u8],
+    receipt: Span,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Option<Schedule>,
+) -> bool {
     if receipt.start >= receipt.end
         || receipt.end > receipt_wire.len()
         || height == 0
@@ -161,6 +234,14 @@ pub fn matches(
         || transfer_input::asset(&receipt_wire, asset) != Some(batch.fee_asset) {
         return false;
     }
+    match policy {
+        Some(p) => {
+            if batch.fee_asset != p.asset {
+                return false;
+            }
+        }
+        None => {}
+    }
     let amount = match transfer_input::amount(&receipt_wire, fee) {
         Some(v) => v,
         None => {
@@ -184,5 +265,5 @@ pub fn matches(
             return false;
         }
     }
-    schedule(&receipt_wire, rates, n, batch.count as u64) == Some(amount)
+    schedule(&receipt_wire, rates, n, batch.count as u64, policy) == Some(amount)
 }

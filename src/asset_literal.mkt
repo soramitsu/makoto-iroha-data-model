@@ -1,0 +1,84 @@
+// The Rust address is base58(version || uuid || blake3(version || uuid)[..4]).
+pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]> {
+    let alphabet = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if span.start >= span.end
+        || span.end > data.len()
+        || span.end - span.start > 29
+        || data[span.start] == 49 {
+        return None;
+    }
+    let mut buf = [0u8; 21];
+    let mut at = span.start;
+    while at < span.end
+        decreases span.end - at
+    {
+        let mut n: usize = 0;
+        while n < 58 && alphabet[n] != data[at]
+            decreases 58 - n
+        {
+            n += 1;
+        }
+        if n == 58 {
+            return None;
+        }
+        let mut carry = n as u32;
+        let mut i: usize = 21;
+        while i > 0
+            decreases i
+        {
+            i -= 1;
+            let word = buf[i] as u32 * 58 + carry;
+            buf[i] = (word & 255) as u8;
+            carry = word >> 8;
+        }
+        if carry != 0 {
+            return None;
+        }
+        at += 1;
+    }
+    if buf[0] != 1 {
+        return None;
+    }
+    let digest = match blake3::hash(&buf, 17) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut uuid = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        uuid[i] = buf[i + 1];
+        if i < 4 && buf[17 + i] != digest[i] {
+            return None;
+        }
+        i += 1;
+    }
+    if transfer_input::valid_definition(uuid) { Some(uuid) } else { None }
+}
+
+#[test]
+fn complete_checksum_and_uuid_identify_the_asset() {
+    let asset = [227u8, 93, 131, 158, 254, 164, 72, 157, 165, 95, 227, 119, 72, 164, 158, 14];
+    let literal = b"7jaUwtjho8A4e9VxyrpYq92Nqpfz";
+    let checksum = b"7jaUwtjho8A4e9VxyrpYq92Nqpfy";
+    let leading = b"17jaUwtjho8A4e9VxyrpYq92Nqpfz";
+    let actual = definition(&literal, Span { start: 0, end: literal.len() });
+    let incorrect = definition(&checksum, Span { start: 0, end: checksum.len() });
+    let alternate = definition(&leading, Span { start: 0, end: leading.len() });
+    assert actual == Some(asset) && incorrect == None && alternate == None;
+}
+
+#[test]
+fn valid_checksums_cannot_replace_the_address_version_or_uuid_discriminants() {
+    let version = b"BJSDuCXAoTK9bbUpVDCTMbzJKW1r";
+    let uuid_version = b"7jaUwtjhnidQWg9dFRnRMfiq91Yi";
+    let uuid_variant = b"7jaUwtjho8A6LeqoJkME4XNCWHvr";
+    let span = Span { start: 0, end: 28 };
+    let a = definition(&version, span);
+    let b = definition(&uuid_version, span);
+    let c = definition(&uuid_variant, span);
+    assert a == None && b == None && c == None;
+}

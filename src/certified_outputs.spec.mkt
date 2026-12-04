@@ -27,8 +27,21 @@ pub fn verify(
     verdicts: &mut [u8],
 ) -> Option<Execution>;
 
+/// Context for checking a certified transfer against a projected asset and its selected accounts.
+/// Chain is the trusted I105 discriminator. A value outside u16 cannot authorize an I105 claim.
+#[derive(Copy)]
+pub struct TransferScope {
+    pub network: [u8; 32],
+    pub definition: [u8; 16],
+    pub chain: u32,
+    pub accounts: usize,
+    pub fees: fee_receipt::Schedule,
+}
+
 /// Additionally validate each certified direct fee burn against the corresponding signed
 /// P2P transfer, its fee cap, canonical payload length, instruction count and native gas.
+/// The output is 1 for an applied transfer, 0 for insufficient quantity, and 2 plus
+/// the selected account index for an explicit issuer binding refusal. Other reasons fail.
 pub fn verify_transfer_receipts(
     wire: &[u8],
     used: usize,
@@ -36,6 +49,7 @@ pub fn verify_transfer_receipts(
     result_hash: &[u8; 32],
     proposal: &[u8],
     size: usize,
-    network: [u8; 32],
+    scope: TransferScope,
+    keys: &[u8],
     verdicts: &mut [u8],
 ) -> Option<Execution>;

@@ -69,11 +69,41 @@ io = true
         source.append(check("true", "Rust original"))
         for name, index in changes.items():
             source += [f"fee[{index}] ^= 1;", check("false", name), f"fee[{index}] ^= 1;"]
-        source += ["network[0] ^= 1;", check("false", "foreign chain"), "0\n}"]
+        # 0.001 + 180 * 0.00005 = 0.01, exactly the signed maximum.
+        # Double both rates and the amount so meter arithmetic remains internally consistent.
+        amount_at = fields(receipt, *parts[9])[0][1] - 1
+        instruction_at = fields(receipt, *schedule[5])[0][1] - 1
+        gas_at = changes["gas_rate"]
+        for index in (amount_at, instruction_at, gas_at):
+            source.append(f"fee[{index}] = {receipt[index] * 2};")
+        source.append(check("false", "charge exceeds signed maximum"))
+        for index in (amount_at, instruction_at, gas_at):
+            source.append(f"fee[{index}] = {receipt[index]};")
+        source += ["network[0] ^= 1;", check("false", "foreign chain"), "network[0] ^= 1;"]
+        asset = list(bytes.fromhex("875a0dfb5998416792b16e308295372d"))
+        source += [
+            "let zero = quantity::zero();",
+            "let mut instruction = quantity::from_u64(1); instruction.scale = 3;",
+            "let mut gas = quantity::from_u64(5); gas.scale = 5;",
+            f"let mut policy = fee_receipt::Schedule {{ asset: {asset}, base: zero, per_byte: zero, per_instruction: instruction, per_gas: gas }};",
+        ]
+        def governed(option, expected, label):
+            return f'''if fee_receipt::governed(&fee, {option}, &entry,
+                    Span {{ start: 0, end: entry.len() }}, network, 3, policy) != {expected} {{
+                    print_str("{label}"); println(); return 1; }}'''
+        present = "Some(Span { start: 0, end: fee.len() })"
+        source.append(governed(present, "true", "governed schedule"))
+        source.append(governed("None", "false", "missing charge"))
+        for field in ("base", "per_byte", "per_gas", "per_instruction"):
+            source += [f"let before_{field} = policy.{field};", f"policy.{field} = quantity::from_u64(1);",
+                       governed(present, "false", f"wrong governed {field}"), f"policy.{field} = before_{field};"]
+        source += ["policy.asset[0] ^= 1;", governed(present, "false", "wrong governed asset"),
+                   "policy.per_gas = zero; policy.per_instruction = zero;",
+                   governed("None", "true", "zero cost"), "0\n}"]
         (root / "src/main.mkt").write_text("\n".join(source))
         subprocess.run([args.kamotsu.resolve(), "--package", root, "build"], check=True)
         subprocess.run([root / "target/debug/fee_cases"], check=True)
-    print(f"Matched the Rust receipt and rejected {len(changes) + 1} altered cases.")
+    print(f"Matched the Rust receipt and rejected {len(changes) + 8} inconsistent cases, including the signed cap and governed rates.")
 
 
 if __name__ == "__main__":

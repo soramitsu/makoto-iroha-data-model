@@ -1,0 +1,87 @@
+use payload::Span;
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn value(width: usize) -> u32
+    uses io
+{
+    let mut n: u32 = 0;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        n |= (b as u32) << (i * 8) as u32;
+        i += 1;
+    }
+    n
+}
+
+fn fill(out: &mut [u8], at: usize, n: usize)
+    uses io
+{
+    assert at <= out.len() && n <= out.len() - at;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = byte();
+        i += 1;
+    }
+}
+
+fn compare() -> bool
+    uses io
+{
+    let expected = byte();
+    let n = value(2) as usize;
+    let mut wire = [0u8; 512];
+    fill(&mut wire, 3, n);
+    let mut asset = [0u8; 16];
+    fill(&mut asset, 0, 16);
+    let chain = value(4);
+    let accounts = byte() as usize;
+    let mut keys = [0u8; 64];
+    fill(&mut keys, 0, accounts * 32);
+    let got = transfer_rejection::classify(
+        &wire,
+        Span { start: 3, end: 3 + n },
+        asset,
+        chain,
+        &keys,
+        accounts,
+    );
+    if expected == 255 { got == None } else { got == Some(expected) }
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 4096
+        decreases 4096 - i
+    {
+        let next = byte();
+        if next == 0 {
+            return 0;
+        }
+        let matches = compare();
+        if !matches {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    2
+}

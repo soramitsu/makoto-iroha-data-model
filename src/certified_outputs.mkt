@@ -295,6 +295,7 @@ pub fn world_root(
 #[derive(Copy)]
 struct Row {
     decision: u8,
+    reason: Span,
     charged: bool,
     charge: Span,
 }
@@ -363,13 +364,19 @@ fn network_row(data: &[u8], row: Span, index: usize) -> Option<Row> {
         return None;
     }
     let charge = Span { start: fee_option.start, end: fee_option.end };
+    let reason = Span { start: v.start, end: v.end };
     if v.tag == 0 {
         if word(&data, Span { start: v.start, end: v.end }, 8) != Some(0) {
             return None;
         }
-        return Some(Row { decision: 1, charged: fee_option.tag == 1, charge: charge });
+        return Some(Row {
+            decision: 1,
+            reason: reason,
+            charged: fee_option.tag == 1,
+            charge: charge,
+        });
     }
-    Some(Row { decision: 0, charged: fee_option.tag == 1, charge: charge })
+    Some(Row { decision: 0, reason: reason, charged: fee_option.tag == 1, charge: charge })
 }
 
 // Generic consumers can project the local outcome without a separate P2P proposal.
@@ -381,6 +388,14 @@ pub fn verify(
     verdicts: &mut [u8],
 ) -> Option<Execution> {
     let empty = [0u8; 0];
+    let zero = quantity::zero();
+    let fees = fee_receipt::Schedule {
+        asset: [0u8; 16],
+        base: zero,
+        per_byte: zero,
+        per_instruction: zero,
+        per_gas: zero,
+    };
     let found = check_rows(
         &wire,
         used,
@@ -388,7 +403,14 @@ pub fn verify(
         &result_hash,
         &empty,
         None,
-        [0u8; 32],
+        TransferScope {
+            network: [0u8; 32],
+            definition: [0u8; 16],
+            chain: 65536,
+            accounts: 0,
+            fees: fees,
+        },
+        &empty,
         &mut verdicts,
     );
     found
@@ -401,7 +423,8 @@ pub fn verify_transfer_receipts(
     result_hash: &[u8; 32],
     proposal: &[u8],
     size: usize,
-    network: [u8; 32],
+    scope: TransferScope,
+    keys: &[u8],
     verdicts: &mut [u8],
 ) -> Option<Execution> {
     let found = check_rows(
@@ -411,7 +434,8 @@ pub fn verify_transfer_receipts(
         &result_hash,
         &proposal,
         Some(size),
-        network,
+        scope,
+        &keys,
         &mut verdicts,
     );
     found
@@ -424,7 +448,8 @@ fn check_rows(
     result_hash: &[u8; 32],
     proposal: &[u8],
     proposal_len: Option<usize>,
-    network: [u8; 32],
+    scope: TransferScope,
+    keys: &[u8],
     verdicts: &mut [u8],
 ) -> Option<Execution> {
     let authenticated = match authenticate(&wire, used, height, &result_hash) {
@@ -492,22 +517,38 @@ fn check_rows(
                 if !inputs.ok {
                     return None;
                 }
-                if decision.charged {
-                    let valid = fee_receipt::matches(
-                        &wire,
-                        decision.charge,
-                        &proposal,
-                        entry,
-                        network,
-                        height,
-                    );
-                    if !valid {
-                        return None;
-                    }
+                let charge = if decision.charged { Some(decision.charge) } else { None };
+                let valid = fee_receipt::governed(
+                    &wire,
+                    charge,
+                    &proposal,
+                    entry,
+                    scope.network,
+                    height,
+                    scope.fees,
+                );
+                if !valid {
+                    return None;
                 }
             }
+            let mut code = decision.decision;
+            if code == 0 && proposal_len != None {
+                code = match transfer_rejection::classify(
+                    &wire,
+                    decision.reason,
+                    scope.definition,
+                    scope.chain,
+                    &keys,
+                    scope.accounts,
+                ) {
+                    Some(value) => value,
+                    None => {
+                        return None;
+                    }
+                };
+            }
             if pass == 1 {
-                verdicts[i] = decision.decision;
+                verdicts[i] = code;
             }
             i += 1;
         }

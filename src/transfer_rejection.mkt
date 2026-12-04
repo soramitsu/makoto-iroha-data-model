@@ -1,0 +1,186 @@
+use payload::Layout;
+
+fn prefix(wire: &[u8], at: usize, end: usize, expected: &[u8]) -> bool {
+    if at > end || end > wire.len() || expected.len() > end - at {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < expected.len()
+        decreases expected.len() - i
+    {
+        if wire[at + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn subject(
+    wire: &[u8],
+    text: Span,
+    definition: [u8; 16],
+    chain: u16,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8> {
+    let opening = b"asset definition ";
+    let separator = b" requires explicit subject binding for account ";
+    if !prefix(&wire, text.start, text.end, &opening) {
+        return None;
+    }
+    let start = text.start + opening.len();
+    let mut at = start;
+    while at < text.end && wire[at] != 32
+        decreases text.end - at
+    {
+        if at - start >= 29 {
+            return None;
+        }
+        at += 1;
+    }
+    let actual = asset_literal::definition(&wire, Span { start: start, end: at });
+    if actual != Some(definition) || !prefix(&wire, at, text.end, &separator) {
+        return None;
+    }
+    let address = at + separator.len();
+    let key = match i105_account::ed25519_key(&wire, address, text.end, chain) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    let mut found: Option<u8> = None;
+    while i < accounts
+        decreases accounts - i
+    {
+        if prefix(&keys, 32 * i, keys.len(), &key) {
+            if found != None {
+                return None;
+            }
+            found = Some((i + 2) as u8);
+        }
+        i += 1;
+    }
+    found
+}
+
+pub fn classify(
+    wire: &[u8],
+    reason: Span,
+    definition: [u8; 16],
+    chain: u32,
+    keys: &[u8],
+    accounts: usize,
+) -> Option<u8> {
+    if reason.start > reason.end
+        || reason.end > wire.len()
+        || accounts > 128
+        || accounts > keys.len() / 32 {
+        return None;
+    }
+    let validation = match compact_record::variant(&wire, reason, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let instruction = match compact_record::variant(&wire, validation, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let math = compact_record::variant(&wire, instruction, 6);
+    match math {
+        Some(inner) => {
+            // A unit variant carries only its exact four-byte tag under the compact layout.
+            return if compact_record::word(&wire, inner, 4) == Some(1u64) {
+                Some(0u8)
+            } else {
+                None
+            };
+        }
+        None => {}
+    }
+    if chain > 65535 {
+        return None;
+    }
+    let message = match compact_record::variant(&wire, instruction, 10) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let text = match payload::read_string(&wire, message.start, message.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if text.end != message.end {
+        return None;
+    }
+    subject(&wire, text, definition, chain as u16, &keys, accounts)
+}
+
+#[test]
+fn exact_overdraft_and_unsupported_math_are_distinct() {
+    let mut wire = [2u8, 0, 0, 0, 14, 2, 0, 0, 0, 9, 6, 0, 0, 0, 4, 1, 0, 0, 0];
+    let span = Span { start: 0, end: 19 };
+    let keys = b"";
+    let asset = [0u8; 16];
+    let actual = classify(&wire, span, asset, 65536, &keys, 0);
+    wire[15] = 0;
+    let overflow = classify(&wire, span, asset, 753, &keys, 0);
+    wire[15] = 1;
+    wire[4] = 15;
+    let invalid = classify(&wire, span, asset, 753, &keys, 0);
+    assert actual == Some(0u8) && overflow == None && invalid == None;
+}
+
+#[test]
+fn issuer_requires_an_exact_asset_and_a_participating_subject() {
+    let message = b"asset definition 7jaUwtjho8A4e9VxyrpYq92Nqpfz requires explicit subject binding for account sorau\xef\xbe\x9b1PN5\xe3\x83\xb157qGsK3\xef\xbd\xb5\xef\xbd\xa68\xef\xbe\x839u\xef\xbe\x84\xef\xbd\xa6r\xef\xbe\x9cPjH1k\xef\xbe\x84rY3x\xef\xbd\xba\xef\xbe\x99fbgJ\xef\xbe\x82\xef\xbd\xb98G16S3";
+    let asset = [227u8, 93, 131, 158, 254, 164, 72, 157, 165, 95, 227, 119, 72, 164, 158, 14];
+    let account = [
+        122u8,
+        40,
+        34,
+        54,
+        209,
+        136,
+        60,
+        218,
+        107,
+        200,
+        168,
+        65,
+        245,
+        227,
+        170,
+        53,
+        18,
+        129,
+        155,
+        75,
+        246,
+        120,
+        49,
+        164,
+        91,
+        89,
+        156,
+        4,
+        166,
+        3,
+        66,
+        179,
+    ];
+    let span = Span { start: 0, end: message.len() };
+    let actual = subject(&message, span, asset, 753, &account, 1);
+    let missing = subject(&message, span, asset, 753, &account, 0);
+    let foreign = subject(&message, span, asset, 369, &account, 1);
+    assert actual == Some(2u8) && missing == None && foreign == None;
+}

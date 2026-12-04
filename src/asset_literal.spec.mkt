@@ -1,0 +1,5 @@
+use payload::Span;
+
+/// Decode a canonical Rust AssetDefinitionId display literal to its UUIDv4.
+/// Validates the Base58 alphabet, version, UUID variant and four-byte BLAKE3 checksum.
+pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]>;

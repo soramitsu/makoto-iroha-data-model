@@ -1,4 +1,16 @@
 use payload::Span;
+use quantity::Quantity;
+
+/// Ordinary Global direct-burn schedule decoded from the certified parent Parameters.
+#[derive(Copy)]
+pub struct Schedule {
+    pub asset: [u8; 16],
+    pub base: Quantity,
+    pub per_byte: Quantity,
+    pub per_instruction: Quantity,
+    pub per_gas: Quantity,
+}
+
 /// Check a present direct burn receipt against its original authority-signed transfer entry.
 /// The receipt's schedule rates are inputs to this calculation. Authenticating the active
 /// governance policy and checking the fee asset's payer balance are State responsibilities.
@@ -9,4 +21,16 @@ pub fn matches(
     entry: Span,
     network: [u8; 32],
     height: u64,
+) -> bool;
+
+/// Compare a present burn with all four governed rates and its required currency.
+/// For supported nonempty transfers a missing receipt requires a zero-cost schedule.
+pub fn governed(
+    receipt_wire: &[u8],
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
 ) -> bool;
