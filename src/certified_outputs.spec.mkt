@@ -43,7 +43,9 @@ pub struct TransferScope {
 /// The output is 1 for an applied transfer, 0 for insufficient quantity, and 2 plus
 /// the selected account index for an explicit issuer binding refusal, or 130 for the
 /// fee-custody shortfall on fee settlement or a signed selected-asset burn, and 131 for a
-/// zero mint of the selected asset. Other reasons fail.
+/// zero mint of the selected asset. A delegated burn requires both the signing and holding
+/// accounts in the selected scope. The caller separately proves the signer's permission
+/// and the implicated holding against the preceding State. Other reasons fail.
 pub fn verify_transfer_receipts(
     wire: &[u8],
     used: usize,

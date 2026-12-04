@@ -442,8 +442,32 @@ pub fn verify_transfer_receipts(
     found
 }
 
+fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> bool {
+    if accounts > 128 || accounts > keys.len() / 32 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        let mut same = true;
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            same = same && keys[i * 32 + j] == key[j];
+            j += 1;
+        }
+        if same {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 // Bind supply-specific rejections to their actual signed input before publishing any verdicts.
-fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span) -> bool {
+fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys: &[u8]) -> bool {
     if code != 131 && (code != 130 || scope.fees.asset == scope.definition) {
         return true;
     }
@@ -471,7 +495,13 @@ fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span) -> bo
             }
         };
         if op.asset.definition == scope.definition {
-            if code == 130 && op.kind == Kind::Burn && op.asset.holder == batch.authority {
+            // The native executor also accepts a definition owner or authorized delegate.
+            // The caller authenticates that authority against the preceding World.
+            if code == 130
+                && op.kind == Kind::Burn
+                && (op.asset.holder == batch.authority
+                    || (selected(&keys, scope.accounts, op.asset.holder)
+                        && selected(&keys, scope.accounts, batch.authority))) {
                 found = true;
             }
             if code == 131 && op.kind == Kind::Mint && op.amount == quantity::zero() {
@@ -584,7 +614,7 @@ fn check_rows(
                     scope.accounts,
                 ) {
                     Some(value) => {
-                        if pass == 0 && !supply_reason(value, scope, &proposal, entry) {
+                        if pass == 0 && !supply_reason(value, scope, &proposal, entry, &keys) {
                             return None;
                         }
                         value
@@ -700,9 +730,24 @@ fn foreign_asset_custody_and_zero_mint_require_the_original_signed_instruction()
     };
     let data = b"";
     let entry = Span { start: 0, end: 0 };
-    let burn = supply_reason(130, scope, &data, entry);
-    let mint = supply_reason(131, scope, &data, entry);
+    let burn = supply_reason(130, scope, &data, entry, &data);
+    let mint = supply_reason(131, scope, &data, entry, &data);
     scope.fees.asset = scope.definition;
-    let settlement = supply_reason(130, scope, &data, entry);
+    let settlement = supply_reason(130, scope, &data, entry, &data);
     assert !burn && !mint && settlement;
+}
+
+#[test]
+fn delegated_shortfalls_require_explicit_holder_and_signer_membership() {
+    let mut keys = [1u8; 64];
+    keys[32] = 2;
+    let mut delegate = [1u8; 32];
+    delegate[0] = 2;
+    let issuer = [1u8; 32];
+    let unrelated = [2u8; 32];
+    let direct = selected(&keys, 2, issuer);
+    let delegated = selected(&keys, 2, delegate);
+    let outside = selected(&keys, 2, unrelated);
+    let truncated = selected(&keys, 1, delegate);
+    assert direct && delegated && !outside && !truncated;
 }
