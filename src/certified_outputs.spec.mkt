@@ -26,3 +26,16 @@ pub fn verify(
     result_hash: &[u8; 32],
     verdicts: &mut [u8],
 ) -> Option<Execution>;
+
+/// Additionally validate each certified direct fee burn against the corresponding signed
+/// P2P transfer, its fee cap, canonical payload length, instruction count and native gas.
+pub fn verify_transfer_receipts(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    proposal: &[u8],
+    size: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+) -> Option<Execution>;

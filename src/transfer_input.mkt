@@ -49,7 +49,7 @@ pub fn valid_definition(id: [u8; 16]) -> bool {
     id[6] >> 4 == 4 && (id[8] & 192) == 128
 }
 
-fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
+pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
     let mut id = [0u8; 16];
     let n = payload::read_array(&data, s.start, s.end, Layout::Compact, &mut id);
     if n != Some(s.end) || !valid_definition(id) {
@@ -58,7 +58,7 @@ fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
     Some(id)
 }
 
-fn amount(data: &[u8], span: Span) -> Option<Quantity> {
+pub fn amount(data: &[u8], span: Span) -> Option<Quantity> {
     let mut r = reader(&data, span);
     let m = field(&data, &mut r);
     let s = field(&data, &mut r);
@@ -86,7 +86,13 @@ fn amount(data: &[u8], span: Span) -> Option<Quantity> {
 // A native asset transfer may carry an authority-paid SORA Nexus limit. Its amount
 // bounds admission; projecting this asset's balance requires the fee asset to
 // be distinct. The caller checks that condition against the trusted asset.
-fn fee(data: &[u8], s: Span) -> Option<[u8; 16]> {
+#[derive(Copy)]
+struct Limit {
+    id: [u8; 16],
+    max: Quantity,
+}
+
+fn fee(data: &[u8], s: Span) -> Option<Limit> {
     let authority = match variant(&data, s, 0) {
         Some(v) => v,
         None => {
@@ -104,7 +110,7 @@ fn fee(data: &[u8], s: Span) -> Option<[u8; 16]> {
     let n = count(&data, &mut sequence);
     if n == 0 {
         if done(&sequence) {
-            return Some([0u8; 16]);
+            return Some(Limit { id: [0u8; 16], max: quantity::zero() });
         }
         return None;
     }
@@ -128,11 +134,10 @@ fn fee(data: &[u8], s: Span) -> Option<[u8; 16]> {
             return None;
         }
     };
-    let maximum = amount(&data, max);
-    if maximum == None {
-        return None;
+    match amount(&data, max) {
+        Some(maximum) => Some(Limit { id: id, max: maximum }),
+        None => None,
     }
-    Some(id)
 }
 
 pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
@@ -191,7 +196,8 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
         authority: key,
         count: n,
         remaining: n,
-        fee_asset: payer,
+        fee_asset: payer.id,
+        fee_limit: payer.max,
         cursor: Span { start: stream.at, end: stream.end },
     })
 }
@@ -539,7 +545,8 @@ fn quantities_and_fee_fields_are_exact() {
     let mut sponsor = direct;
     sponsor[0] = 1;
     let other = fee(&sponsor, Span { start: 0, end: 16 });
-    assert clean == Some([0u8; 16]) && other == None;
+    let free = quantity::zero();
+    assert clean == Some(Limit { id: [0u8; 16], max: free }) && other == None;
     let invalid = [1u8; 32];
     let bad_id = asset(&invalid, Span { start: 0, end: 32 });
     assert bad_id == None;
@@ -572,6 +579,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
         count: 1,
         remaining: 1,
         fee_asset: [0u8; 16],
+        fee_limit: quantity::zero(),
         cursor: limit,
     };
     let original = batch;
@@ -661,7 +669,11 @@ fn native_authority_fee_exposes_its_limit_asset() {
         68u8,
     ];
     let parsed = fee(&bytes, span);
-    assert parsed == Some(id);
+    let got = match parsed {
+        Some(limit) => limit.id,
+        None => [0u8; 16],
+    };
+    assert got == id;
     // A non-transfer fee component cannot be admitted as its SORA Nexus fee limit.
     bytes[16] = 1;
     let changed = fee(&bytes, span);

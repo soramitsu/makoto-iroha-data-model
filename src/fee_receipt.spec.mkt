@@ -1,0 +1,12 @@
+use payload::Span;
+/// Check a present direct burn receipt against its original authority-signed transfer entry.
+/// The receipt's schedule rates are inputs to this calculation. Authenticating the active
+/// governance policy and checking the fee asset's payer balance are State responsibilities.
+pub fn matches(
+    receipt_wire: &[u8],
+    receipt: Span,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+) -> bool;

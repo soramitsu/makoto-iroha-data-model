@@ -8,6 +8,7 @@ pub struct Batch {
     pub count: usize,
     pub remaining: usize,
     pub fee_asset: [u8; 16],
+    pub fee_limit: Quantity,
     cursor: Span,
 }
 
@@ -35,3 +36,8 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>;
 /// Read one typed transfer. None with remaining > 0 rejects the whole transaction.
 pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer>;
+
+/// Read a canonical bare asset definition ID inside its compact field.
+pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]>;
+/// Read a canonical compact Quantity field.
+pub fn amount(data: &[u8], span: Span) -> Option<Quantity>;

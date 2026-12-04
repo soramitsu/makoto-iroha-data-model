@@ -292,7 +292,14 @@ pub fn world_root(
 // data triggers, completions, per-leg batch receipts or contract emissions can
 // be reexecuted by the caller's balance projection. Keep a rejection's reason
 // opaque here: its complete bytes are already bound by the executed-wire hash.
-fn network_outcome(data: &[u8], row: Span, index: usize) -> Option<u8> {
+#[derive(Copy)]
+struct Row {
+    decision: u8,
+    charged: bool,
+    charge: Span,
+}
+
+fn network_row(data: &[u8], row: Span, index: usize) -> Option<Row> {
     let tag = match payload::read_tag(&data, row.start, row.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -355,20 +362,69 @@ fn network_outcome(data: &[u8], row: Span, index: usize) -> Option<u8> {
     if v.end != outcome.end || v.start == v.end {
         return None;
     }
+    let charge = Span { start: fee_option.start, end: fee_option.end };
     if v.tag == 0 {
         if word(&data, Span { start: v.start, end: v.end }, 8) != Some(0) {
             return None;
         }
-        return Some(1u8);
+        return Some(Row { decision: 1, charged: fee_option.tag == 1, charge: charge });
     }
-    Some(0u8)
+    Some(Row { decision: 0, charged: fee_option.tag == 1, charge: charge })
 }
 
+// Generic consumers can project the local outcome without a separate P2P proposal.
 pub fn verify(
     wire: &[u8],
     used: usize,
     height: u64,
     result_hash: &[u8; 32],
+    verdicts: &mut [u8],
+) -> Option<Execution> {
+    let empty = [0u8; 0];
+    let found = check_rows(
+        &wire,
+        used,
+        height,
+        &result_hash,
+        &empty,
+        None,
+        [0u8; 32],
+        &mut verdicts,
+    );
+    found
+}
+
+pub fn verify_transfer_receipts(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    proposal: &[u8],
+    size: usize,
+    network: [u8; 32],
+    verdicts: &mut [u8],
+) -> Option<Execution> {
+    let found = check_rows(
+        &wire,
+        used,
+        height,
+        &result_hash,
+        &proposal,
+        Some(size),
+        network,
+        &mut verdicts,
+    );
+    found
+}
+
+fn check_rows(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    proposal: &[u8],
+    proposal_len: Option<usize>,
+    network: [u8; 32],
     verdicts: &mut [u8],
 ) -> Option<Execution> {
     let authenticated = match authenticate(&wire, used, height, &result_hash) {
@@ -397,6 +453,22 @@ pub fn verify(
         || n as u64 != authenticated.execution.outputs {
         return None;
     }
+    let entry_range = match proposal_len {
+        Some(size) => match transfer_input::entries(&proposal, size) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        },
+        None => Span { start: 0, end: 0 },
+    };
+    let mut inputs = reader(&proposal, entry_range);
+    if proposal_len != None {
+        let input_count = count(&proposal, &mut inputs);
+        if !inputs.ok || input_count != n {
+            return None;
+        }
+    }
     // Keep output untouched on every refusal, including an unsupported final row.
     let start = r.at;
     let mut pass: usize = 0;
@@ -409,18 +481,37 @@ pub fn verify(
             decreases n - i
         {
             let row = field(&wire, &mut r);
-            let decision = match network_outcome(&wire, row, i) {
+            let decision = match network_row(&wire, row, i) {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
+            if pass == 0 && proposal_len != None {
+                let entry = field(&proposal, &mut inputs);
+                if !inputs.ok {
+                    return None;
+                }
+                if decision.charged {
+                    let valid = fee_receipt::matches(
+                        &wire,
+                        decision.charge,
+                        &proposal,
+                        entry,
+                        network,
+                        height,
+                    );
+                    if !valid {
+                        return None;
+                    }
+                }
+            }
             if pass == 1 {
-                verdicts[i] = decision;
+                verdicts[i] = decision.decision;
             }
             i += 1;
         }
-        if !done(&r) {
+        if !done(&r) || (pass == 0 && proposal_len != None && !done(&inputs)) {
             return None;
         }
         pass += 1;
@@ -430,6 +521,13 @@ pub fn verify(
         count: n,
         input_root: authenticated.execution.inputs.root,
     })
+}
+
+fn network_outcome(data: &[u8], row: Span, index: usize) -> Option<u8> {
+    match network_row(&data, row, index) {
+        Some(v) => Some(v.decision),
+        None => None,
+    }
 }
 
 #[test]

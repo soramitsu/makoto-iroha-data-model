@@ -1,0 +1,188 @@
+use quantity::Quantity;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::word;
+use compact_record::variant;
+
+fn singleton_zero(data: &[u8], field_value: Span, width: usize) -> bool {
+    let mut r = reader(&data, field_value);
+    let v = field(&data, &mut r);
+    done(&r) && word(&data, v, width) == Some(0u64)
+}
+
+fn schedule(data: &[u8], fields: Span, payload_bytes: u64, instructions: u64) -> Option<Quantity> {
+    if instructions > u64::MAX / 180 {
+        return None;
+    }
+    let mut r = reader(&data, fields);
+    let bytes = field(&data, &mut r);
+    let count = field(&data, &mut r);
+    let gas = field(&data, &mut r);
+    // Native TransferBox::Asset under the baseline instruction cost table.
+    let units = instructions * 180;
+    if word(&data, bytes, 8) != Some(payload_bytes)
+        || word(&data, count, 8) != Some(instructions)
+        || word(&data, gas, 8) != Some(units) {
+        return None;
+    }
+    let base = field(&data, &mut r);
+    let mut total = match transfer_input::amount(&data, base) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let counts = [payload_bytes, instructions, units];
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let rate_value = field(&data, &mut r);
+        let rate = match transfer_input::amount(&data, rate_value) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let component = match quantity::checked_mul_count(rate, counts[i]) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        total = match quantity::checked_add(total, component) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    if done(&r) { Some(total) } else { None }
+}
+
+fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) -> Option<u64> {
+    let mut r = reader(&proposal, envelope);
+    let signature = field(&proposal, &mut r);
+    let start = r.at;
+    let body = field(&proposal, &mut r);
+    if !r.ok || source.end - source.start != 32 {
+        return None;
+    }
+    // Hash the external enum's four-byte tag and the original length-prefixed bare payload.
+    let mut hash = blake2::start();
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let pushed = blake2::push(&mut hash, 0);
+        assert pushed;
+        i += 1;
+    }
+    i = start;
+    while i < body.end
+        decreases body.end - i
+    {
+        let pushed = blake2::push(&mut hash, proposal[i]);
+        assert pushed;
+        i += 1;
+    }
+    let mut digest = blake2::finish(&hash);
+    digest[31] |= 1;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if wire[source.start + i] != digest[i] {
+            return None;
+        }
+        i += 1;
+    }
+    Some((body.end - body.start) as u64 + 40)
+}
+
+pub fn matches(
+    receipt_wire: &[u8],
+    receipt: Span,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+) -> bool {
+    if receipt.start >= receipt.end
+        || receipt.end > receipt_wire.len()
+        || height == 0
+        || receipt.end - receipt.start > 16384 - 40 {
+        return false;
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut batch = match transfer_input::open(&proposal, envelope, network) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&receipt_wire, receipt);
+    let version = field(&receipt_wire, &mut r);
+    let source = field(&receipt_wire, &mut r);
+    let space = field(&receipt_wire, &mut r);
+    let lane = field(&receipt_wire, &mut r);
+    let h = field(&receipt_wire, &mut r);
+    let debit = field(&receipt_wire, &mut r);
+    let asset = field(&receipt_wire, &mut r);
+    let revision = field(&receipt_wire, &mut r);
+    let lease = field(&receipt_wire, &mut r);
+    let fee = field(&receipt_wire, &mut r);
+    let settlement = field(&receipt_wire, &mut r);
+    let rates = field(&receipt_wire, &mut r);
+    if !done(&r)
+        || word(&receipt_wire, version, 2) != Some(2)
+        || word(&receipt_wire, h, 8) != Some(height)
+        || !singleton_zero(&receipt_wire, space, 8)
+        || !singleton_zero(&receipt_wire, lane, 4)
+        || word(&receipt_wire, revision, 1) != Some(0)
+        || word(&receipt_wire, lease, 1) != Some(0)
+        || word(&receipt_wire, settlement, 4) != Some(0) {
+        return false;
+    }
+    let payer = match variant(&receipt_wire, debit, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if account_id::ed25519_key_at(&receipt_wire, payer.start, payer.end) != Some(batch.authority)
+        || transfer_input::asset(&receipt_wire, asset) != Some(batch.fee_asset) {
+        return false;
+    }
+    let amount = match transfer_input::amount(&receipt_wire, fee) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if amount == quantity::zero() || !quantity::at_most(amount, batch.fee_limit) {
+        return false;
+    }
+    let n = match source_matches(&receipt_wire, source, &proposal, envelope) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    while batch.remaining > 0
+        decreases batch.remaining
+    {
+        let leg = transfer_input::next(&proposal, &mut batch);
+        if leg == None {
+            return false;
+        }
+    }
+    schedule(&receipt_wire, rates, n, batch.count as u64) == Some(amount)
+}
