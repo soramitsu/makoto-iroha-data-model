@@ -1,0 +1,37 @@
+use payload::Span;
+use quantity::Quantity;
+
+/// Authenticated ordered native transfer instructions. Each successful read advances once.
+#[derive(Copy)]
+pub struct Batch {
+    pub authority: [u8; 32],
+    pub count: usize,
+    pub remaining: usize,
+    pub fee_asset: [u8; 16],
+    cursor: Span,
+}
+
+/// Fungible quantity instruction with a global source bucket and two Ed25519 accounts.
+#[derive(Copy)]
+pub struct AssetTransfer {
+    pub source: [u8; 32],
+    pub destination: [u8; 32],
+    pub definition: [u8; 16],
+    pub amount: Quantity,
+}
+
+/// Check the canonical UUID version 4 and RFC variant of an asset definition ID.
+pub fn valid_definition(id: [u8; 16]) -> bool;
+
+/// Locate the external-entrypoint vector in a typed, unsigned, resultless V1 proposal.
+/// The caller supplies an already certified proposal and trusted parent State.
+pub fn entries(data: &[u8], used: usize) -> Option<Span>;
+/// Unwrap a complete, ordinary External transaction entry from the vector.
+pub fn envelope(data: &[u8], entry: Span) -> Option<Span>;
+/// Authenticate an ordinary single-authority transaction in data[envelope.start..envelope.end].
+/// Accept native instructions, authority fee intent and the supported execution fields.
+pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
+/// Authenticate the standalone, typed Compact SignedTransaction frame in data[0..used].
+pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>;
+/// Read one typed transfer. None with remaining > 0 rejects the whole transaction.
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer>;

@@ -2,3 +2,6 @@
 /// Pass exactly the authority field contents in data[0..used], excluding its
 /// outer length. This checks framing. Point and signature checks belong to the verifier.
 pub fn ed25519_key(data: &[u8], used: usize) -> Option<[u8; 32]>;
+
+/// Read an embedded compact single-controller account from data[at..end].
+pub fn ed25519_key_at(data: &[u8], at: usize, used: usize) -> Option<[u8; 32]>;

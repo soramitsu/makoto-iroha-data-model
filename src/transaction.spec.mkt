@@ -1,3 +1,5 @@
+use payload::Span;
+
 /// A projection of the nine-field TransactionPayload. The other six fields remain opaque.
 #[derive(Copy)]
 pub struct Timing {
@@ -33,3 +35,7 @@ pub fn matches_network(data: &[u8], expected: &[u8]) -> bool;
 /// Authenticate one compact, single-Ed25519 SignedTransaction for an ordinary
 /// deployment. The network is the pinned genesis hash. This does not execute it.
 pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool;
+
+/// Verify a Compact single-Ed25519 envelope embedded in its parent buffer. Return the
+/// authenticated bare payload extent, requiring exact consumption and the pinned deployment.
+pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span>;

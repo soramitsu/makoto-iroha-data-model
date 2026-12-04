@@ -1,7 +1,6 @@
 use signed_payload::Deployment;
 use hex::LetterCase;
 use payload::Layout;
-use payload::Span;
 
 fn optional_nonzero(
     data: &[u8],
@@ -376,30 +375,37 @@ pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool {
     if view.layout != Layout::Compact {
         return false;
     }
-    let sig = match payload::read_field(&envelope, view.start, envelope.len(), view.layout) {
+    let body = authenticated_payload(
+        &envelope,
+        Span { start: view.start, end: envelope.len() },
+        network,
+    );
+    body != None
+}
+
+pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span> {
+    let sig = match payload::read_field(&envelope, span.start, span.end, Layout::Compact) {
         Some(s) => s,
         None => {
-            return false;
+            return None;
         }
     };
     if sig.end - sig.start != 138 {
-        return false;
+        return None;
     }
-    let body = match embedded_payload(&envelope, view.start, view.layout) {
+    let body = match payload::read_field(&envelope, sig.end, span.end, Layout::Compact) {
         Some(s) => s,
         None => {
-            return false;
+            return None;
         }
     };
-    // The parsed trailing option must be absent for a single authority.
-    if envelope.len() - body.end != 2 || envelope[body.end + 1] != 0 {
-        return false;
+    if span.end - body.end != 2 || envelope[body.end] != 1 || envelope[body.end + 1] != 0 {
+        return None;
     }
     let mut signature = [0u8; 138];
     let mut i: usize = 0;
-    while i < 138
-        invariant i <= 138
-        decreases 138 - i
+    while i < signature.len()
+        decreases signature.len() - i
     {
         signature[i] = envelope[sig.start + i];
         i += 1;
@@ -408,16 +414,16 @@ pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool {
     let mut v = signed_payload::start(d);
     i = body.start;
     while i < body.end
-        invariant i <= body.end
         decreases body.end - i
     {
         let ok = signed_payload::push(&mut v, envelope[i]);
         if !ok {
-            return false;
+            return None;
         }
         i += 1;
     }
-    signed_payload::verify(&v, &signature)
+    let ok = signed_payload::verify(&v, &signature);
+    if ok { Some(body) } else { None }
 }
 
 #[test]

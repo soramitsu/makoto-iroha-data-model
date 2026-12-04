@@ -1,0 +1,813 @@
+use payload::Layout;
+use sumeragi::VoteKind;
+
+#[derive(Copy)]
+struct Reader {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn reader(data: &[u8], span: Span) -> Reader {
+    Reader { at: span.start, end: span.end, ok: span.start <= span.end && span.end <= data.len() }
+}
+
+fn field(data: &[u8], r: &mut Reader) -> Span {
+    if r.ok {
+        match payload::read_field(&data, r.at, r.end, Layout::Compact) {
+            Some(s) => {
+                r.at = s.end;
+                return s;
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    Span { start: 0, end: 0 }
+}
+
+fn done(r: &Reader) -> bool {
+    r.ok && r.at == r.end
+}
+
+fn equal(data: &[u8], s: Span, value: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != value.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < value.len()
+        decreases value.len() - i
+    {
+        if data[s.start + i] != value[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn word(data: &[u8], span: Span, width: usize) -> Option<u64> {
+    let w = match payload::read_word(&data, span.start, span.end, width) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if w.next == span.end { Some(w.value) } else { None }
+}
+
+fn count(data: &[u8], r: &mut Reader) -> usize {
+    if r.ok {
+        match payload::read_count(&data, r.at, r.end, Layout::Compact) {
+            Some(w) => {
+                // Each item occupies at least one byte for its compact field extent.
+                if w.value <= (r.end - w.next) as u64 {
+                    r.at = w.next;
+                    return w.value as usize;
+                }
+            }
+            None => {}
+        }
+    }
+    r.ok = false;
+    0
+}
+
+fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span> {
+    let d = match payload::read_tag(&data, s.start, s.end, Layout::Compact) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if d.value != tag as u64 {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: d.next, end: s.end });
+    let content = field(&data, &mut r);
+    if done(&r) { Some(content) } else { None }
+}
+
+fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span> {
+    if span.end > data.len() || span.start > span.end || span.end - span.start < 40 {
+        return None;
+    }
+    let mut header = [0u8; 40];
+    let mut i: usize = 0;
+    while i < header.len()
+        decreases header.len() - i
+    {
+        header[i] = data[span.start + i];
+        i += 1;
+    }
+    let h = match frame::inspect_header(&header, &schema) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    let start = span.start + header.len();
+    if h.layout != Layout::Compact || h.size != span.end - start {
+        return None;
+    }
+    let mut crc: u64 = 0;
+    i = start;
+    while i < span.end
+        decreases span.end - i
+    {
+        crc = frame::extend_crc(crc, data[i]);
+        i += 1;
+    }
+    if crc != h.checksum {
+        return None;
+    }
+    Some(Span { start: start, end: span.end })
+}
+
+fn optional_word(data: &[u8], s: Span, width: usize, required: bool) -> bool {
+    let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if v.end != s.end {
+        return false;
+    }
+    if v.tag == 0 {
+        return !required;
+    }
+    match payload::read_nonzero(&data, v.start, v.end, width) {
+        Some(w) => w.next == v.end,
+        None => false,
+    }
+}
+
+pub fn valid_definition(id: [u8; 16]) -> bool {
+    id[6] >> 4 == 4 && (id[8] & 192) == 128
+}
+
+fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
+    let mut id = [0u8; 16];
+    let n = payload::read_array(&data, s.start, s.end, Layout::Compact, &mut id);
+    if n != Some(s.end) || !valid_definition(id) {
+        return None;
+    }
+    Some(id)
+}
+
+fn amount(data: &[u8], span: Span) -> Option<Quantity> {
+    let mut r = reader(&data, span);
+    let m = field(&data, &mut r);
+    let s = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let scale = match word(&data, s, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = match payload::read_word(&data, m.start, m.end, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n.value != (m.end - n.next) as u64 {
+        return None;
+    }
+    quantity::from_le_bytes(&data, n.next, m.end, scale as u32)
+}
+
+// A native asset transfer may carry an authority-paid SORA Nexus limit. Its amount
+// bounds admission; projecting this asset's balance requires the fee asset to
+// be distinct. The caller checks that condition against the trusted asset.
+fn fee(data: &[u8], s: Span) -> Option<[u8; 16]> {
+    let authority = match variant(&data, s, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, authority);
+    let limits = field(&data, &mut r);
+    let gas = field(&data, &mut r);
+    let absent = [0u8; 1];
+    if !done(&r) || !equal(&data, gas, &absent) {
+        return None;
+    }
+    let mut sequence = reader(&data, limits);
+    let n = count(&data, &mut sequence);
+    if n == 0 {
+        if done(&sequence) {
+            return Some([0u8; 16]);
+        }
+        return None;
+    }
+    if n != 1 {
+        return None;
+    }
+    let first = field(&data, &mut sequence);
+    if !done(&sequence) {
+        return None;
+    }
+    let mut limit = reader(&data, first);
+    let kind = field(&data, &mut limit);
+    let definition = field(&data, &mut limit);
+    let max = field(&data, &mut limit);
+    if !done(&limit) || word(&data, kind, 4) != Some(0) {
+        return None;
+    }
+    let id = match asset(&data, definition) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let maximum = amount(&data, max);
+    if maximum == None {
+        return None;
+    }
+    Some(id)
+}
+
+pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
+    variant(&data, entry, 0)
+}
+
+pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+    let body = match transaction::authenticated_payload(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let domain = field(&data, &mut r);
+    let auth = field(&data, &mut r);
+    let time = field(&data, &mut r);
+    let exec = field(&data, &mut r);
+    let ttl = field(&data, &mut r);
+    let nonce = field(&data, &mut r);
+    let intent = field(&data, &mut r);
+    let metadata = field(&data, &mut r);
+    let attachments = field(&data, &mut r);
+    if !done(&r)
+        || word(&data, time, 8) == None
+        || !optional_word(&data, ttl, 8, true)
+        || !optional_word(&data, nonce, 4, false)
+        || word(&data, metadata, 8) != Some(0)
+        || word(&data, attachments, 1) != Some(0) {
+        return None;
+    }
+    let payer = match fee(&data, intent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match account_id::ed25519_key_at(&data, auth.start, auth.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let seq = match variant(&data, exec, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut stream = reader(&data, seq);
+    let n = count(&data, &mut stream);
+    if !stream.ok || n == 0 {
+        return None;
+    }
+    Some(Batch {
+        authority: key,
+        count: n,
+        remaining: n,
+        fee_asset: payer,
+        cursor: Span { start: stream.at, end: stream.end },
+    })
+}
+
+pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch> {
+    let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_frame(&data, Span { start: 0, end: used }, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    open(&data, body, network)
+}
+
+fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
+    let mut instr = reader(&data, wrapped);
+    let name = field(&data, &mut instr);
+    let carrier = field(&data, &mut instr);
+    let expected = b"\x0eiroha.transfer";
+    if !done(&instr) || !equal(&data, name, &expected) {
+        return None;
+    }
+    let raw = match payload::read_bytes(&data, carrier.start, carrier.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if raw.end != carrier.end {
+        return None;
+    }
+    let ty = b"iroha_data_model::isi::transfer::TransferBox";
+    let schema = sha256::schema_hash(&ty);
+    let box = match compact_frame(&data, raw, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let isi = match variant(&data, box, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&data, isi);
+    let source = field(&data, &mut fields);
+    let object = field(&data, &mut fields);
+    let destination = field(&data, &mut fields);
+    if !done(&fields) {
+        return None;
+    }
+    let mut bucket = reader(&data, source);
+    let owner = field(&data, &mut bucket);
+    let def = field(&data, &mut bucket);
+    let scope = field(&data, &mut bucket);
+    if !done(&bucket) || word(&data, scope, 4) != Some(0) {
+        return None;
+    }
+    let src = match account_id::ed25519_key_at(&data, owner.start, owner.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let dst = match account_id::ed25519_key_at(&data, destination.start, destination.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id = match asset(&data, def) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let q = match amount(&data, object) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(AssetTransfer { source: src, destination: dst, definition: id, amount: q })
+}
+
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
+    if batch.remaining == 0 {
+        return None;
+    }
+    let mut r = reader(&data, batch.cursor);
+    let wrapped = field(&data, &mut r);
+    if !r.ok || (batch.remaining == 1 && !done(&r)) {
+        return None;
+    }
+    let value = match transfer(&data, wrapped) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    batch.cursor.start = r.at;
+    batch.remaining -= 1;
+    Some(value)
+}
+
+fn option_value(data: &[u8], s: Span) -> Option<Span> {
+    let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if v.end != s.end {
+        return None;
+    }
+    Some(Span { start: v.start, end: v.end })
+}
+
+fn public_route(data: &[u8], s: Span) -> bool {
+    let mut r = reader(&data, s);
+    let entrypoint = field(&data, &mut r);
+    let lane = field(&data, &mut r);
+    let space = field(&data, &mut r);
+    let digest = field(&data, &mut r);
+    let legs = field(&data, &mut r);
+    let global_lane = [4u8, 0, 0, 0, 0];
+    let global_space = [8u8, 0, 0, 0, 0, 0, 0, 0, 0];
+    if !done(&r)
+        || entrypoint.end - entrypoint.start != 32
+        || digest.end - digest.start != 32
+        || (data[entrypoint.end - 1] & 1) == 0
+        || (data[digest.end - 1] & 1) == 0
+        || !equal(&data, lane, &global_lane)
+        || !equal(&data, space, &global_space) {
+        return false;
+    }
+    let mut seq = reader(&data, legs);
+    let n = count(&data, &mut seq);
+    let item = field(&data, &mut seq);
+    if n != 1 || !done(&seq) {
+        return false;
+    }
+    let mut leg = reader(&data, item);
+    let lane_id = field(&data, &mut leg);
+    let space_id = field(&data, &mut leg);
+    let role = field(&data, &mut leg);
+    done(&leg)
+        && equal(&data, lane_id, &global_lane)
+        && equal(&data, space_id, &global_space)
+        && word(&data, role, 4) == Some(0)
+}
+
+fn ordinary_context(data: &[u8], s: Span, expected: usize) -> bool {
+    let present = match option_value(&data, s) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // Certified stored proposals can precede route attachment. The caller's
+    // trusted parent State independently fixes the one global ownership bucket.
+    if present.start == present.end {
+        return word(&data, s, 1) == Some(0);
+    }
+    let mut r = reader(&data, present);
+    let version = field(&data, &mut r);
+    let external = field(&data, &mut r);
+    let merge = field(&data, &mut r);
+    if !done(&r) || word(&data, version, 1) != Some(1) || word(&data, merge, 1) != Some(0) {
+        return false;
+    }
+    let mut seq = reader(&data, external);
+    let n = count(&data, &mut seq);
+    if n != expected {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let route = field(&data, &mut seq);
+        if !seq.ok || !public_route(&data, route) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&seq)
+}
+
+fn header_height(data: &[u8], s: Span) -> u64 {
+    if s.start > s.end || s.end > data.len() || s.end - s.start > 512 {
+        return 0;
+    }
+    let mut header = [0u8; 512];
+    let length = s.end - s.start;
+    let mut i: usize = 0;
+    while i < length
+        decreases length - i
+    {
+        header[i] = data[s.start + i];
+        i += 1;
+    }
+    let decoded = block_header::decode(&header, length);
+    match decoded {
+        Some(v) => v.height,
+        None => 0,
+    }
+}
+
+// Parent service certificates identify validators' consensus participation. The
+// Rust penalty handler may also change staking balances when an action is present.
+fn service_only(data: &[u8], s: Span, height: u64) -> bool {
+    if word(&data, s, 1) == Some(0) {
+        return height == 2;
+    }
+    let effects = match option_value(&data, s) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut bundle = reader(&data, effects);
+    let parent = field(&data, &mut bundle);
+    let evidence = field(&data, &mut bundle);
+    let penalties = field(&data, &mut bundle);
+    if !done(&bundle)
+        || word(&data, evidence, 8) != Some(0)
+        || word(&data, penalties, 8) != Some(0) {
+        return false;
+    }
+    if word(&data, parent, 1) == Some(0) {
+        return height == 2;
+    }
+    let carrier = match option_value(&data, parent) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let raw = match payload::read_bytes(&data, carrier.start, carrier.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if height < 3 || raw.end != carrier.end {
+        return false;
+    }
+    let name = b"iroha_sumeragi::Qc";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_frame(&data, raw, &schema) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match qc_wire::decode(&data, body.start, body.end) {
+        Some(cert) => cert.subject.kind == VoteKind::Commit
+            && cert.subject.context.height == height - 1,
+        None => false,
+    }
+}
+
+pub fn entries(data: &[u8], used: usize) -> Option<Span> {
+    if used < 41 || used > data.len() || data[0] != 1 {
+        return None;
+    }
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_frame(&data, Span { start: 1, end: used }, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block = reader(&data, body);
+    let sig = field(&data, &mut block);
+    let p = field(&data, &mut block);
+    let outcome = field(&data, &mut block);
+    let cert = field(&data, &mut block);
+    if !done(&block)
+        || word(&data, sig, 8) != Some(0)
+        || word(&data, outcome, 1) != Some(0)
+        || word(&data, cert, 1) != Some(0) {
+        return None;
+    }
+    let mut original = reader(&data, p);
+    let header = field(&data, &mut original);
+    let transactions = field(&data, &mut original);
+    let commitments = field(&data, &mut original);
+    let policies = field(&data, &mut original);
+    let pins = field(&data, &mut original);
+    let effects = field(&data, &mut original);
+    let beacon = field(&data, &mut original);
+    let context = field(&data, &mut original);
+    let height = header_height(&data, header);
+    if !done(&original)
+        || height < 2
+        || word(&data, commitments, 1) != Some(0)
+        || word(&data, pins, 1) != Some(0)
+        || !service_only(&data, effects, height)
+        || option_value(&data, policies) == None
+        || option_value(&data, beacon) == None {
+        return None;
+    }
+    let mut seq = reader(&data, transactions);
+    let n = count(&data, &mut seq);
+    if !seq.ok || !ordinary_context(&data, context, n) {
+        return None;
+    }
+    Some(transactions)
+}
+
+#[test]
+fn offsets_tags_and_complete_readers() {
+    let input = [99u8, 0, 0, 0, 0, 1, 42, 255];
+    let s = Span { start: 1, end: 7 };
+    let content = envelope(&input, s);
+    let tail = envelope(&input, Span { start: 1, end: 8 });
+    let bad_tag = variant(&input, s, 1);
+    assert content == Some(Span { start: 6, end: 7 }) && tail == None && bad_tag == None;
+    let mut r = reader(&input, Span { start: 5, end: 7 });
+    let v = field(&input, &mut r);
+    let expected = [42u8];
+    let ok = equal(&input, v, &expected);
+    let extra = field(&input, &mut r);
+    let finished = done(&r);
+    assert ok && !finished && extra == Span { start: 0, end: 0 };
+    let reversed = reader(&input, Span { start: 7, end: 5 });
+    let reverse_ok = done(&reversed);
+    assert !reverse_ok;
+}
+
+#[test]
+fn quantities_and_fee_fields_are_exact() {
+    let bytes = [5u8, 1, 0, 0, 0, 10, 4, 0, 0, 0, 0];
+    let good = amount(&bytes, Span { start: 0, end: 11 });
+    let cut = amount(&bytes, Span { start: 0, end: 10 });
+    let ten = quantity::from_u64(10);
+    assert good == Some(ten) && cut == None;
+    let mut q = bytes;
+    q[1] = 2;
+    let wide = amount(&q, Span { start: 0, end: 11 });
+    assert wide == None;
+    let direct = [0u8, 0, 0, 0, 11, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+    let clean = fee(&direct, Span { start: 0, end: 16 });
+    let mut sponsor = direct;
+    sponsor[0] = 1;
+    let other = fee(&sponsor, Span { start: 0, end: 16 });
+    assert clean == Some([0u8; 16]) && other == None;
+    let invalid = [1u8; 32];
+    let bad_id = asset(&invalid, Span { start: 0, end: 32 });
+    assert bad_id == None;
+}
+
+#[test]
+fn route_and_expiry_require_canonical_options() {
+    let absent = [0u8];
+    let context = ordinary_context(&absent, Span { start: 0, end: 1 }, 1);
+    let missing = optional_word(&absent, Span { start: 0, end: 1 }, 8, true);
+    let no_nonce = optional_word(&absent, Span { start: 0, end: 1 }, 4, false);
+    let fieldless = public_route(&absent, Span { start: 0, end: 1 });
+    assert context && !missing && no_nonce && !fieldless;
+    let trailer = [0u8, 0];
+    let wrong = option_value(&trailer, Span { start: 0, end: 2 });
+    let block = entries(&trailer, 2);
+    assert wrong == None && block == None;
+}
+
+#[test]
+fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
+    // Public transfer_asset from the Apache-2.0 Rust Norito RPC fixtures.
+    let mut bytes = [0u8; 285];
+    let bytes_hex = b"9b020f0e69726f68612e7472616e73666572890201010000000000004e5254300000a4174c78d6341f8f98fc2adae8ed67b900d900000000000000cc548850f9180b420202000000d301764f000000004a21000000000000000100011f0185017f01e901800152014a012e01e401fe016501e501d3014601f701aa01ad01cb0163016a0164010f011d0119011d011c016e01150186010701ba011e2001a10158016b019b01e10164014b01040188019a018801c0018e01400115014404000000000b05010000000a04000000004f000000004a21000000000000000100016301550169011c0117018a018f01f90110010701a70147018a01fb0195015e01f70135012c016301e701b2015701030198014c01f7018b012601e2011a0156";
+    let decoded_bytes = hex::decode(&bytes_hex, &mut bytes);
+    assert decoded_bytes == None;
+    let limit = Span { start: 0, end: bytes.len() };
+    let mut batch = Batch {
+        authority: [0u8; 32],
+        count: 1,
+        remaining: 1,
+        fee_asset: [0u8; 16],
+        cursor: limit,
+    };
+    let original = batch;
+    let accepted = next(&bytes, &mut batch);
+    let ten = quantity::from_u64(10);
+    let leg = match accepted {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert leg.amount == ten && leg.source != leg.destination && batch.remaining == 0;
+    let exhausted = next(&bytes, &mut batch);
+    assert exhausted == None;
+    batch = original;
+    // Change only the outer identifier; the original inner Norito CRC remains valid.
+    bytes[4] ^= 1;
+    let unregistered = next(&bytes, &mut batch);
+    assert unregistered == None && batch == original;
+    bytes[4] ^= 1;
+    bytes[bytes.len() - 1] ^= 1;
+    let damaged = next(&bytes, &mut batch);
+    assert damaged == None && batch == original;
+    let none = open(&bytes, limit, [0u8; 32]);
+    let unframed = open_frame(&bytes, bytes.len(), [0u8; 32]);
+    assert none == None && unframed == None;
+}
+
+#[test]
+fn public_context_excludes_lane_merges_and_non_global_routes() {
+    let mut entry = [0u8; 113];
+    let entry_hex = b"20d8b2c11f18b3d04430ec41b88e48ff12d264bd590b14eb88a246f4ef6bb912d305040000000009080000000000000000203721da458c07608536d0cd981da42c9d6700b81b7a91a775a79c9ae78fbcea251e010000000000000015050400000000090800000000000000000400000000";
+    let decoded_entry = hex::decode(&entry_hex, &mut entry);
+    assert decoded_entry == None;
+    let span = Span { start: 0, end: entry.len() };
+    let route = public_route(&entry, span);
+    assert route;
+    // Turn its coordinator into a participant.
+    entry[entry.len() - 4] = 1;
+    let foreign_role = public_route(&entry, span);
+    assert !foreign_role;
+    entry[entry.len() - 4] = 0;
+    // Alternate data space on the external context itself.
+    entry[41] ^= 1;
+    let foreign_space = public_route(&entry, span);
+    assert !foreign_space;
+    let mut canonical = [0u8; 129];
+    let canonical_hex = b"017f01017a01000000000000007120d8b2c11f18b3d04430ec41b88e48ff12d264bd590b14eb88a246f4ef6bb912d305040000000009080000000000000000203721da458c07608536d0cd981da42c9d6700b81b7a91a775a79c9ae78fbcea251e0100000000000000150504000000000908000000000000000004000000000100";
+    let decoded_canonical = hex::decode(&canonical_hex, &mut canonical);
+    assert decoded_canonical == None;
+    let scoped = Span { start: 0, end: canonical.len() };
+    let ok = ordinary_context(&canonical, scoped, 1);
+    let missing = ordinary_context(&canonical, scoped, 2);
+    assert ok && !missing;
+    let mut merge = canonical;
+    merge[merge.len() - 1] = 1;
+    let invalid = ordinary_context(&merge, scoped, 1);
+    assert !invalid;
+    let bad_header = header_height(&canonical, scoped) > 0;
+    assert !bad_header;
+}
+
+#[test]
+fn native_authority_fee_exposes_its_limit_asset() {
+    let mut bytes = [0u8; 67];
+    let bytes_hex = b"000000003e3b01000000000000003204000000002001a10158016b019b01e10164014b01040188019a018801c0018e0140011501440b05010000000a04000000000100";
+    let decoded_bytes = hex::decode(&bytes_hex, &mut bytes);
+    assert decoded_bytes == None;
+    let span = Span { start: 0, end: bytes.len() };
+    let id = [
+        161u8,
+        88u8,
+        107u8,
+        155u8,
+        225u8,
+        100u8,
+        75u8,
+        4u8,
+        136u8,
+        154u8,
+        136u8,
+        192u8,
+        142u8,
+        64u8,
+        21u8,
+        68u8,
+    ];
+    let parsed = fee(&bytes, span);
+    assert parsed == Some(id);
+    // A non-transfer fee component cannot be admitted as its SORA Nexus fee limit.
+    bytes[16] = 1;
+    let changed = fee(&bytes, span);
+    assert changed == None;
+}
+
+#[test]
+fn parent_service_qc_allows_no_evidence_or_penalty_actions() {
+    // Original H3 service bundle from the four-validator transfer differential.
+    let mut effects = [0u8; 352];
+    let effects_hex = b"01dd02c90201c6023e010000000000004e525430000078f4337811dcbab04d66bfd0d4103376001601000000000000c8568ee82b962ecb0204010000002120d47f5879b3b6abe06d4a1b463d8f89849d6448dc00e82a0049d4bbce038de5f52b08000000000000000021208d3451cf7a99ed0ef8504e6125083c41956a1bed765c1066abf6914d7f0ffa3d0802000000000000000800000000000000002120d4bef2edb0cb36e23b7cabbd99513d54df865898f4f1d2593b59b9db2cc0604521207c6e06f20d958b1f4f3218a5b2242d6086a8e1b7ab5231826af02a6076d5465c0a090100000000000000076160892e6261f3783c1ce9c499edc568eb97fe3e2a15fa2576236b016f9f6639807cbbf94afa5e83bd9bf22b1ab8cef8e09c0807d5aa0fe358ca26c966bd2b1570f1af99170a3546b8ca98b7581ca5f94cc037ca1c208e8c98d83ceaee1353fa79d7080000000000000000080000000000000000";
+    let decoded_effects = hex::decode(&effects_hex, &mut effects);
+    assert decoded_effects == None;
+    let span = Span { start: 0, end: effects.len() };
+    let parent = service_only(&effects, span, 3);
+    let stale = service_only(&effects, span, 4);
+    assert parent && !stale;
+    let absence = [0u8];
+    let opt = Span { start: 0, end: 1 };
+    let early = service_only(&absence, opt, 2);
+    let missing = service_only(&absence, opt, 3);
+    assert early && !missing;
+    // Change the evidence count, then the penalty count, outside the nested QC.
+    effects[effects.len() - 17] = 1;
+    let evidence = service_only(&effects, span, 3);
+    effects[effects.len() - 17] = 0;
+    effects[effects.len() - 8] = 1;
+    let penalty = service_only(&effects, span, 3);
+    effects[effects.len() - 8] = 0;
+    effects[effects.len() - 19] ^= 1;
+    let damaged = service_only(&effects, span, 3);
+    assert !evidence && !penalty && !damaged;
+}
+
+#[test]
+fn definitions_require_the_uuid_version_and_variant() {
+    let mut id = [0u8; 16];
+    let nil = valid_definition(id);
+    id[6] = 64;
+    let reserved = valid_definition(id);
+    id[8] = 128;
+    let assigned = valid_definition(id);
+    id[6] = 112;
+    let v7 = valid_definition(id);
+    assert !nil && !reserved && assigned && !v7;
+}

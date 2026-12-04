@@ -4,6 +4,14 @@ Check the deployment identity and read creation time, lifetime and nonce. Compar
 
 Only the deployment, authority, signature and top-level field boundaries are interpreted by the streaming signature check. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
 
+## Reading transfers for balance execution
+
+Use `transfer_input::entries` on a certified compact V1 resultless proposal. It validates the block envelope and original header, then locates the ordered external transaction vector. It accepts the global coordinator route and rejects lane merges, DA commitment and pin bundles, and NPoS evidence or penalty actions. From height three it requires a typed parent-service CommitQC for the preceding height. The node authenticates the original certified proposal and parent separately. A proposal with no attached route context requires a trusted global execution context from the caller.
+
+Read each vector element with `transfer_input::envelope` and authenticate it with `transfer_input::open` against the pinned genesis hash. `open_frame` accepts the standalone signed transaction frame. Both paths verify the signature and network, require a lifetime, an empty metadata map and absent attachments, and accept native instructions with an authority-paid fee intent. A zero `fee_asset` means the intent has no charge limits. A nonzero UUID identifies the asset of its single SORA Nexus fee limit.
+
+Call `transfer_input::next` exactly `batch.count` times with the original immutable bytes. Each successful read returns the Ed25519 source and destination keys, the global bucket's UUIDv4 definition, and the normalized nonnegative Iroha Quantity. A failed read invalidates the entire transaction. The caller checks ownership, registration, asset policy, fees and applicable State before committing any balances. Comparing a projected asset with State requires accounting for any fees, triggers or other execution effects touching that asset.
+
 ## Following an NPoS boundary
 
 At the last height of the trusted epoch, verify the boundary block's ordinary CommitQC under the incumbent keys. Pass that result hash, the complete incumbent context, and the original certified result preimage to `epoch_boundary::successor`. The function checks the framed result, the incumbent context ID, the authorization chain, the new epoch interval and generation, the committee root when SCCP is active, and every successor proof of possession. It returns the new context and ordered keys for the first height of the next epoch. The original QC and result preimage are required again on replay.
@@ -12,6 +20,7 @@ The observer projects voting authority from the certified schedule. Execution, b
 
 ## Modules
 
+- [transfer_input](src/transfer_input.spec.mkt) · [implementation](src/transfer_input.mkt)
 - [account_id](src/account_id.spec.mkt) · [implementation](src/account_id.mkt)
 - [signed_payload](src/signed_payload.spec.mkt) · [implementation](src/signed_payload.mkt)
 - [transaction](src/transaction.spec.mkt) · [implementation](src/transaction.mkt)
@@ -37,6 +46,7 @@ git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primiti
 git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
 git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
+git clone https://github.com/soramitsu/makoto-num-bigint.git num_bigint
 git clone https://github.com/soramitsu/makoto-sha2.git sha2
 git clone https://github.com/soramitsu/makoto-sha3.git sha3
 git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
