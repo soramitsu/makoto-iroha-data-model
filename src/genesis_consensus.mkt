@@ -1,0 +1,1089 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use compact_record::variant;
+use payload::Layout;
+
+fn empty() -> Metadata {
+    Metadata {
+        npos: false,
+        block_cadence_ms: 0,
+        wire_protocol_version: 0,
+        consensus_fingerprint: [0u8; 32],
+        layout: DaLayout {
+            chunk_size: 0,
+            data_shards: 0,
+            parity_shards: 0,
+            max_payload: 0,
+            max_chunks: 0,
+        },
+        nexus_amx_context_hash: [0u8; 32],
+        execution_policy_hash: [0u8; 32],
+        dataspace_id: 0,
+        parent_network: [0u8; 32],
+    }
+}
+#[derive(Copy)]
+struct Cursor {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+#[derive(Copy)]
+struct Token {
+    bytes: [u8; 74],
+    used: usize,
+}
+fn peek(d: &[u8], c: &Cursor) -> u8 {
+    if c.at < c.end { d[c.at] } else { 0 }
+}
+fn ws(d: &[u8], c: &mut Cursor) {
+    while c.at < c.end
+        decreases c.end - c.at
+    {
+        let v = d[c.at];
+        if v != 32 && v != 10 && v != 13 && v != 9 {
+            return;
+        }
+        c.at += 1;
+    }
+}
+fn take(d: &[u8], c: &mut Cursor, b: u8) -> bool {
+    ws(&d, &mut c);
+    if c.at == c.end || d[c.at] != b {
+        c.ok = false;
+        return false;
+    }
+    c.at += 1;
+    true
+}
+fn digit(b: u8) -> u8 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    255
+}
+fn unit(d: &[u8], c: &mut Cursor) -> u32 {
+    if c.end - c.at < 4 {
+        c.ok = false;
+        return 0;
+    }
+    let mut n: u32 = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let b = digit(d[c.at]);
+        if b > 15 {
+            c.ok = false;
+            return 0;
+        }
+        n = n * 16 + (b as u32);
+        c.at += 1;
+        i += 1;
+    }
+    n
+}
+// Every recognized scalar and key is ASCII. Longer or non-ASCII strings are still
+// consumed and validated, including Unicode surrogate pairs, for skipped enum fields.
+fn string(d: &[u8], c: &mut Cursor) -> Token {
+    let mut t = Token { bytes: [0u8; 74], used: 0 };
+    let consumed = take(&d, &mut c, 34);
+    if !consumed {
+        return t;
+    }
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let b = d[c.at];
+        c.at += 1;
+        if b == 34 {
+            return t;
+        }
+        if b < 32 {
+            c.ok = false;
+            return t;
+        }
+        let mut v = b;
+        if b == 92 {
+            if c.at == c.end {
+                c.ok = false;
+                return t;
+            }
+            v = d[c.at];
+            c.at += 1;
+            if v == 117 {
+                let k = unit(&d, &mut c);
+                if k >= 55296 && k <= 56319 {
+                    if c.end - c.at < 2 || d[c.at] != 92 || d[c.at + 1] != 117 {
+                        c.ok = false;
+                        return t;
+                    }
+                    c.at += 2;
+                    let low = unit(&d, &mut c);
+                    if low < 56320 || low > 57343 {
+                        c.ok = false;
+                        return t;
+                    }
+                } else if k >= 56320 && k <= 57343 {
+                    c.ok = false;
+                    return t;
+                }
+                v = if k <= 127 { k as u8 } else { 255u8 };
+            } else if v == 98 {
+                v = 8;
+            } else if v == 102 {
+                v = 12;
+            } else if v == 110 {
+                v = 10;
+            } else if v == 114 {
+                v = 13;
+            } else if v == 116 {
+                v = 9;
+            } else if v != 34 && v != 92 && v != 47 {
+                c.ok = false;
+                return t;
+            }
+        }
+        if t.used < t.bytes.len() {
+            t.bytes[t.used] = v;
+        }
+        t.used += 1;
+    }
+    c.ok = false;
+    t
+}
+fn same(t: &Token, s: &[u8]) -> bool {
+    if t.used != s.len() || t.used > t.bytes.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.len()
+        decreases s.len() - i
+    {
+        if t.bytes[i] != s[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn word(d: &[u8], c: &mut Cursor, s: &[u8]) -> bool {
+    ws(&d, &mut c);
+    if s.len() > c.end - c.at {
+        c.ok = false;
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.len()
+        decreases s.len() - i
+    {
+        if d[c.at + i] != s[i] {
+            c.ok = false;
+            return false;
+        }
+        i += 1;
+    }
+    c.at += s.len();
+    true
+}
+fn decimal(d: &[u8], c: &mut Cursor) -> u64 {
+    ws(&d, &mut c);
+    let mut n: u64 = 0;
+    let first = c.at;
+    while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+        decreases c.end - c.at
+    {
+        let b = d[c.at];
+        let v = (b - 48) as u64;
+        if (c.at > first && d[first] == 48) || n > (u64::MAX - v) / 10 {
+            c.ok = false;
+            return 0;
+        }
+        n = n * 10 + v;
+        c.at += 1;
+    }
+    if c.at == first {
+        c.ok = false;
+    }
+    n
+}
+fn hash_text(t: &Token, start: usize, style: u8) -> Option<[u8; 32]> {
+    if start + 64 > t.used || t.used > t.bytes.len() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        let b = t.bytes[start + i];
+        let v = digit(b);
+        if v > 15 || (style == 1 && b >= 65 && b <= 70) || (style == 2 && b >= 97 && b <= 102) {
+            return None;
+        }
+        if i % 2 == 0 {
+            out[i / 2] = v << 4;
+        } else {
+            out[i / 2] |= v;
+        }
+        i += 1;
+    }
+    Some(out)
+}
+fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32] {
+    let t = string(&d, &mut c);
+    let mut start: usize = 0;
+    if style == 1 {
+        if t.used != 66 || t.bytes[0] != 48 || t.bytes[1] != 120 {
+            c.ok = false;
+        }
+        start = 2;
+    } else if style == 2 {
+        if t.used != 74
+            || t.bytes[0] != 104
+            || t.bytes[1] != 97
+            || t.bytes[2] != 115
+            || t.bytes[3] != 104
+            || t.bytes[4] != 58
+            || t.bytes[69] != 35 {
+            c.ok = false;
+        }
+        let tag = b"hash";
+        if literal::parse(&tag, &t.bytes) == None {
+            c.ok = false;
+        }
+        start = 5;
+    } else if t.used != 64 {
+        c.ok = false;
+    }
+    match hash_text(&t, start, style) {
+        Some(v) => {
+            if style != 1 && (v[31] & 1) == 0 {
+                c.ok = false;
+            }
+            v
+        },
+        None => {
+            c.ok = false;
+            [0u8; 32]
+        }
+    }
+}
+fn number_token(d: &[u8], c: &mut Cursor) -> bool {
+    if peek(&d, &c) == 45 {
+        c.at += 1;
+    }
+    let initial = c.at;
+    while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+        decreases c.end - c.at
+    {
+        c.at += 1;
+    }
+    if c.at == initial || (c.at - initial > 1 && d[initial] == 48) {
+        return false;
+    }
+    if peek(&d, &c) == 46 {
+        c.at += 1;
+        let start = c.at;
+        while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+            decreases c.end - c.at
+        {
+            c.at += 1;
+        }
+        if c.at == start {
+            return false;
+        }
+    }
+    let b = peek(&d, &c);
+    if b == 69 || b == 101 {
+        c.at += 1;
+        let sign = peek(&d, &c);
+        if sign == 43 || sign == 45 {
+            c.at += 1;
+        }
+        let start = c.at;
+        while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+            decreases c.end - c.at
+        {
+            c.at += 1;
+        }
+        if c.at == start {
+            return false;
+        }
+    }
+    true
+}
+// Only the two Rust root-scope records skip unknown fields. Root depth is one;
+// Norito permits a value at depth 33 and refuses its child at depth 34.
+fn skip_value(d: &[u8], c: &mut Cursor, remaining: usize) -> bool
+    decreases remaining
+{
+    let v_null = b"null";
+    let v_true = b"true";
+    let v_false = b"false";
+
+    if remaining == 0 {
+        return false;
+    }
+    ws(&d, &mut c);
+    let b = peek(&d, &c);
+    if b == 34 {
+        let value = string(&d, &mut c);
+        return c.ok;
+    }
+    if b == 110 {
+        let consumed = word(&d, &mut c, &v_null);
+        return consumed;
+    }
+    if b == 116 {
+        let consumed = word(&d, &mut c, &v_true);
+        return consumed;
+    }
+    if b == 102 {
+        let consumed = word(&d, &mut c, &v_false);
+        return consumed;
+    }
+    if b != 123 && b != 91 {
+        let consumed = number_token(&d, &mut c);
+        return consumed;
+    }
+    c.at += 1;
+    let close = if b == 123 { 125u8 } else { 93u8 };
+    let mut first = true;
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        ws(&d, &mut c);
+        if peek(&d, &c) == close {
+            c.at += 1;
+            return true;
+        }
+        if !first {
+            let comma = take(&d, &mut c, 44);
+            if !comma {
+                return false;
+            }
+        }
+        first = false;
+        if b == 123 {
+            let k = string(&d, &mut c);
+            let consumed = take(&d, &mut c, 58);
+            if !consumed {
+                return false;
+            }
+        }
+        let valid = skip_value(&d, &mut c, remaining - 1);
+        if !valid {
+            return false;
+        }
+    }
+    false
+}
+#[derive(Copy)]
+struct Members {
+    started: bool,
+}
+// None closes the object; a malformed key or separator also poisons the input cursor.
+fn next_member(d: &[u8], c: &mut Cursor, members: &mut Members) -> Option<Token> {
+    ws(&d, &mut c);
+    if peek(&d, &c) == 125 {
+        c.at += 1;
+        return None;
+    }
+    if members.started {
+        let comma = take(&d, &mut c, 44);
+        if !comma {
+            return None;
+        }
+    }
+    members.started = true;
+    let name = string(&d, &mut c);
+    let separator = take(&d, &mut c, 58);
+    if c.ok && separator { Some(name) } else { None }
+}
+fn encoding(d: &[u8], c: &mut Cursor) -> bool {
+    let v_encoding = b"encoding";
+    let v_reed_solomon16 = b"reed_solomon16";
+    let v_details = b"details";
+    let v_null = b"null";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 3 && c.ok;
+            }
+        };
+        if same(&key, &v_encoding) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            let t = string(&d, &mut c);
+            if !same(&t, &v_reed_solomon16) {
+                return false;
+            }
+        } else if same(&key, &v_details) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            let consumed = word(&d, &mut c, &v_null);
+            if !consumed {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+fn layout(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+    let v_chunk_size_bytes = b"chunk_size_bytes";
+    let v_data_shards = b"data_shards";
+    let v_parity_shards = b"parity_shards";
+    let v_max_chunk_count = b"max_chunk_count";
+    let v_max_payload_size_bytes = b"max_payload_size_bytes";
+    let v_encoding = b"encoding";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 63 && c.ok;
+            }
+        };
+        if same(&key, &v_chunk_size_bytes) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            let n = decimal(&d, &mut c);
+            if n > 262144 {
+                return false;
+            }
+            m.layout.chunk_size = n as usize;
+        } else if same(&key, &v_data_shards) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            let n = decimal(&d, &mut c);
+            if n > 16 {
+                return false;
+            }
+            m.layout.data_shards = n as usize;
+        } else if same(&key, &v_parity_shards) {
+            if (mask & 4) != 0 {
+                return false;
+            }
+            mask |= 4;
+            let n = decimal(&d, &mut c);
+            if n > 16 {
+                return false;
+            }
+            m.layout.parity_shards = n as usize;
+        } else if same(&key, &v_max_chunk_count) {
+            if (mask & 8) != 0 {
+                return false;
+            }
+            mask |= 8;
+            let n = decimal(&d, &mut c);
+            if n > 1024 {
+                return false;
+            }
+            m.layout.max_chunks = n as usize;
+        } else if same(&key, &v_max_payload_size_bytes) {
+            if (mask & 16) != 0 {
+                return false;
+            }
+            mask |= 16;
+            let n = decimal(&d, &mut c);
+            if n > 16777216 {
+                return false;
+            }
+            m.layout.max_payload = n as usize;
+        } else if same(&key, &v_encoding) {
+            if (mask & 32) != 0 {
+                return false;
+            }
+            mask |= 32;
+            let value = encoding(&d, &mut c);
+            if !value {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+fn attachment(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+    let v_parent_network_id = b"parent_network_id";
+    let v_dataspace_id = b"dataspace_id";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 3 && c.ok;
+            }
+        };
+        if same(&key, &v_parent_network_id) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            m.parent_network = hash(&d, &mut c, 2);
+        } else if same(&key, &v_dataspace_id) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            m.dataspace_id = decimal(&d, &mut c);
+            if m.dataspace_id == 0 {
+                return false;
+            }
+        } else {
+            let skipped = skip_value(&d, &mut c, 29);
+            if !skipped {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+fn scope(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+    let v_kind = b"kind";
+    let v_dataspace = b"dataspace";
+    let v_global = b"global";
+    let v_value = b"value";
+    let v_null = b"null";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+    let mut priv_scope = false;
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 3 && c.ok && (priv_scope == (m.dataspace_id != 0));
+            }
+        };
+        if same(&key, &v_kind) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            let t = string(&d, &mut c);
+            if same(&t, &v_dataspace) {
+                priv_scope = true;
+            } else if !same(&t, &v_global) {
+                return false;
+            }
+        } else if same(&key, &v_value) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            ws(&d, &mut c);
+            if peek(&d, &c) == 110 {
+                let consumed = word(&d, &mut c, &v_null);
+                if !consumed {
+                    return false;
+                }
+            } else {
+                let value = attachment(&d, &mut c, &mut m);
+                if !value {
+                    return false;
+                }
+            }
+        } else {
+            let skipped = skip_value(&d, &mut c, 30);
+            if !skipped {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+fn context(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+    let v_da_layout = b"da_layout";
+    let v_root_scope = b"root_scope";
+    let v_nexus_amx_context_hash = b"nexus_amx_context_hash";
+    let v_execution_policy_hash = b"execution_policy_hash";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 15 && c.ok;
+            }
+        };
+        if same(&key, &v_da_layout) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            let value = layout(&d, &mut c, &mut m);
+            if !value {
+                return false;
+            }
+        } else if same(&key, &v_root_scope) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            let value = scope(&d, &mut c, &mut m);
+            if !value {
+                return false;
+            }
+        } else if same(&key, &v_nexus_amx_context_hash) {
+            if (mask & 4) != 0 {
+                return false;
+            }
+            mask |= 4;
+            m.nexus_amx_context_hash = hash(&d, &mut c, 0);
+        } else if same(&key, &v_execution_policy_hash) {
+            if (mask & 8) != 0 {
+                return false;
+            }
+            mask |= 8;
+            m.execution_policy_hash = hash(&d, &mut c, 0);
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+fn handshake(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+    let v_mode = b"mode";
+    let v_Npos = b"Npos";
+    let v_Permissioned = b"Permissioned";
+    let v_block_cadence_ms = b"block_cadence_ms";
+    let v_wire_protocol_version = b"wire_protocol_version";
+    let v_consensus_fingerprint = b"consensus_fingerprint";
+    let v_sumeragi_context = b"sumeragi_context";
+
+    let consumed = take(&d, &mut c, 123);
+    if !consumed {
+        return false;
+    }
+    let mut mask: u32 = 0;
+    let mut members = Members { started: false };
+
+    while c.ok && c.at < c.end
+        decreases c.end - c.at
+    {
+        let part = next_member(&d, &mut c, &mut members);
+        let key = match part {
+            Some(v) => v,
+            None => {
+                return mask == 31 && c.ok;
+            }
+        };
+        if same(&key, &v_mode) {
+            if (mask & 1) != 0 {
+                return false;
+            }
+            mask |= 1;
+            let t = string(&d, &mut c);
+            if same(&t, &v_Npos) {
+                m.npos = true;
+            } else if !same(&t, &v_Permissioned) {
+                return false;
+            }
+        } else if same(&key, &v_block_cadence_ms) {
+            if (mask & 2) != 0 {
+                return false;
+            }
+            mask |= 2;
+            m.block_cadence_ms = decimal(&d, &mut c);
+            if m.block_cadence_ms == 0 {
+                return false;
+            }
+        } else if same(&key, &v_wire_protocol_version) {
+            if (mask & 4) != 0 {
+                return false;
+            }
+            mask |= 4;
+            let n = decimal(&d, &mut c);
+            if n != 1 {
+                return false;
+            }
+            m.wire_protocol_version = 1;
+        } else if same(&key, &v_consensus_fingerprint) {
+            if (mask & 8) != 0 {
+                return false;
+            }
+            mask |= 8;
+            m.consensus_fingerprint = hash(&d, &mut c, 1);
+        } else if same(&key, &v_sumeragi_context) {
+            if (mask & 16) != 0 {
+                return false;
+            }
+            mask |= 16;
+            let value = context(&d, &mut c, &mut m);
+            if !value {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    false
+}
+pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata> {
+    if span.start > span.end
+        || span.end > wire.len()
+        || !simdutf8::valid_utf8(&wire, span.start, span.end) {
+        return None;
+    }
+    let mut c = Cursor { at: span.start, end: span.end, ok: true };
+    let mut m = empty();
+    let ok = handshake(&wire, &mut c, &mut m);
+    ws(&wire, &mut c);
+    if !ok || !c.ok || c.at != c.end || m.layout.max_chunks == 0 {
+        return None;
+    }
+    let geometry = match rs16::shape(
+        m.layout.max_payload,
+        m.layout.data_shards,
+        m.layout.parity_shards,
+        m.layout.chunk_size,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if geometry.chunks > m.layout.max_chunks || geometry.encoded > 33554432 {
+        return None;
+    }
+    Some(m)
+}
+fn exact(d: &[u8], s: Span, expected: &[u8]) -> bool {
+    if s.end - s.start != expected.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < expected.len()
+        decreases expected.len() - i
+    {
+        if d[s.start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn single(d: &[u8], s: Span) -> Option<Span> {
+    let mut r = reader(&d, s);
+    let f = field(&d, &mut r);
+    if done(&r) { Some(f) } else { None }
+}
+#[derive(Copy)]
+struct Found {
+    one: bool,
+    bytes: Span,
+}
+fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
+    let v_consensus_handshake_meta = b"consensus_handshake_meta";
+
+    let mut r = reader(&d, op);
+    let name = field(&d, &mut r);
+    let carrier = field(&d, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let id = b"\x13iroha.set_parameter";
+    if !exact(&d, name, &id) {
+        return true;
+    }
+    let ty = b"iroha_data_model::isi::transparent::SetParameter";
+    let box = match transfer_input::typed_box(&d, op, &id, &ty) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let inner = match single(&d, box) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let tag = match payload::read_tag(&d, inner.start, inner.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if tag.value > 5 {
+        return false;
+    }
+    let value = match variant(&d, inner, tag.value as u32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if tag.value != 5 {
+        return true;
+    }
+    let mut custom = reader(&d, value);
+    let name = field(&d, &mut custom);
+    let json = field(&d, &mut custom);
+    if !done(&custom) {
+        return false;
+    }
+    let id = match single(&d, name) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let key = match payload::read_string(&d, id.start, id.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if key.end != id.end {
+        return false;
+    }
+    if !exact(&d, key, &v_consensus_handshake_meta) {
+        return true;
+    }
+    let wrapped = match single(&d, json) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bytes = match payload::read_string(&d, wrapped.start, wrapped.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if bytes.end != wrapped.end || found.one {
+        return false;
+    }
+    found.one = true;
+    found.bytes = bytes;
+    true
+}
+fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
+    let tag = match payload::read_tag(&d, row.start, row.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let env = match variant(&d, row, tag.value as u32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if tag.value != 0 {
+        return tag.value == 1 || tag.value == 2 || tag.value == 4;
+    }
+    let mut e = reader(&d, env);
+    let sig = field(&d, &mut e);
+    let body = field(&d, &mut e);
+    let multi = field(&d, &mut e);
+    if !done(&e) {
+        return false;
+    }
+    let mut tx = reader(&d, body);
+    let domain = field(&d, &mut tx);
+    let authority = field(&d, &mut tx);
+    let ts = field(&d, &mut tx);
+    let exec = field(&d, &mut tx);
+    if !tx.ok {
+        return false;
+    }
+    let tag = match payload::read_tag(&d, exec.start, exec.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let values = match variant(&d, exec, tag.value as u32) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if tag.value != 0 {
+        return tag.value <= 4;
+    }
+    let mut seq = reader(&d, values);
+    let n = count(&d, &mut seq);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let op = field(&d, &mut seq);
+        if !seq.ok {
+            return false;
+        }
+        let ok = parameter(&d, op, &mut found);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    done(&seq)
+}
+pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
+    let v_x00 = b"\x00";
+
+    if used > 8388608 {
+        return None;
+    }
+    let block = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = reader(&wire, block);
+    let sig = field(&wire, &mut outer);
+    let payload = field(&wire, &mut outer);
+    let executed = field(&wire, &mut outer);
+    let qc = field(&wire, &mut outer);
+    if !done(&outer) {
+        return None;
+    }
+    let mut signed = reader(&wire, payload);
+    let header = field(&wire, &mut signed);
+    let entries = field(&wire, &mut signed);
+    if !signed.ok {
+        return None;
+    }
+    let mut h = reader(&wire, header);
+    let height = field(&wire, &mut h);
+    let prev = field(&wire, &mut h);
+    if !h.ok
+        || compact_record::word(&wire, height, 8) != Some(1u64)
+        || !exact(&wire, prev, &v_x00) {
+        return None;
+    }
+    let mut seq = reader(&wire, entries);
+    let n = count(&wire, &mut seq);
+    let mut found = Found { one: false, bytes: Span { start: 0, end: 0 } };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&wire, &mut seq);
+        if !seq.ok {
+            return None;
+        }
+        let ok = entry(&wire, row, &mut found);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&seq) || !found.one {
+        return None;
+    }
+    metadata(&wire, found.bytes)
+}
+
+#[test]
+fn typed_scalars_preserve_json_boundaries() {
+    let s = b"\"no\\u0070s\" ";
+    let mut c = Cursor { at: 0, end: s.len(), ok: true };
+    let token = string(&s, &mut c);
+    let expected = b"nops";
+    let matched = same(&token, &expected);
+    assert c.ok && matched && c.at + 1 == s.len();
+    let maximum = b"18446744073709551615";
+    let mut j = Cursor { at: 0, end: maximum.len(), ok: true };
+    let n = decimal(&maximum, &mut j);
+    assert j.ok && n == u64::MAX && j.at == maximum.len();
+    let overflow = b"18446744073709551616";
+    j = Cursor { at: 0, end: overflow.len(), ok: true };
+    let ignored = decimal(&overflow, &mut j);
+    assert !j.ok;
+    let bad = b"\"\\ud800 \"";
+    j = Cursor { at: 0, end: bad.len(), ok: true };
+    let malformed = string(&bad, &mut j);
+    assert !j.ok;
+}
+#[test]
+fn scope_extension_skips_one_complete_json_value() {
+    let s = b"{\"x\":[true,1.25e2,\"\\uD834\\uDD1E\",null]}x";
+    let mut c = Cursor { at: 0, end: s.len(), ok: true };
+    let ok = skip_value(&s, &mut c, 30);
+    assert ok && c.ok && c.at + 1 == s.len();
+    let bad = b"[1,]";
+    c = Cursor { at: 0, end: bad.len(), ok: true };
+    let refused = skip_value(&bad, &mut c, 30);
+    assert !refused;
+}

@@ -1,0 +1,22 @@
+use payload::Span;
+use da_manifest::DaLayout;
+
+/// Intrinsically validated V1 handshake metadata from the signed parameter owner.
+#[derive(Copy)]
+pub struct Metadata {
+    pub npos: bool,
+    pub block_cadence_ms: u64,
+    pub wire_protocol_version: u32,
+    pub consensus_fingerprint: [u8; 32],
+    pub layout: DaLayout,
+    pub nexus_amx_context_hash: [u8; 32],
+    pub execution_policy_hash: [u8; 32],
+    /// Global is zero. An independent data space carries its full nonzero identifier.
+    pub dataspace_id: u64,
+    pub parent_network: [u8; 32],
+}
+/// Project the unique typed consensus_handshake_meta instruction in the complete framed
+/// height-one original. The caller separately authenticates its exact issuer and deployment.
+pub fn read(wire: &[u8], used: usize) -> Option<Metadata>;
+/// Parse and intrinsically validate the signed handshake's original Norito JSON text.
+pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata>;

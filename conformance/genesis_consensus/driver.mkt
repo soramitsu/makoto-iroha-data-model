@@ -1,0 +1,93 @@
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(arg, &mut path);
+    if n <= 0 || n as usize > path.len() {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut eof = false;
+    let mut ok = true;
+    while at < out.len() && !eof
+        decreases out.len() - at
+    {
+        let available = out.len() - at;
+        let got = os_read(fd, &mut out, at, available);
+        if got <= 0 {
+            eof = true;
+            ok = got == 0;
+        } else {
+            at += got as usize;
+        }
+    }
+    let mut final_byte = [0u8; 1];
+    let end = os_read(fd, &mut final_byte, 0, 1);
+    let closed = os_close(fd);
+    if ok && end == 0 && closed == 0 { Some(at) } else { None }
+}
+fn field(value: u64)
+    uses io
+{
+    print_uint(value);
+    println();
+}
+fn digest(hash: &[u8; 32])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        field(hash[i] as u64);
+        i += 1;
+    }
+}
+fn check(wire: &mut [u8]) -> u8
+    uses io
+{
+    let mut cmd = [0u8; 5];
+    let n = os_arg(1, &mut cmd);
+    let read = load(2, &mut wire);
+    let used = match read {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let answer = if n == 4 && cmd[0] == 106 {
+        genesis_consensus::metadata(&wire, payload::Span { start: 0, end: used })
+    } else {
+        genesis_consensus::read(&wire, used)
+    };
+    let m = match answer {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    field(if m.npos { 1u64 } else { 0u64 });
+    field(m.block_cadence_ms);
+    field(m.wire_protocol_version as u64);
+    field(m.layout.chunk_size as u64);
+    field(m.layout.data_shards as u64);
+    field(m.layout.parity_shards as u64);
+    field(m.layout.max_payload as u64);
+    field(m.layout.max_chunks as u64);
+    field(m.dataspace_id);
+    digest(&m.consensus_fingerprint);
+    digest(&m.nexus_amx_context_hash);
+    digest(&m.execution_policy_hash);
+    digest(&m.parent_network);
+    0
+}
+fn main() -> u8
+    uses io
+{
+    let status = check(&mut scratch_bytes(8388608));
+    status
+}
