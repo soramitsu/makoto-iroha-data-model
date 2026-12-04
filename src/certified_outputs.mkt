@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use payload::Span;
 use payload::Layout;
 use compact_record::reader;
@@ -441,6 +442,46 @@ pub fn verify_transfer_receipts(
     found
 }
 
+// Bind supply-specific rejections to their actual signed input before publishing any verdicts.
+fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span) -> bool {
+    if code != 131 && (code != 130 || scope.fees.asset == scope.definition) {
+        return true;
+    }
+    let wrapped = match transfer_input::envelope(&data, entry) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut batch = match transfer_input::open(&data, wrapped, scope.network) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut found = false;
+    while batch.remaining > 0
+        decreases batch.remaining
+    {
+        let next = asset_amount_isi::next(&data, &mut batch);
+        let op = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if op.asset.definition == scope.definition {
+            if code == 130 && op.kind == Kind::Burn && op.asset.holder == batch.authority {
+                found = true;
+            }
+            if code == 131 && op.kind == Kind::Mint && op.amount == quantity::zero() {
+                found = true;
+            }
+        }
+    }
+    found
+}
+
 fn check_rows(
     wire: &[u8],
     used: usize,
@@ -512,8 +553,9 @@ fn check_rows(
                     return None;
                 }
             };
+            let mut entry = Span { start: 0, end: 0 };
             if pass == 0 && proposal_len != None {
-                let entry = field(&proposal, &mut inputs);
+                entry = field(&proposal, &mut inputs);
                 if !inputs.ok {
                     return None;
                 }
@@ -542,7 +584,7 @@ fn check_rows(
                     scope.accounts,
                 ) {
                     Some(value) => {
-                        if value == 130 && scope.fees.asset != scope.definition {
+                        if pass == 0 && !supply_reason(value, scope, &proposal, entry) {
                             return None;
                         }
                         value
@@ -638,4 +680,29 @@ fn commitment_counts_require_nonzero_root_and_count() {
     assert none == Some(Leaves { count: 0, root: [0u8; 32] })
         && invalid == None
         && empty_hash == None;
+}
+
+#[test]
+fn foreign_asset_custody_and_zero_mint_require_the_original_signed_instruction() {
+    let zero = quantity::zero();
+    let mut scope = TransferScope {
+        network: [0u8; 32],
+        definition: [1u8; 16],
+        chain: 753,
+        accounts: 0,
+        fees: fee_receipt::Schedule {
+            asset: [2u8; 16],
+            base: zero,
+            per_byte: zero,
+            per_instruction: zero,
+            per_gas: zero,
+        },
+    };
+    let data = b"";
+    let entry = Span { start: 0, end: 0 };
+    let burn = supply_reason(130, scope, &data, entry);
+    let mint = supply_reason(131, scope, &data, entry);
+    scope.fees.asset = scope.definition;
+    let settlement = supply_reason(130, scope, &data, entry);
+    assert !burn && !mint && settlement;
 }

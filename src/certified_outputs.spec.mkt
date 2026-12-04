@@ -42,7 +42,8 @@ pub struct TransferScope {
 /// P2P transfer, its fee cap, canonical payload length, instruction count and native gas.
 /// The output is 1 for an applied transfer, 0 for insufficient quantity, and 2 plus
 /// the selected account index for an explicit issuer binding refusal, or 130 for the
-/// fee-custody shortfall after a transfer in the governed fee asset. Other reasons fail.
+/// fee-custody shortfall on fee settlement or a signed selected-asset burn, and 131 for a
+/// zero mint of the selected asset. Other reasons fail.
 pub fn verify_transfer_receipts(
     wire: &[u8],
     used: usize,
