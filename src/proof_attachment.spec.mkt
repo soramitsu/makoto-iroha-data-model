@@ -18,3 +18,6 @@ pub struct Fields {
 /// backend consistency, canonical registry identifiers, option tails, the marked envelope
 /// hash and the shape of an inline lane Merkle witness. The ledger owns registry membership.
 pub fn read(data: &[u8], bare: Span) -> Option<Fields>;
+
+/// Check an original unframed registry identifier field using the Rust 256-byte portable grammar.
+pub fn portable_id_field(data: &[u8], s: Span) -> bool;
