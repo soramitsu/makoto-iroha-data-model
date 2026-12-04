@@ -1,0 +1,35 @@
+use payload::Span;
+
+/// Pins obtained independently from a certified non-genesis Global execution and its governed selection.
+#[derive(Copy)]
+pub struct Cut {
+    pub height: u64,
+    pub block_hash: [u8; 32],
+    pub root: [u8; 32],
+    pub profile: [u8; 32],
+    pub schema: [u8; 32],
+}
+
+/// Exact original value range in the reply. A present empty value and proven absence are distinct.
+#[derive(Copy)]
+pub struct Row {
+    pub present: bool,
+    pub value: Span,
+}
+
+/// Immutable Rust commitment descriptor ID for iroha.keyed-state.radix-blake3.v1.
+pub fn profile_id() -> [u8; 32];
+
+/// Authenticate one canonical Torii KeyedStateRowsV1 response for one requested row.
+/// The directory is the exact canonical ordered StateTableDirectoryV1 from the selected deployment.
+pub fn open(
+    frame: &[u8],
+    used: usize,
+    cut: Cut,
+    directory: &[u8],
+    directory_used: usize,
+    table: &[u8],
+    table_used: usize,
+    key: &[u8],
+    key_used: usize,
+) -> Option<Row>;

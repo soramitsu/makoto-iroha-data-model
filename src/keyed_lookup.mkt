@@ -1,0 +1,640 @@
+use payload::Layout;
+use compact_record::Reader;
+
+pub fn profile_id() -> [u8; 32] {
+    [
+        253u8,
+        187,
+        54,
+        16,
+        106,
+        198,
+        165,
+        204,
+        241,
+        9,
+        110,
+        119,
+        119,
+        230,
+        242,
+        124,
+        206,
+        136,
+        162,
+        130,
+        137,
+        224,
+        65,
+        43,
+        232,
+        29,
+        119,
+        16,
+        157,
+        125,
+        128,
+        11,
+    ]
+}
+
+fn same(data: &[u8], s: Span, expected: &[u8], n: usize) -> bool {
+    if s.start > s.end || s.end > data.len() || n > expected.len() || s.end - s.start != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[s.start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn feed(h: &mut blake3::Stream, data: &[u8], start: usize, end: usize) {
+    let mut i = start;
+    while i < end
+        decreases end - i
+    {
+        let ok = blake3::push(&mut h, data[i]);
+        assert ok;
+        i += 1;
+    }
+}
+
+fn number(h: &mut blake3::Stream, n: u64, bytes: usize) {
+    let mut i: usize = 0;
+    while i < bytes
+        decreases bytes - i
+    {
+        let ok = blake3::push(&mut h, ((n >> (i * 8) as u32) & 255) as u8);
+        assert ok;
+        i += 1;
+    }
+}
+
+fn stream(tag: u8) -> blake3::Stream {
+    let domain = b"iroha:keyed-state:radix:blake3:v1\0";
+    let mut h = blake3::start();
+    feed(&mut h, &domain, 0, domain.len());
+    let ok = blake3::push(&mut h, tag);
+    assert ok;
+    h
+}
+
+fn text_field(data: &[u8], r: &mut Reader) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if !r.ok {
+        return empty;
+    }
+    let w = match payload::read_word(&data, r.at, r.end, 4) {
+        Some(v) => v,
+        None => {
+            r.ok = false;
+            return empty;
+        }
+    };
+    if w.value > (r.end - w.next) as u64 {
+        r.ok = false;
+        return empty;
+    }
+    let next = w.next + w.value as usize;
+    if !payload::valid_utf8(&data, w.next, next) {
+        r.ok = false;
+        return empty;
+    }
+    r.at = next;
+    Span { start: w.next, end: next }
+}
+
+fn less(data: &[u8], a: Span, b: Span) -> bool {
+    let mut i = a.start;
+    let mut j = b.start;
+    while i < a.end && j < b.end
+        decreases a.end - i
+    {
+        if data[i] != data[j] {
+            return data[i] < data[j];
+        }
+        i += 1;
+        j += 1;
+    }
+    i == a.end && j < b.end
+}
+
+fn selected(data: &[u8], used: usize, cut: Cut, table: &[u8], n: usize, key_len: usize) -> bool {
+    let domain = b"iroha:state-keyed-commitment:schema:v1\0";
+    if cut.profile != profile_id()
+        || used > data.len()
+        || used < domain.len()
+        || !same(&data, Span { start: 0, end: domain.len() }, &domain, domain.len()) {
+        return false;
+    }
+    let count = match payload::read_word(&data, domain.len(), used, 4) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // Each directory entry has a shape and three u32-prefixed strings.
+    if count.value > ((used - count.next) / 13) as u64 {
+        return false;
+    }
+    let mut r = compact_record::reader(&data, Span { start: count.next, end: used });
+    let mut prev = Span { start: 0, end: 0 };
+    let mut found = false;
+    let mut i: u64 = 0;
+    while i < count.value
+        decreases count.value - i
+    {
+        if r.at >= used {
+            return false;
+        }
+        let shape = data[r.at];
+        r.at += 1;
+        let id = text_field(&data, &mut r);
+        let key_codec = text_field(&data, &mut r);
+        let value_codec = text_field(&data, &mut r);
+        if !r.ok
+            || shape > 1
+            || id.start == id.end
+            || value_codec.start == value_codec.end
+            || (shape == 1) != (key_codec.start == key_codec.end)
+            || (i > 0 && !less(&data, prev, id)) {
+            return false;
+        }
+        if same(&data, id, &table, n) {
+            if shape == 1 && key_len != 0 {
+                return false;
+            }
+            found = true;
+        }
+        prev = id;
+        i += 1;
+    }
+    if !found || !compact_record::done(&r) {
+        return false;
+    }
+    let context = b"iroha keyed State profile and schema v1";
+    let mut h = blake3::start_derive(&context);
+    feed(&mut h, &cut.profile, 0, 32);
+    feed(&mut h, &data, 0, used);
+    blake3::finish(&h) == cut.schema
+}
+
+fn vec_bytes(data: &[u8], s: Span) -> Option<Span> {
+    let w = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if w.value != (s.end - w.next) as u64 {
+        return None;
+    }
+    Some(Span { start: w.next, end: s.end })
+}
+
+fn optional(data: &[u8], s: Span) -> Option<Row> {
+    let field = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if field.end != s.end {
+        return None;
+    }
+    Some(Row { present: field.tag == 1, value: Span { start: field.start, end: field.end } })
+}
+
+fn digest(data: &[u8], s: Span) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    let end = payload::read_array(&data, s.start, s.end, Layout::Compact, &mut out);
+    if end == Some(s.end) { Some(out) } else { None }
+}
+
+fn right(table: &[u8], tn: usize, key: &[u8], kn: usize, bit: u32) -> bool {
+    let index = (bit / 9) as usize;
+    if index > tn + kn {
+        return false;
+    }
+    let b = if index < tn { table[index] } else if index == tn { 0u8 } else { key[index - tn - 1] };
+    let offset = bit % 9;
+    offset == 0 || ((b >> (8 - offset)) & 1) != 0
+}
+
+#[derive(Copy)]
+struct Summary {
+    count: u64,
+    hash: [u8; 32],
+}
+
+fn branch(bit: u32, left: Summary, right_side: Summary) -> Option<Summary> {
+    if left.count == 0
+        || right_side.count == 0
+        || left.count > 0xffffffffffffffffu64 - right_side.count {
+        return None;
+    }
+    let mut h = stream(4);
+    number(&mut h, bit as u64, 4);
+    number(&mut h, left.count, 8);
+    feed(&mut h, &left.hash, 0, 32);
+    number(&mut h, right_side.count, 8);
+    feed(&mut h, &right_side.hash, 0, 32);
+    Some(Summary { count: left.count + right_side.count, hash: blake3::finish(&h) })
+}
+
+fn leaf(data: &[u8], terminal: Span, key: [u8; 32], value: Row) -> Option<Summary> {
+    let open = match optional(&data, terminal) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !open.present {
+        return if value.present { None } else { Some(Summary { count: 0, hash: [0u8; 32] }) };
+    }
+    let mut r = compact_record::reader(&data, open.value);
+    let k = compact_record::field(&data, &mut r);
+    let v = compact_record::field(&data, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let kd = match digest(&data, k) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    let vd = match digest(&data, v) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    if value.present != (key == kd) {
+        return None;
+    }
+    if value.present {
+        let mut h = stream(2);
+        feed(&mut h, &key, 0, 32);
+        number(&mut h, (value.value.end - value.value.start) as u64, 8);
+        feed(&mut h, &data, value.value.start, value.value.end);
+        if vd != blake3::finish(&h) {
+            return None;
+        }
+    }
+    let mut h = stream(3);
+    feed(&mut h, &kd, 0, 32);
+    feed(&mut h, &vd, 0, 32);
+    Some(Summary { count: 1, hash: blake3::finish(&h) })
+}
+
+fn verify_path(
+    data: &[u8],
+    witness: Span,
+    cut: Cut,
+    table: &[u8],
+    tn: usize,
+    key: &[u8],
+    kn: usize,
+    value: Row,
+) -> bool {
+    let mut r = compact_record::reader(&data, witness);
+    let terminal = compact_record::field(&data, &mut r);
+    let steps = compact_record::field(&data, &mut r);
+    if !compact_record::done(&r) {
+        return false;
+    }
+    let mut kh = stream(1);
+    number(&mut kh, tn as u64, 8);
+    feed(&mut kh, &table, 0, tn);
+    feed(&mut kh, &key, 0, kn);
+    let mut summary = match leaf(&data, terminal, blake3::finish(&kh), value) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let count = match payload::read_count(&data, steps.start, steps.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // One compact Step has an 80-byte payload: u32 bit, u64 count, [u8;32] digest and field prefixes.
+    // Its one-byte length precedes each payload, allowing bottom-up validation in constant space.
+    let body = steps.end - count.next;
+    if body % 81 != 0 || (body / 81) as u64 != count.value {
+        return false;
+    }
+    let mut end = steps.end;
+    let mut ceiling: u64 = 4294967296;
+    while end > count.next
+        decreases end - count.next
+    {
+        let start = end - 81;
+        let mut seq = compact_record::reader(&data, Span { start: start, end: end });
+        let s = compact_record::field(&data, &mut seq);
+        if !compact_record::done(&seq) {
+            return false;
+        }
+        let mut step = compact_record::reader(&data, s);
+        let bit_field = compact_record::field(&data, &mut step);
+        let sibling = compact_record::field(&data, &mut step);
+        if !compact_record::done(&step) {
+            return false;
+        }
+        let bit = match compact_record::word(&data, bit_field, 4) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if bit >= ceiling {
+            return false;
+        }
+        ceiling = bit;
+        let mut sib = compact_record::reader(&data, sibling);
+        let n = compact_record::field(&data, &mut sib);
+        let d = compact_record::field(&data, &mut sib);
+        if !compact_record::done(&sib) {
+            return false;
+        }
+        let other_count = match compact_record::word(&data, n, 8) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let other_digest = match digest(&data, d) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let other = Summary { count: other_count, hash: other_digest };
+        let combined = if right(&table, tn, &key, kn, bit as u32) {
+            branch(bit as u32, other, summary)
+        } else {
+            branch(bit as u32, summary, other)
+        };
+        summary = match combined {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        end = start;
+    }
+    let mut h = stream(5);
+    feed(&mut h, &cut.schema, 0, 32);
+    number(&mut h, summary.count, 8);
+    feed(&mut h, &summary.hash, 0, 32);
+    cut.root == blake3::finish(&h)
+}
+
+fn requested(data: &[u8], pos: Span, table: &[u8], tn: usize, key: &[u8], kn: usize) -> bool {
+    let mut r = compact_record::reader(&data, pos);
+    let t = compact_record::field(&data, &mut r);
+    let k = compact_record::field(&data, &mut r);
+    if !compact_record::done(&r) {
+        return false;
+    }
+    let id = match payload::read_string(&data, t.start, t.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let raw = match vec_bytes(&data, k) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    id.end == t.end && same(&data, id, &table, tn) && same(&data, raw, &key, kn)
+}
+
+pub fn open(
+    frame: &[u8],
+    used: usize,
+    cut: Cut,
+    directory: &[u8],
+    directory_used: usize,
+    table: &[u8],
+    table_used: usize,
+    key: &[u8],
+    key_used: usize,
+) -> Option<Row> {
+    if used > 33554432
+        || used > frame.len()
+        || cut.height < 2
+        || cut.block_hash[31] & 1 != 1
+        || table_used == 0
+        || table_used > 256
+        || table_used > table.len()
+        || key_used > 4096
+        || key_used > key.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < table_used
+        decreases table_used - i
+    {
+        let c = table[i];
+        if !(c >= 65 && c <= 90
+            || c >= 97 && c <= 122
+            || c >= 48 && c <= 57
+            || c == 95
+            || c == 46) {
+            return None;
+        }
+        i += 1;
+    }
+    if !selected(&directory, directory_used, cut, &table, table_used, key_used) {
+        return None;
+    }
+    // NoritoSchema for iroha_data_model::sumeragi_finality::KeyedStateRowsV1.
+    let schema = [252u8, 112, 77, 109, 95, 116, 90, 228, 65, 241, 5, 157, 63, 84, 12, 183];
+    let container = match frame::open_frame(&frame, used, &schema, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if container.layout != Layout::Compact {
+        return None;
+    }
+    let mut r = compact_record::reader(&frame, Span { start: container.start, end: used });
+    let height = compact_record::field(&frame, &mut r);
+    let block = compact_record::field(&frame, &mut r);
+    let registry = compact_record::field(&frame, &mut r);
+    let rows = compact_record::field(&frame, &mut r);
+    if !compact_record::done(&r)
+        || compact_record::word(&frame, height, 8) != Some(cut.height)
+        || !same(&frame, block, &cut.block_hash, 32)
+        || !same(&frame, registry, &cut.schema, 32) {
+        return None;
+    }
+    let mut batch = compact_record::reader(&frame, rows);
+    let count = compact_record::count(&frame, &mut batch);
+    if count != 1 {
+        return None;
+    }
+    let row = compact_record::field(&frame, &mut batch);
+    if !compact_record::done(&batch) {
+        return None;
+    }
+    let mut body = compact_record::reader(&frame, row);
+    let pos = compact_record::field(&frame, &mut body);
+    let v = compact_record::field(&frame, &mut body);
+    let witness = compact_record::field(&frame, &mut body);
+    if !compact_record::done(&body) || !requested(&frame, pos, &table, table_used, &key, key_used) {
+        return None;
+    }
+    let mut original = match optional(&frame, v) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if original.present {
+        original.value = match vec_bytes(&frame, original.value) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    if verify_path(&frame, witness, cut, &table, table_used, &key, key_used, original) {
+        Some(original)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn rust_empty_tree_proves_absence_under_the_independent_governed_directory() {
+    let directory = b"\x69\x72\x6f\x68\x61\x3a\x73\x74\x61\x74\x65\x2d\x6b\x65\x79\x65\x64\x2d\x63\x6f\x6d\x6d\x69\x74\x6d\x65\x6e\x74\x3a\x73\x63\x68\x65\x6d\x61\x3a\x76\x31\x00\x02\x00\x00\x00\x00\x0c\x00\x00\x00\x77\x6f\x72\x6c\x64\x2e\x61\x73\x73\x65\x74\x73\x09\x00\x00\x00\x61\x73\x73\x65\x74\x2d\x6b\x65\x79\x06\x00\x00\x00\x61\x6d\x6f\x75\x6e\x74\x01\x0a\x00\x00\x00\x77\x6f\x72\x6c\x64\x2e\x63\x65\x6c\x6c\x00\x00\x00\x00\x05\x00\x00\x00\x76\x61\x6c\x75\x65";
+    let frame = b"\x4e\x52\x54\x30\x00\x00\xfc\x70\x4d\x6d\x5f\x74\x5a\xe4\x41\xf1\x05\x9d\x3f\x54\x0c\xb7\x00\x7c\x00\x00\x00\x00\x00\x00\x00\xf6\xb3\xe8\x8c\xf9\xef\x78\xe1\x02\x08\x02\x00\x00\x00\x00\x00\x00\x00\x20\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x20\x27\x98\x7f\xba\xda\xe9\x29\x7c\x89\x84\x0e\x73\x38\xbd\x75\xf1\x04\x2a\x96\xd3\x71\x54\xac\xfb\x50\x31\x52\xe5\x45\x81\x2d\x90\x30\x01\x00\x00\x00\x00\x00\x00\x00\x27\x18\x0d\x0c\x77\x6f\x72\x6c\x64\x2e\x61\x73\x73\x65\x74\x73\x09\x01\x00\x00\x00\x00\x00\x00\x00\x61\x01\x00\x0b\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00";
+    let table = b"world.assets";
+    let key = b"a";
+    let mut cut = Cut {
+        height: 2,
+        block_hash: [17u8; 32],
+        profile: profile_id(),
+        root: [
+            214u8,
+            90,
+            214,
+            4,
+            95,
+            44,
+            162,
+            62,
+            155,
+            128,
+            155,
+            159,
+            200,
+            194,
+            25,
+            66,
+            16,
+            180,
+            105,
+            187,
+            87,
+            6,
+            169,
+            12,
+            118,
+            21,
+            152,
+            134,
+            149,
+            79,
+            204,
+            148,
+        ],
+        schema: [
+            39u8,
+            152,
+            127,
+            186,
+            218,
+            233,
+            41,
+            124,
+            137,
+            132,
+            14,
+            115,
+            56,
+            189,
+            117,
+            241,
+            4,
+            42,
+            150,
+            211,
+            113,
+            84,
+            172,
+            251,
+            80,
+            49,
+            82,
+            229,
+            69,
+            129,
+            45,
+            144,
+        ],
+    };
+    let actual = open(
+        &frame,
+        frame.len(),
+        cut,
+        &directory,
+        directory.len(),
+        &table,
+        table.len(),
+        &key,
+        1,
+    );
+    let is_absent = match actual {
+        Some(row) => !row.present && row.value.start == row.value.end,
+        None => false,
+    };
+    cut.profile[1] ^= 128;
+    let foreign = open(
+        &frame,
+        frame.len(),
+        cut,
+        &directory,
+        directory.len(),
+        &table,
+        table.len(),
+        &key,
+        1,
+    );
+    assert is_absent && foreign == None;
+}
+
+#[test]
+fn search_bits_separate_prefixes_delimiters_and_key_endings() {
+    let table = b"x";
+    let key = [128u8];
+    let table_start = right(&table, 1, &key, 1, 0);
+    let delimiter = right(&table, 1, &key, 1, 9);
+    let delimiter_high = right(&table, 1, &key, 1, 10);
+    let key_head = right(&table, 1, &key, 1, 19);
+    let finished = right(&table, 1, &key, 1, 27);
+    assert table_start && delimiter && !delimiter_high && key_head && !finished;
+}

@@ -1,0 +1,107 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn fill(out: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= out.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = byte();
+        i += 1;
+    }
+}
+fn buffer(out: &mut [u8]) -> usize
+    uses io
+{
+    let a = byte() as usize;
+    let b = byte() as usize;
+    let n = a + 256 * b;
+    fill(&mut out, n);
+    n
+}
+fn compare() -> bool
+    uses io
+{
+    let expect = byte();
+    let mut frame = [0u8; 2048];
+    let used = buffer(&mut frame);
+    let mut dir = [0u8; 512];
+    let dn = buffer(&mut dir);
+    let mut table = [0u8; 260];
+    let tn = buffer(&mut table);
+    let mut key = [0u8; 128];
+    let kn = buffer(&mut key);
+    let mut expected = [0u8; 128];
+    let en = buffer(&mut expected);
+    let mut schema = [0u8; 32];
+    fill(&mut schema, 32);
+    let mut profile = [0u8; 32];
+    fill(&mut profile, 32);
+    let mut hash = [0u8; 32];
+    fill(&mut hash, 32);
+    let mut root = [0u8; 32];
+    fill(&mut root, 32);
+    let height = byte() as u64;
+    let cut = keyed_lookup::Cut {
+        height: height,
+        block_hash: hash,
+        schema: schema,
+        profile: profile,
+        root: root,
+    };
+    let read = keyed_lookup::open(&frame, used, cut, &dir, dn, &table, tn, &key, kn);
+    let row = match read {
+        Some(v) => v,
+        None => {
+            return expect == 0;
+        }
+    };
+    if expect == 0
+        || (expect == 2) != row.present
+        || row.value.end > used
+        || row.value.end - row.value.start != en {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < en
+        decreases en - i
+    {
+        if frame[row.value.start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn main() -> u8
+    uses io
+{
+    let mut count: u64 = 0;
+    while count < 65536
+        decreases 65536 - count
+    {
+        let next = byte();
+        if next == 0 {
+            return 0;
+        }
+        let matches = compare();
+        if !matches {
+            print_uint(count);
+            println();
+            return 1;
+        }
+        count += 1;
+    }
+    2
+}

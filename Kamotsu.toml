@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["account_id", "i105_account", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "compact_record", "certified_outputs", "transfer_rejection", "asset_literal", "fee_receipt"]
+modules = ["account_id", "i105_account", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "compact_record", "certified_outputs", "transfer_rejection", "asset_literal", "fee_receipt", "keyed_lookup"]
 
 [dependencies]
 blake3 = { path = "../blake3" }

@@ -31,6 +31,10 @@ The peer supplies an independently verified CommitQC result digest, its height a
 
 For an ordinary direct transfer, pass the independently authenticated proposal to `certified_outputs::verify_transfer_receipts`. For each present direct fee burn, it verifies the signed payer and fee asset, entrypoint hash, block height, settlement mode, signed cap, payload bytes, instruction count and baseline gas. Supply the parent World’s authenticated fee schedule in `TransferScope`. The verifier checks the governed currency and each rate, recomputes the charge, and rejects a missing burn for a metered nonempty transfer. Its decision buffer distinguishes insufficient funds from an issuer refusal for a specific selected account. The latter checks the entire Rust rejection, including the asset UUID and network-specific I105 subject. The caller separately verifies the fee-asset balance. [Typed refusal vectors](conformance/rejection/README.md) [Rust fee fixture and conformance command](conformance/fee/README.md)
 
+## Governed State row proofs
+
+`keyed_lookup::open` authenticates a single requested row at a certified Global cut under the governed radix BLAKE3 profile. It checks the independently selected profile and canonical directory, the header hash, the raw State root, and every branch of the lookup. Its result distinguishes an original value, including an empty value, from proven absence. [Rust proof fixtures and conformance command](conformance/keyed_lookup/README.md)
+
 ## Modules
 
 - [certified_outputs](src/certified_outputs.spec.mkt) · [implementation](src/certified_outputs.mkt)
