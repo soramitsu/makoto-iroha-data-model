@@ -16,6 +16,8 @@ pub struct Successor {
     pub seats: usize,
     pub keys: [u8; 1554],
     pub key_bytes: usize,
+    /// Checked original BLS proofs, in roster order, for checkpoint publication.
+    pub proofs: [u8; 2976],
 }
 
 /// Project successor authority from the original certified execution result.

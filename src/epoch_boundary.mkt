@@ -676,6 +676,7 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         seats: members.count,
         keys: members.keys,
         key_bytes: key_bytes,
+        proofs: members.proofs,
     })
 }
 
