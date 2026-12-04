@@ -1,0 +1,11 @@
+/// Reopen the canonical Rust deployment tuple, rehash every installed storage descriptor
+/// and emit its canonical native State table directory after checking the independent schema pin.
+/// Bundle limit is 16 MiB. Separate caller-owned work and output buffers each need at most
+/// the bundle size plus 43 bytes. Invalid bundles leave the directory output untouched.
+pub fn reopen(
+    data: &[u8],
+    used: usize,
+    pin: &[u8; 32],
+    work: &mut [u8],
+    out: &mut [u8],
+) -> Option<usize>;

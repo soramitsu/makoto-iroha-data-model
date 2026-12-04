@@ -1,0 +1,86 @@
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(arg, &mut path);
+    if n <= 0 || n as usize > path.len() {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut eof = false;
+    let mut ok = true;
+    while at < out.len() && !eof
+        decreases out.len() - at
+    {
+        let available = out.len() - at;
+        let got = os_read(fd, &mut out, at, available);
+        if got <= 0 {
+            eof = true;
+            ok = got == 0;
+        } else {
+            at += got as usize;
+        }
+    }
+    let mut final_byte = [0u8; 1];
+    let end = os_read(fd, &mut final_byte, 0, 1);
+    let closed = os_close(fd);
+    if ok && end == 0 && closed == 0 { Some(at) } else { None }
+}
+fn probe(data: &mut [u8], work: &mut [u8], out: &mut [u8]) -> u8
+    uses io
+{
+    let mut pin = [0u8; 32];
+    let p = load(2, &mut pin);
+    if p != Some(32usize) {
+        return 1;
+    }
+    let got = load(1, &mut data);
+    let n = match got {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let decoded = keyed_schema::reopen(&data, n, &pin, &mut work, &mut out);
+    let used = match decoded {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut path = [0u8; 1024];
+    let size = os_arg(3, &mut path);
+    if size <= 0 {
+        return 1;
+    }
+    let fd = os_open(&path, size as usize, 1);
+    if fd < 0 {
+        return 1;
+    }
+    let mut at: usize = 0;
+    while at < used
+        decreases used - at
+    {
+        let sent = os_write(fd, &out, at, used - at);
+        if sent <= 0 {
+            return 1;
+        }
+        at += sent as usize;
+    }
+    let closed = os_close(fd);
+    if closed == 0 { 0 } else { 1 }
+}
+fn main() -> u8
+    uses io
+{
+    let status = probe(
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777259),
+    );
+    status
+}

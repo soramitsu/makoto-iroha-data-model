@@ -92,3 +92,6 @@ iroha_data_model = { path = "../iroha_data_model" }
 ## License
 
 [Apache License 2.0](LICENSE).
+
+
+`keyed_schema::reopen` reads the canonical deployment bundle carrying the selected runtime and installed native storage descriptors. Supply the independently authenticated schema digest. The implementation reconstructs each stock definition ID, resolves the exact installed set and verifies the canonical ordered directory before writing it to the caller’s output. [Rust deployment bundle differential](conformance/keyed_schema/README.md)
