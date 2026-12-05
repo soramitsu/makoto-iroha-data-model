@@ -657,16 +657,18 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         height: n.authority.first,
     };
     let key_bytes = 4 + 50 * members.count;
-    if !qc_wire::admit_roster(
+    let admitted = match qc_wire::prepare_roster(
         expected,
         &members.keys,
         key_bytes,
         &members.proofs,
         96 * members.count,
     ) {
-        return None;
-    }
+        Some(v) => v,
+        None => { return None; }
+    };
     Some(Successor {
+        admitted: admitted,
         first: n.authority.first,
         last: n.authority.last,
         epoch: n.authority.epoch,

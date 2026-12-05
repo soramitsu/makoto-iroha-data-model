@@ -14,6 +14,8 @@ pub struct Successor {
     /// B creation time from the certified SCCP header.
     pub timestamp_ms: u64,
     pub seats: usize,
+    /// Proof-checked roster for the newly certified epoch and Core instance.
+    pub admitted: qc_wire::AdmittedRoster,
     pub keys: [u8; 1554],
     pub key_bytes: usize,
     /// Checked original BLS proofs, in roster order, for checkpoint publication.
