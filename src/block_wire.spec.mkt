@@ -36,3 +36,11 @@ pub fn push(d: &mut Decoder, byte: u8) -> bool;
 /// Verify single Ed25519 transaction signatures against the deployment. Block signatures,
 /// results, certificates and transaction semantics still require separate validation.
 pub fn finish(d: &Decoder) -> Option<Identity>;
+
+/// Consume an input fragment with the same field, signature, digest and checksum checks as push.
+/// After a rejected byte, remaining() preserves the same count as repeated push.
+/// Invalid slice bounds permanently invalidate the decoder.
+pub fn push_range(d: &mut Decoder, data: &[u8], start: usize, end: usize) -> bool;
+
+/// Maximum bytes the reader can request before it must check the next byte.
+pub fn read_width(d: &Decoder, limit: usize) -> usize;

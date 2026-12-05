@@ -38,3 +38,10 @@ pub fn push(entries: &mut Entries, byte: u8) -> bool;
 
 /// Require exact exhaustion and equality to the optional header commitment.
 pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool;
+
+/// Consume a compact external-entry fragment, preserving signature and entry-root checks.
+/// Invalid extents permanently invalidate the entry stream.
+pub fn push_range(e: &mut Entries, data: &[u8], start: usize, end: usize) -> bool;
+
+/// Payload bytes available before the next validation boundary.
+pub fn opaque_remaining(e: &Entries) -> u64;

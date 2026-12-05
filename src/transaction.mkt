@@ -411,15 +411,9 @@ pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> 
     }
     let d = Deployment { genesis: false, network: network };
     let mut v = signed_payload::start(d);
-    i = body.start;
-    while i < body.end
-        decreases body.end - i
-    {
-        let ok = signed_payload::push(&mut v, envelope[i]);
-        if !ok {
-            return None;
-        }
-        i += 1;
+    let consumed = signed_payload::push_range(&mut v, &envelope, body.start, body.end);
+    if !consumed {
+        return None;
     }
     let ok = signed_payload::verify(&v, &signature);
     if ok { Some(body) } else { None }

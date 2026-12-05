@@ -322,3 +322,117 @@ fn direct_commitments_follow_header_order() {
     assert policies == 3 && effects == 6 && beacon == 11 && context == 10;
     assert commitments == 0 && intents == 0;
 }
+
+pub fn push_range(d: &mut Decoder, data: &[u8], start: usize, end: usize) -> bool {
+    if d.failed || start > end || end > data.len() {
+        d.failed = true;
+        return false;
+    }
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        if d.field == 3
+            && d.position < d.length
+            && d.length - d.position > 1024
+            && end - at >= 1024 {
+            // Leave the boundary byte to the shared field-closing transition.
+            let room = d.length - d.position - 1;
+            let take = if room < end - at { room } else { end - at };
+            // Failed entry fragments can stop at an interior byte. Replay from
+            // the snapshot so remaining(), CRC and nested cursors stop there.
+            let saved = d.entries;
+            let ok = block_entries::push_range(&mut d.entries, &data, at, at + take);
+            if !ok {
+                d.entries = saved;
+                while at < end
+                    decreases end - at
+                {
+                    let accepted = push(&mut d, data[at]);
+                    if !accepted {
+                        return false;
+                    }
+                    at += 1;
+                }
+                return true;
+            }
+            let sum = frame::extend_crc_range(d.crc, &data, at, at + take);
+            d.crc = match sum {
+                Some(x) => x,
+                None => {
+                    d.failed = true;
+                    return false;
+                }
+            };
+            d.position += take;
+            d.left -= take;
+            at += take;
+        } else {
+            let ok = push(&mut d, data[at]);
+            if !ok {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    true
+}
+
+pub fn read_width(d: &Decoder, limit: usize) -> usize {
+    if d.failed || d.left == 0 || limit == 0 {
+        return 0;
+    }
+    if d.field != 3 || d.position >= d.length {
+        return 1;
+    }
+    let opaque = block_entries::opaque_remaining(&d.entries);
+    let room = d.length - d.position;
+    let count = if opaque < room as u64 { opaque as usize } else { room };
+    let bound = if d.left < limit { d.left } else { limit };
+    if count == 0 { 1 } else if count < bound { count } else { bound }
+}
+
+#[test]
+fn fragments_keep_byte_decisions_and_remaining() {
+    let name = b"iroha_data_model::block::model::SignedBlock";
+    let schema = sha256::schema_hash(&name);
+    let mut frame_bytes = [0u8; 43];
+    let sealed = frame::seal_frame(&mut frame_bytes, &schema, Layout::Compact, 8, 43);
+    let mut prefix = [0u8; 41];
+    prefix[0] = 1;
+    let mut i: usize = 0;
+    while i < 40
+        invariant i <= 40
+        decreases 40 - i
+    {
+        prefix[i + 1] = frame_bytes[i];
+        i += 1;
+    }
+    let fresh = match begin(&prefix, Deployment { genesis: true, network: [0u8; 32] }) {
+        Some(value) => value,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let data = [129u8, 0, 0];
+    let mut ranged = fresh;
+    let width = read_width(&ranged, 4096);
+    let consumed = push_range(&mut ranged, &data, 0, 3);
+    let mut bytes = fresh;
+    let first = push(&mut bytes, 129);
+    let second = push(&mut bytes, 0);
+    let same = ranged == bytes;
+    let left = remaining(&ranged);
+    let stopped = read_width(&ranged, 4096);
+    let mut reversed = fresh;
+    let backwards = push_range(&mut reversed, &data, 2, 1);
+    let kept = remaining(&reversed);
+    let after = push(&mut reversed, 129);
+    let mut empty = fresh;
+    let none = push_range(&mut empty, &data, 1, 1);
+    let unchanged = empty == fresh;
+    assert sealed == Some(43) && width == 1 && !consumed && first && !second;
+    assert same && left == 1 && stopped == 0;
+    assert !backwards && kept == 3 && !after && none && unchanged;
+}

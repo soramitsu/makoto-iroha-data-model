@@ -27,3 +27,10 @@ pub fn push(v: &mut Verifier, byte: u8) -> bool;
 /// Check the compact TransactionSignature over the marked bare payload digest.
 /// This authenticates bytes. Instruction semantics and permissions are separate.
 pub fn verify(v: &Verifier, signature: &[u8]) -> bool;
+
+/// Consume a fragment of the compact payload with the same decisions as successive pushes.
+/// Invalid extents permanently invalidate the verifier.
+pub fn push_range(v: &mut Verifier, data: &[u8], start: usize, end: usize) -> bool;
+
+/// Bytes in the current opaque field before another length or checked field.
+pub fn opaque_remaining(v: &Verifier) -> u64;

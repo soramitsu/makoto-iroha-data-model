@@ -218,3 +218,88 @@ fn truncated_signature_fails_permanently() {
     let valid = matches_root(&entries, None);
     assert !more && !valid;
 }
+
+pub fn push_range(e: &mut Entries, data: &[u8], start: usize, end: usize) -> bool {
+    if e.failed || start > end || end > data.len() {
+        e.failed = true;
+        return false;
+    }
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        if e.part == Part::Payload && e.span > 0 {
+            let take = if e.span < (end - at) as u64 { e.span as usize } else { end - at };
+            if take as u64 > e.left {
+                e.failed = true;
+                return false;
+            }
+            let hashed = blake2::update(&mut e.hash, &data, at, at + take);
+            let ok = signed_payload::push_range(&mut e.signed, &data, at, at + take);
+            if !hashed || !ok {
+                e.failed = true;
+                return false;
+            }
+            e.left -= take as u64;
+            e.span -= take as u64;
+            if e.span == 0 {
+                e.part = Part::ExtraLength;
+            }
+            at += take;
+        } else {
+            let ok = push(&mut e, data[at]);
+            if !ok {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    true
+}
+
+pub fn opaque_remaining(e: &Entries) -> u64 {
+    if e.failed || e.part != Part::Payload {
+        return 0;
+    }
+    let inner = signed_payload::opaque_remaining(&e.signed);
+    let n = if inner < e.span { inner } else { e.span };
+    if n < e.left { n } else { e.left }
+}
+
+#[test]
+fn fragments_match_successive_pushes_at_every_split() {
+    let d = Deployment { genesis: true, network: [0u8; 32] };
+    let data = [1u8, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 6, 1];
+    let mut split: usize = 0;
+    while split <= data.len()
+        invariant split <= data.len() + 1
+        decreases data.len() + 1 - split
+    {
+        let mut ranged = start(d);
+        let first = push_range(&mut ranged, &data, 0, split);
+        let mut bytes = start(d);
+        let mut i: usize = 0;
+        while i < split
+            invariant i <= split
+            decreases split - i
+        {
+            let ok = push(&mut bytes, data[i]);
+            i += 1;
+        }
+        let same = ranged == bytes;
+        let second = push_range(&mut ranged, &data, split, data.len());
+        let more = push(&mut ranged, 0);
+        let opaque = opaque_remaining(&ranged);
+        assert first == (split < data.len()) && (!first || same);
+        assert !second && !more && opaque == 0;
+        split += 1;
+    }
+    let mut reversed = start(d);
+    let backwards = push_range(&mut reversed, &data, 2, 1);
+    let after = push(&mut reversed, 1);
+    let mut empty = start(d);
+    let none = push_range(&mut empty, &data, 3, 3);
+    let fresh = start(d);
+    let unchanged = empty == fresh;
+    assert !backwards && !after && none && unchanged;
+}

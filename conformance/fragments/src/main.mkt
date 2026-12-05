@@ -1,0 +1,910 @@
+//! Differential check of the fragment entry points against the byte-wise parsers.
+//!
+//! Each run feeds one parser byte by byte and an identical one by fragments, then
+//! compares every decision, the complete parser values while both accept, the
+//! remaining count and the final result. Codes: 0 accepted, 1 rejected, 2 refused
+//! before the first byte, 10 and above a difference.
+use block_wire::Decoder;
+use block_entries::Entries;
+use signed_payload::Verifier;
+use signed_payload::Deployment;
+
+const ACCEPT: u8 = 0;
+const REJECT: u8 = 1;
+const UNSTARTED: u8 = 2;
+const DECISION: u8 = 10;
+const STATE: u8 = 11;
+const REMAINING: u8 = 12;
+const STICKY: u8 = 13;
+const FINISH: u8 = 14;
+const WIDTH: u8 = 15;
+const EXTENT: u8 = 16;
+
+const SINGLE: u8 = 0;
+const SPLIT: u8 = 1;
+const CHUNK: u8 = 2;
+const WIDE: u8 = 3;
+
+const CAPACITY: usize = 17825792;
+
+#[derive(Copy)]
+struct Input {
+    mode: u8,
+    deployment: Deployment,
+    start: usize,
+    end: usize,
+    used: usize,
+    loaded: usize,
+    signature: usize,
+    root: [u8; 32],
+}
+
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let count = os_arg(arg, &mut path);
+    if count < 1 || count > 1024 {
+        return None;
+    }
+    let fd = os_open(&path, count as usize, 0u8);
+    if fd < 0 {
+        return None;
+    }
+    let mut used: usize = 0;
+    while used < out.len()
+        decreases out.len() - used
+    {
+        let left = out.len() - used;
+        let got = os_read(fd, &mut out, used, left);
+        if got < 0 {
+            let closed = os_close(fd);
+            return None;
+        }
+        if got == 0 {
+            let closed = os_close(fd);
+            return if closed == 0 { Some(used) } else { None };
+        }
+        used += got as usize;
+    }
+    let closed = os_close(fd);
+    if closed == 0 { Some(used) } else { None }
+}
+
+fn fragment_end(kind: u8, param: usize, width: usize, at: usize, used: usize) -> usize {
+    let rest = used - at;
+    if kind == SPLIT {
+        return if at < param && param < used { param } else { used };
+    }
+    if kind == CHUNK {
+        let size = if param == 0 { 1 } else { param };
+        return if size < rest { at + size } else { used };
+    }
+    if kind == WIDE {
+        return if width == 0 || width >= rest { used } else { at + width };
+    }
+    used
+}
+
+// Fragment width for the entry and payload readers: the opaque run, at least one byte.
+fn opaque_width(opaque: u64, limit: usize) -> usize {
+    if opaque == 0 {
+        return 1;
+    }
+    if opaque < limit as u64 { opaque as usize } else { limit }
+}
+
+fn prefix(data: &[u8]) -> [u8; 41] {
+    let mut out = [0u8; 41];
+    let mut i: usize = 0;
+    while i < 41
+        decreases 41 - i
+    {
+        out[i] = data[i];
+        i += 1;
+    }
+    out
+}
+
+fn wire_start(data: &[u8], input: Input) -> Option<Decoder> {
+    if input.used < 41 || data.len() < 41 {
+        return None;
+    }
+    let head = prefix(&data);
+    block_wire::begin(&head, input.deployment)
+}
+
+fn wire_bytes(d: &mut Decoder, data: &[u8], at: usize, end: usize) -> bool {
+    let mut i = at;
+    while i < end
+        decreases end - i
+    {
+        let ok = block_wire::push(&mut d, data[i]);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// After a refusal both decoders refuse further bytes and ranges without moving.
+fn wire_sticky(f: &mut Decoder, b: &mut Decoder, data: &[u8], at: usize) -> u8 {
+    let before = block_wire::remaining(&f);
+    let byte_f = block_wire::push(&mut f, 0);
+    let byte_b = block_wire::push(&mut b, 0);
+    let range_f = block_wire::push_range(&mut f, &data, at, at);
+    let after_f = block_wire::remaining(&f);
+    let after_b = block_wire::remaining(&b);
+    let finished_f = block_wire::finish(&f);
+    let finished_b = block_wire::finish(&b);
+    let width = block_wire::read_width(&f, 65536);
+    if byte_f || byte_b || range_f || after_f != before || after_b != before {
+        return STICKY;
+    }
+    if finished_f != None || finished_b != None || width != 0 {
+        return STICKY;
+    }
+    REJECT
+}
+
+fn wire_run(data: &[u8], input: Input, kind: u8, param: usize) -> u8 {
+    let started = wire_start(&data, input);
+    let mut f = match started {
+        Some(d) => d,
+        None => {
+            return UNSTARTED;
+        }
+    };
+    let mut b = f;
+    let used = input.used;
+    let mut at = input.start;
+    while at < used
+        decreases used - at
+    {
+        let width = block_wire::read_width(&f, param);
+        let left = block_wire::remaining(&f);
+        if kind == WIDE && (width > param || width > left || (left != 0 && width == 0)) {
+            return WIDTH;
+        }
+        let end = fragment_end(kind, param, width, at, used);
+        if end <= at || end > used {
+            return EXTENT;
+        }
+        let fragment = block_wire::push_range(&mut f, &data, at, end);
+        let bytes = wire_bytes(&mut b, &data, at, end);
+        if fragment != bytes {
+            return DECISION;
+        }
+        let rf = block_wire::remaining(&f);
+        let rb = block_wire::remaining(&b);
+        if rf != rb {
+            return REMAINING;
+        }
+        if f != b {
+            return STATE;
+        }
+        if !fragment {
+            let code = wire_sticky(&mut f, &mut b, &data, at);
+            return code;
+        }
+        at = end;
+    }
+    let finished_f = block_wire::finish(&f);
+    let finished_b = block_wire::finish(&b);
+    if finished_f != finished_b {
+        return FINISH;
+    }
+    if finished_f == None { REJECT } else { ACCEPT }
+}
+
+// Split once at every k in [low, high] by step. The byte-wise decoder advances
+// monotonically; each fragment decoder starts afresh and finishes the input.
+fn wire_sweep(data: &[u8], input: Input, low: usize, high: usize, step: usize) -> u8 {
+    let started = wire_start(&data, input);
+    let first = match started {
+        Some(d) => d,
+        None => {
+            return UNSTARTED;
+        }
+    };
+    let used = input.used;
+    let mut whole = first;
+    let complete = wire_bytes(&mut whole, &data, input.start, used);
+    let mut b = first;
+    let mut reached = input.start;
+    let mut alive = true;
+    let stride = if step == 0 { 1 } else { step };
+    let mut k = if low < input.start { input.start } else { low };
+    let last = if high > used { used } else { high };
+    while k <= last
+        decreases last + 1 - k
+    {
+        if alive {
+            alive = wire_bytes(&mut b, &data, reached, k);
+        }
+        reached = k;
+        let mut f = first;
+        let head = block_wire::push_range(&mut f, &data, input.start, k);
+        if head != alive {
+            return DECISION;
+        }
+        let rf = block_wire::remaining(&f);
+        let rb = block_wire::remaining(&b);
+        if rf != rb {
+            return REMAINING;
+        }
+        if f != b {
+            return STATE;
+        }
+        let finished_f = block_wire::finish(&f);
+        let finished_b = block_wire::finish(&b);
+        if finished_f != finished_b {
+            return FINISH;
+        }
+        if head {
+            let tail = block_wire::push_range(&mut f, &data, k, used);
+            if tail != complete {
+                return DECISION;
+            }
+            if f != whole {
+                return STATE;
+            }
+        }
+        k += stride;
+    }
+    ACCEPT
+}
+
+fn wire_extents(data: &[u8], input: Input) -> u8 {
+    let started = wire_start(&data, input);
+    let first = match started {
+        Some(d) => d,
+        None => {
+            return UNSTARTED;
+        }
+    };
+    let left = block_wire::remaining(&first);
+    let mut reversed = first;
+    let a = block_wire::push_range(&mut reversed, &data, input.start + 1, input.start);
+    let a_byte = block_wire::push(&mut reversed, data[input.start]);
+    let a_left = block_wire::remaining(&reversed);
+    let mut beyond = first;
+    let b = block_wire::push_range(&mut beyond, &data, input.start, data.len() + 1);
+    let b_byte = block_wire::push(&mut beyond, data[input.start]);
+    let b_left = block_wire::remaining(&beyond);
+    let mut empty = first;
+    let c = block_wire::push_range(&mut empty, &data, input.start, input.start);
+    if a || a_byte || b || b_byte || !c || a_left != left || b_left != left || empty != first {
+        return EXTENT;
+    }
+    REJECT
+}
+
+fn wire_height(data: &[u8], input: Input, kind: u8, param: usize) -> u64 {
+    let started = wire_start(&data, input);
+    let mut d = match started {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let mut at = input.start;
+    while at < input.used
+        decreases input.used - at
+    {
+        let width = block_wire::read_width(&d, param);
+        let end = fragment_end(kind, param, width, at, input.used);
+        let ok = if kind == SINGLE && param == 1 {
+            wire_bytes(&mut d, &data, at, end)
+        } else {
+            block_wire::push_range(&mut d, &data, at, end)
+        };
+        if !ok {
+            return 0;
+        }
+        at = end;
+    }
+    match block_wire::finish(&d) {
+        Some(identity) => identity.height,
+        None => 0,
+    }
+}
+
+fn wire_root(data: &[u8], input: Input) -> [u8; 32] {
+    let started = wire_start(&data, input);
+    let mut d = match started {
+        Some(v) => v,
+        None => {
+            return [0u8; 32];
+        }
+    };
+    let ok = wire_bytes(&mut d, &data, 41, input.loaded);
+    if !ok {
+        return [0u8; 32];
+    }
+    match block_wire::finish(&d) {
+        Some(identity) => identity.entry_root,
+        None => [0u8; 32],
+    }
+}
+
+fn entries_bytes(e: &mut Entries, data: &[u8], at: usize, end: usize) -> bool {
+    let mut i = at;
+    while i < end
+        decreases end - i
+    {
+        let ok = block_entries::push(&mut e, data[i]);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn expected_root(input: Input) -> Option<[u8; 32]> {
+    if input.root == [0u8; 32] { None } else { Some(input.root) }
+}
+
+fn entries_sticky(f: &mut Entries, b: &mut Entries, data: &[u8], at: usize, input: Input) -> u8 {
+    let byte_f = block_entries::push(&mut f, 0);
+    let byte_b = block_entries::push(&mut b, 0);
+    let range_f = block_entries::push_range(&mut f, &data, at, at);
+    let expected = expected_root(input);
+    let rooted_f = block_entries::matches_root(&f, expected);
+    let rooted_b = block_entries::matches_root(&b, expected);
+    let opaque = block_entries::opaque_remaining(&f);
+    if byte_f || byte_b || range_f || rooted_f || rooted_b || opaque != 0 {
+        return STICKY;
+    }
+    REJECT
+}
+
+fn entries_finish(f: &Entries, b: &Entries, input: Input) -> u8 {
+    if f != b {
+        return STATE;
+    }
+    let expected = expected_root(input);
+    let rooted_f = block_entries::matches_root(&f, expected);
+    let rooted_b = block_entries::matches_root(&b, expected);
+    if rooted_f != rooted_b {
+        return FINISH;
+    }
+    if rooted_f { ACCEPT } else { REJECT }
+}
+
+fn entries_run(data: &[u8], input: Input, kind: u8, param: usize) -> u8 {
+    let mut f = block_entries::start(input.deployment);
+    let mut b = f;
+    let used = input.used;
+    let mut at = input.start;
+    while at < used
+        decreases used - at
+    {
+        let opaque = block_entries::opaque_remaining(&f);
+        let width = opaque_width(opaque, param);
+        let end = fragment_end(kind, param, width, at, used);
+        if end <= at || end > used {
+            return EXTENT;
+        }
+        let fragment = block_entries::push_range(&mut f, &data, at, end);
+        let bytes = entries_bytes(&mut b, &data, at, end);
+        if fragment != bytes {
+            return DECISION;
+        }
+        if !fragment {
+            let code = entries_sticky(&mut f, &mut b, &data, at, input);
+            return code;
+        }
+        if f != b {
+            return STATE;
+        }
+        at = end;
+    }
+    entries_finish(&f, &b, input)
+}
+
+fn entries_sweep(data: &[u8], input: Input, low: usize, high: usize, step: usize) -> u8 {
+    let first = block_entries::start(input.deployment);
+    let used = input.used;
+    let mut whole = first;
+    let complete = entries_bytes(&mut whole, &data, input.start, used);
+    let mut b = first;
+    let mut reached = input.start;
+    let mut alive = true;
+    let stride = if step == 0 { 1 } else { step };
+    let mut k = if low < input.start { input.start } else { low };
+    let last = if high > used { used } else { high };
+    while k <= last
+        decreases last + 1 - k
+    {
+        if alive {
+            alive = entries_bytes(&mut b, &data, reached, k);
+        }
+        reached = k;
+        let mut f = first;
+        let head = block_entries::push_range(&mut f, &data, input.start, k);
+        if head != alive {
+            return DECISION;
+        }
+        if head {
+            if f != b {
+                return STATE;
+            }
+            let tail = block_entries::push_range(&mut f, &data, k, used);
+            if tail != complete {
+                return DECISION;
+            }
+            if complete {
+                let code = entries_finish(&f, &whole, input);
+                if code >= DECISION {
+                    return code;
+                }
+            }
+        }
+        k += stride;
+    }
+    ACCEPT
+}
+
+fn entries_extents(data: &[u8], input: Input) -> u8 {
+    let first = block_entries::start(input.deployment);
+    let mut reversed = first;
+    let a = block_entries::push_range(&mut reversed, &data, input.start + 1, input.start);
+    let a_byte = block_entries::push(&mut reversed, data[input.start]);
+    let mut beyond = first;
+    let b = block_entries::push_range(&mut beyond, &data, input.start, data.len() + 1);
+    let b_byte = block_entries::push(&mut beyond, data[input.start]);
+    let mut empty = first;
+    let c = block_entries::push_range(&mut empty, &data, input.start, input.start);
+    if a || a_byte || b || b_byte || !c || empty != first {
+        return EXTENT;
+    }
+    REJECT
+}
+
+fn payload_bytes(v: &mut Verifier, data: &[u8], at: usize, end: usize) -> bool {
+    let mut i = at;
+    while i < end
+        decreases end - i
+    {
+        let ok = signed_payload::push(&mut v, data[i]);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn signature(data: &[u8], at: usize) -> [u8; 138] {
+    let mut out = [0u8; 138];
+    if at > data.len() || data.len() - at < 138 {
+        return out;
+    }
+    let mut i: usize = 0;
+    while i < 138
+        decreases 138 - i
+    {
+        out[i] = data[at + i];
+        i += 1;
+    }
+    out
+}
+
+fn payload_sticky(f: &mut Verifier, b: &mut Verifier, data: &[u8], at: usize, input: Input) -> u8 {
+    let byte_f = signed_payload::push(&mut f, 0);
+    let byte_b = signed_payload::push(&mut b, 0);
+    let range_f = signed_payload::push_range(&mut f, &data, at, at);
+    let s = signature(&data, input.signature);
+    let valid_f = signed_payload::verify(&f, &s);
+    let valid_b = signed_payload::verify(&b, &s);
+    let opaque = signed_payload::opaque_remaining(&f);
+    if byte_f || byte_b || range_f || valid_f || valid_b || opaque != 0 {
+        return STICKY;
+    }
+    REJECT
+}
+
+fn payload_finish(f: &Verifier, b: &Verifier, data: &[u8], input: Input) -> u8 {
+    if f != b {
+        return STATE;
+    }
+    let s = signature(&data, input.signature);
+    let valid_f = signed_payload::verify(&f, &s);
+    let valid_b = signed_payload::verify(&b, &s);
+    if valid_f != valid_b {
+        return FINISH;
+    }
+    if valid_f { ACCEPT } else { REJECT }
+}
+
+fn payload_run(data: &[u8], input: Input, kind: u8, param: usize) -> u8 {
+    let mut f = signed_payload::start(input.deployment);
+    let mut b = f;
+    let used = input.used;
+    let mut at = input.start;
+    while at < used
+        decreases used - at
+    {
+        let opaque = signed_payload::opaque_remaining(&f);
+        let width = opaque_width(opaque, param);
+        let end = fragment_end(kind, param, width, at, used);
+        if end <= at || end > used {
+            return EXTENT;
+        }
+        let fragment = signed_payload::push_range(&mut f, &data, at, end);
+        let bytes = payload_bytes(&mut b, &data, at, end);
+        if fragment != bytes {
+            return DECISION;
+        }
+        if !fragment {
+            let code = payload_sticky(&mut f, &mut b, &data, at, input);
+            return code;
+        }
+        if f != b {
+            return STATE;
+        }
+        at = end;
+    }
+    payload_finish(&f, &b, &data, input)
+}
+
+fn payload_sweep(data: &[u8], input: Input, low: usize, high: usize, step: usize) -> u8 {
+    let first = signed_payload::start(input.deployment);
+    let used = input.used;
+    let mut whole = first;
+    let complete = payload_bytes(&mut whole, &data, input.start, used);
+    let mut b = first;
+    let mut reached = input.start;
+    let mut alive = true;
+    let stride = if step == 0 { 1 } else { step };
+    let mut k = if low < input.start { input.start } else { low };
+    let last = if high > used { used } else { high };
+    while k <= last
+        decreases last + 1 - k
+    {
+        if alive {
+            alive = payload_bytes(&mut b, &data, reached, k);
+        }
+        reached = k;
+        let mut f = first;
+        let head = signed_payload::push_range(&mut f, &data, input.start, k);
+        if head != alive {
+            return DECISION;
+        }
+        if head {
+            if f != b {
+                return STATE;
+            }
+            let tail = signed_payload::push_range(&mut f, &data, k, used);
+            if tail != complete {
+                return DECISION;
+            }
+            if complete {
+                let code = payload_finish(&f, &whole, &data, input);
+                if code >= DECISION {
+                    return code;
+                }
+            }
+        }
+        k += stride;
+    }
+    ACCEPT
+}
+
+fn payload_extents(data: &[u8], input: Input) -> u8 {
+    let first = signed_payload::start(input.deployment);
+    let mut reversed = first;
+    let a = signed_payload::push_range(&mut reversed, &data, input.start + 1, input.start);
+    let a_byte = signed_payload::push(&mut reversed, data[input.start]);
+    let mut beyond = first;
+    let b = signed_payload::push_range(&mut beyond, &data, input.start, data.len() + 1);
+    let b_byte = signed_payload::push(&mut beyond, data[input.start]);
+    let mut empty = first;
+    let c = signed_payload::push_range(&mut empty, &data, input.start, input.start);
+    if a || a_byte || b || b_byte || !c || empty != first {
+        return EXTENT;
+    }
+    REJECT
+}
+
+fn run_kind(data: &[u8], input: Input, kind: u8, param: usize) -> u8 {
+    if input.mode == 98 {
+        return wire_run(&data, input, kind, param);
+    }
+    if input.mode == 101 {
+        return entries_run(&data, input, kind, param);
+    }
+    payload_run(&data, input, kind, param)
+}
+
+fn sweep(data: &[u8], input: Input, low: usize, high: usize, step: usize) -> u8 {
+    if input.mode == 98 {
+        return wire_sweep(&data, input, low, high, step);
+    }
+    if input.mode == 101 {
+        return entries_sweep(&data, input, low, high, step);
+    }
+    payload_sweep(&data, input, low, high, step)
+}
+
+fn extents(data: &[u8], input: Input) -> u8 {
+    if input.mode == 98 {
+        return wire_extents(&data, input);
+    }
+    if input.mode == 101 {
+        return entries_extents(&data, input);
+    }
+    payload_extents(&data, input)
+}
+
+// Four schedules over one mutated input: whole, reader width, split at the
+// mutated byte and just after it. Returns the shared code or the first difference.
+fn mutated(data: &[u8], input: Input, at: usize) -> u8 {
+    let whole = run_kind(&data, input, SINGLE, 0);
+    let wide = run_kind(&data, input, WIDE, 65536);
+    let before = run_kind(&data, input, SPLIT, at);
+    let after = run_kind(&data, input, SPLIT, at + 1);
+    if whole >= DECISION {
+        return whole;
+    }
+    if wide >= DECISION {
+        return wide;
+    }
+    if before >= DECISION {
+        return before;
+    }
+    if after >= DECISION {
+        return after;
+    }
+    if whole != wide || whole != before || whole != after {
+        return DECISION;
+    }
+    whole
+}
+
+fn number(line: &[u8; 128], len: usize, index: usize) -> usize {
+    let mut i: usize = 1;
+    let mut token: usize = 0;
+    let mut value: usize = 0;
+    let mut digits = false;
+    let mut found: usize = 0;
+    while i < len
+        decreases len - i
+    {
+        let c = line[i];
+        if c >= 48 && c <= 57 && value < 100000000000 {
+            value = value * 10 + (c - 48) as usize;
+            digits = true;
+        } else if digits {
+            if token == index {
+                found = value;
+            }
+            token += 1;
+            value = 0;
+            digits = false;
+        }
+        i += 1;
+    }
+    if digits && token == index {
+        found = value;
+    }
+    found
+}
+
+fn read_line(line: &mut [u8; 128]) -> Option<usize>
+    uses io
+{
+    let mut c = read_byte();
+    if c == None {
+        return None;
+    }
+    let mut n: usize = 0;
+    while c != None && c != Some(10u8) && n < 128
+        decreases 128 - n
+    {
+        line[n] = match c {
+            Some(x) => x,
+            None => 0,
+        };
+        n += 1;
+        c = read_byte();
+    }
+    Some(n)
+}
+
+fn report(op: u8, a: usize, b: usize, code: u8)
+    uses io
+{
+    print_str("op ");
+    print_uint(op as u64);
+    print_str(" ");
+    print_uint(a as u64);
+    print_str(" ");
+    print_uint(b as u64);
+    print_str(" code ");
+    print_uint(code as u64);
+    println();
+}
+
+fn run(data: &mut [u8]) -> u8
+    uses io
+{
+    let mut mode = [0u8; 1];
+    let modes = os_arg(1, &mut mode);
+    let mut pin = [0u8; 32];
+    let pinned = load(3, &mut pin);
+    let mut flag = [0u8; 1];
+    let flags = os_arg(4, &mut flag);
+    let loaded = load(2, &mut data);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if modes != 1 || flags != 1 || pinned != Some(32usize) || n < 41 || n >= CAPACITY {
+        return 1;
+    }
+    if mode[0] != 98 && mode[0] != 101 && mode[0] != 112 {
+        return 1;
+    }
+    let mut input = Input {
+        mode: mode[0],
+        deployment: Deployment { genesis: flag[0] == 49, network: pin },
+        start: 41,
+        end: n,
+        used: n,
+        loaded: n,
+        signature: 0,
+        root: [0u8; 32],
+    };
+    print_str("ready ");
+    print_uint(n as u64);
+    println();
+    let mut line = [0u8; 128];
+    let mut differences: u64 = 0;
+    let mut budget: usize = 1000000;
+    let mut next = read_line(&mut line);
+    while next != None && budget > 0
+        decreases budget
+    {
+        budget -= 1;
+        let len = match next {
+            Some(v) => v,
+            None => 0,
+        };
+        let op = if len == 0 { 0u8 } else { line[0] };
+        let a = number(&line, len, 0);
+        let b = number(&line, len, 1);
+        let c = number(&line, len, 2);
+        let d = number(&line, len, 3);
+        if op == 82 {
+            // R start end signature: entry or payload extent within the loaded wire.
+            if a > b || b > n {
+                return 3;
+            }
+            input.root = wire_root(&data, input);
+            input.start = a;
+            input.end = b;
+            input.used = b;
+            input.signature = c;
+            report(op, a, b, 0);
+        } else if op == 117 {
+            // u used: offer bytes up to `used` (0 restores the extent end).
+            if a > CAPACITY || (a != 0 && a < input.start) {
+                return 3;
+            }
+            input.used = if a == 0 { input.end } else { a };
+            report(op, a, input.used, 0);
+        } else if op == 102 {
+            // f count value: fill bytes after the loaded input.
+            if a > CAPACITY - n || b > 255 {
+                return 3;
+            }
+            let mut i: usize = 0;
+            while i < a
+                decreases a - i
+            {
+                data[n + i] = b as u8;
+                i += 1;
+            }
+            report(op, a, b, 0);
+        } else if op == 49 || op == 107 || op == 99 || op == 119 {
+            let kind = if op == 49 {
+                SINGLE
+            } else if op == 107 {
+                SPLIT
+            } else if op == 99 {
+                CHUNK
+            } else {
+                WIDE
+            };
+            let code = run_kind(&data, input, kind, a);
+            if code >= DECISION {
+                differences += 1;
+            }
+            report(op, a, input.used, code);
+        } else if op == 65 {
+            // A low high step: one split at every k.
+            let code = sweep(&data, input, a, b, c);
+            if code >= DECISION {
+                differences += 1;
+            }
+            report(op, a, b, code);
+        } else if op == 109 || op == 77 {
+            // m at xor, or M low high step xor: mutate one byte at a time.
+            let low = a;
+            let high = if op == 109 { a } else { b };
+            let step = if op == 109 || c == 0 { 1 } else { c };
+            let mask = if op == 109 { b } else { d };
+            if high >= input.used || mask == 0 || mask > 255 {
+                return 3;
+            }
+            let mut at = low;
+            let mut accepted: usize = 0;
+            let mut rejected: usize = 0;
+            let mut different: usize = 0;
+            while at <= high
+                decreases high + 1 - at
+            {
+                let original = data[at];
+                data[at] = original ^ (mask as u8);
+                let code = mutated(&data, input, at);
+                data[at] = original;
+                if code >= DECISION {
+                    different += 1;
+                    if different == 1 {
+                        report(op, at, mask, code);
+                    }
+                } else if code == ACCEPT {
+                    accepted += 1;
+                } else {
+                    rejected += 1;
+                }
+                at += step;
+            }
+            differences += different as u64;
+            print_str("mutations ");
+            print_uint(accepted as u64);
+            print_str(" ");
+            print_uint(rejected as u64);
+            print_str(" ");
+            print_uint(different as u64);
+            println();
+        } else if op == 120 {
+            let code = extents(&data, input);
+            if code >= DECISION {
+                differences += 1;
+            }
+            report(op, 0, 0, code);
+        } else if op == 100 {
+            // d: byte-wise height and reader-width fragment height for the Rust decision.
+            let bytes = wire_height(&data, input, SINGLE, 1);
+            let fragments = wire_height(&data, input, WIDE, 65536);
+            print_str("decision ");
+            print_uint(bytes);
+            print_str(" ");
+            print_uint(fragments);
+            println();
+            if bytes != fragments {
+                differences += 1;
+            }
+        } else {
+            return 3;
+        }
+        next = read_line(&mut line);
+    }
+    print_str("differences ");
+    print_uint(differences);
+    println();
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    run(&mut scratch_bytes(CAPACITY))
+}

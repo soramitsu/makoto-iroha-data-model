@@ -193,3 +193,71 @@ fn compact_signature_requires_exact_sequence() {
     let count = decode_signature(&data);
     assert ok == Some([0u8; 64]) && element == None && count == None;
 }
+
+pub fn push_range(v: &mut Verifier, data: &[u8], start: usize, end: usize) -> bool {
+    if v.failed || start > end || end > data.len() {
+        v.failed = true;
+        return false;
+    }
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        if v.field >= 2 && v.left != 0 {
+            // The byte parser authenticates these fields without projecting their contents.
+            let take = if v.left < (end - at) as u64 { v.left as usize } else { end - at };
+            let hashed = blake2::update(&mut v.hash, &data, at, at + take);
+            if !hashed {
+                v.failed = true;
+                return false;
+            }
+            v.left -= take as u64;
+            if v.left == 0 {
+                v.field += 1;
+            }
+            at += take;
+        } else {
+            let ok = push(&mut v, data[at]);
+            if !ok {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    true
+}
+
+pub fn opaque_remaining(v: &Verifier) -> u64 {
+    if v.failed || v.field < 2 { 0 } else { v.left }
+}
+
+#[test]
+fn fragments_match_successive_pushes() {
+    let d = Deployment { genesis: false, network: [0u8; 32] };
+    let data = [3u8, 1, 2, 3, 9];
+    let fresh = start(d);
+    let mut empty = start(d);
+    let none = push_range(&mut empty, &data, 2, 2);
+    let unchanged = empty == fresh;
+    let mut ranged = start(d);
+    let whole = push_range(&mut ranged, &data, 0, 5);
+    let mut bytes = start(d);
+    let mut each = true;
+    let mut i: usize = 0;
+    while i < 5 && each
+        invariant i <= 5
+        decreases 5 - i
+    {
+        each = push(&mut bytes, data[i]);
+        i += 1;
+    }
+    let same = ranged == bytes;
+    let mut reversed = start(d);
+    let backwards = push_range(&mut reversed, &data, 3, 2);
+    let after = push(&mut reversed, 3);
+    let mut beyond = start(d);
+    let past = push_range(&mut beyond, &data, 0, 6);
+    let opaque = opaque_remaining(&beyond);
+    assert none && unchanged && whole == each && (!whole || same);
+    assert !backwards && !after && !past && opaque == 0;
+}
