@@ -1,0 +1,13 @@
+[package]
+name = "block_stream_vectors"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_data_model = { path = "../.." }
+
+[capabilities]
+io = true

@@ -1,0 +1,79 @@
+use payload::Span;
+use payload::Layout;
+
+pub fn canonical(message: &mut [u8], used: usize) -> Option<usize> {
+    let source = b"iroha_data_model::block::stream::model::BlockMessage";
+    let schema = sha256::schema_hash(&source);
+    let framed = compact_record::compact_frame(&message, Span { start: 0, end: used }, &schema);
+    let content = match framed { Some(s) => s, None => { return None; } };
+    let mut tuple = compact_record::reader(&message, content);
+    let block = compact_record::field(&message, &mut tuple);
+    if !compact_record::done(&tuple) || block.start < 41 { return None; }
+    let mut fields = compact_record::reader(&message, block);
+    let mut count: usize = 0;
+    while count < 4 decreases 4 - count {
+        let field = compact_record::field(&message, &mut fields);
+        if field.start >= field.end { return None; }
+        count += 1;
+    }
+    if !compact_record::done(&fields) { return None; }
+    let computed = frame::extend_crc_range(0, &message, block.start, block.end);
+    let crc = match computed { Some(v) => v, None => { return None; } };
+    let target = b"iroha_data_model::block::model::SignedBlock";
+    let signed_schema = sha256::schema_hash(&target);
+    let size = block.end - block.start;
+    // Both frames have the same compact layout. The original sole-field prefix
+    // always leaves room for the version octet before the SignedBlock header.
+    let mut j: usize = 40;
+    while j > 0 decreases j {
+        message[j] = message[j - 1];
+        j -= 1;
+    }
+    message[0] = 1;
+    while j < 16 decreases 16 - j {
+        message[7 + j] = signed_schema[j];
+        j += 1;
+    }
+    j = 0;
+    while j < 8 decreases 8 - j {
+        message[24 + j] = ((size as u64) >> ((j * 8) as u32)) as% u8;
+        message[32 + j] = (crc >> ((j * 8) as u32)) as% u8;
+        j += 1;
+    }
+    j = 0;
+    while j < size decreases size - j {
+        message[41 + j] = message[block.start + j];
+        j += 1;
+    }
+    Some(41 + size)
+}
+
+#[test]
+fn unwraps_only_one_compact_block_and_preserves_refused_input() {
+    let source = b"iroha_data_model::block::stream::model::BlockMessage";
+    let schema = sha256::schema_hash(&source);
+    let mut message = [0u8; 56];
+    let tuple = [8u8, 1, 10, 1, 20, 1, 30, 1, 40];
+    let built = frame::write_frame(&mut message, &schema, Layout::Compact, 1, &tuple, 9);
+    assert built == Some(49usize);
+    let mut bad = message;
+    bad[45] = 31;
+    let before = bad;
+    let corrupt = canonical(&mut bad, 49);
+    assert corrupt == None && bad == before;
+    let short = canonical(&mut message, 48);
+    assert short == None;
+    let extra = canonical(&mut message, 50);
+    assert extra == None;
+    let wrong_shape = [6u8, 1, 2, 1, 3, 1, 4];
+    let bad_size = frame::write_frame(&mut bad, &schema, Layout::Compact, 1, &wrong_shape, 7);
+    assert bad_size == Some(47usize);
+    let untyped = canonical(&mut bad, 47);
+    assert untyped == None;
+    let recovered = canonical(&mut message, 49);
+    let checked = compact_record::signed_block(&message, 49);
+    assert recovered == Some(49usize) && checked == Some(Span { start: 41, end: 49 });
+    assert message[42] == 10 && message[48] == 40;
+    let again = canonical(&mut message, 49);
+    assert again == None;
+}

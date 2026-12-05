@@ -1,0 +1,37 @@
+fn run(data: &mut [u8]) -> u8 uses io {
+    let mut path = [0u8; 4096];
+    let n = os_arg(1, &mut path);
+    if n <= 0 { return 2; }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 { return 2; }
+    let mut used: usize = 0;
+    let mut eof = false;
+    while !eof && used < data.len() decreases data.len() - used + (if eof { 0 } else { 1 }) {
+        let capacity = data.len() - used;
+        let got = os_read(fd, &mut data, used, capacity);
+        if got < 0 || got as usize > data.len() - used { return 2; }
+        eof = got == 0;
+        used += got as usize;
+    }
+    let closed = os_close(fd);
+    if closed != 0 || used == data.len() { return 2; }
+    let recovered = stream_block::canonical(&mut data, used);
+    let size = match recovered { Some(v) => v, None => { return 1; } };
+    let dst = os_arg(2, &mut path);
+    if dst <= 0 { return 2; }
+    let output = os_open(&path, dst as usize, 1);
+    if output < 0 { return 2; }
+    let mut at: usize = 0;
+    while at < size decreases size - at {
+        let wrote = os_write(output, &data, at, size - at);
+        if wrote <= 0 || wrote as usize > size - at { return 2; }
+        at += wrote as usize;
+    }
+    let flushed = os_close(output);
+    if flushed == 0 { 0 } else { 2 }
+}
+
+fn main() -> u8 uses io {
+    let status = run(&mut scratch_bytes(33554443));
+    status
+}

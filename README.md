@@ -117,3 +117,5 @@ Use `proof_input::select` with an original block transaction, or `select_frame` 
 Compare original Rust signed transactions by running `python3 conformance/proof_input/compare.py --model-rlib /path/to/libiroha_data_model.rlib --stock-dir ../iroha_core_zk/conformance/envelope/fixtures --kamotsu /path/to/kamotsu` with the matching SM-enabled Rust build. The cases cover all five stock relations and Ed25519, secp256k1 and SM2 authorities.
 
 Use `proof_attachment::portable_id_field` on the original bytes of a registry identifier, namespace, owner manifest identifier or gas schedule identifier. It checks the 256-byte limit and portable separator grammar shared by the Rust registry.
+
+`stream_block::canonical` converts a stock Torii block subscription message in place to the canonical V1 executed block wire. It verifies the compact Norito envelope and field extents. A checkpoint-based consumer must authenticate the block, result and certificate before storing it. The Rust producer in `conformance/block_stream` compares Torii's shared block sender with the stock client decoder.

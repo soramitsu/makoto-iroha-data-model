@@ -1,0 +1,4 @@
+/// Recover canonical V1 SignedBlockWire in place from Torii's complete compact BlockMessage.
+/// Verifies the outer schema, checksum, sole tuple field and the four SignedBlock field extents.
+/// On failure the input is preserved. Consensus and execution commitments are verified separately.
+pub fn canonical(message: &mut [u8], used: usize) -> Option<usize>;
