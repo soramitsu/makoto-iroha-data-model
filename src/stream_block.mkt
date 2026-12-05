@@ -5,43 +5,69 @@ pub fn canonical(message: &mut [u8], used: usize) -> Option<usize> {
     let source = b"iroha_data_model::block::stream::model::BlockMessage";
     let schema = sha256::schema_hash(&source);
     let framed = compact_record::compact_frame(&message, Span { start: 0, end: used }, &schema);
-    let content = match framed { Some(s) => s, None => { return None; } };
+    let content = match framed {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
     let mut tuple = compact_record::reader(&message, content);
     let block = compact_record::field(&message, &mut tuple);
-    if !compact_record::done(&tuple) || block.start < 41 { return None; }
+    if !compact_record::done(&tuple) || block.start < 41 {
+        return None;
+    }
     let mut fields = compact_record::reader(&message, block);
     let mut count: usize = 0;
-    while count < 4 decreases 4 - count {
+    while count < 4
+        decreases 4 - count
+    {
         let field = compact_record::field(&message, &mut fields);
-        if field.start >= field.end { return None; }
+        if field.start >= field.end {
+            return None;
+        }
         count += 1;
     }
-    if !compact_record::done(&fields) { return None; }
+    if !compact_record::done(&fields) {
+        return None;
+    }
     let computed = frame::extend_crc_range(0, &message, block.start, block.end);
-    let crc = match computed { Some(v) => v, None => { return None; } };
+    let crc = match computed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let target = b"iroha_data_model::block::model::SignedBlock";
     let signed_schema = sha256::schema_hash(&target);
     let size = block.end - block.start;
     // Both frames have the same compact layout. The original sole-field prefix
     // always leaves room for the version octet before the SignedBlock header.
     let mut j: usize = 40;
-    while j > 0 decreases j {
+    while j > 0
+        decreases j
+    {
         message[j] = message[j - 1];
         j -= 1;
     }
     message[0] = 1;
-    while j < 16 decreases 16 - j {
+    while j < 16
+        decreases 16 - j
+    {
         message[7 + j] = signed_schema[j];
         j += 1;
     }
     j = 0;
-    while j < 8 decreases 8 - j {
+    while j < 8
+        decreases 8 - j
+    {
         message[24 + j] = ((size as u64) >> ((j * 8) as u32)) as% u8;
         message[32 + j] = (crc >> ((j * 8) as u32)) as% u8;
         j += 1;
     }
     j = 0;
-    while j < size decreases size - j {
+    while j < size
+        decreases size - j
+    {
         message[41 + j] = message[block.start + j];
         j += 1;
     }
