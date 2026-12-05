@@ -40,7 +40,7 @@ def main():
     if got.returncode or got.stdout.splitlines() != [b"240", b"30"]:
         raise ValueError((got.returncode, got.stdout, got.stderr[-400:]))
     print("Matched 240 Rust signed-transaction selections, including 30 complete VerifyProof bodies "
-          "and authorities for Ed25519, secp256k1 and SM2.")
+          "and authorities with exact signed creation times for Ed25519, secp256k1 and SM2.")
 
 
 if __name__ == "__main__":

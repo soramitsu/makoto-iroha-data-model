@@ -47,6 +47,12 @@ fn main() -> u8 uses io {
         match v {
             Some(x) => {
                 if x.index != index || read_byte() != Some(x.count as u8) { return 1; }
+                let mut byte: usize = 0;
+                while byte < 8 decreases 8 - byte {
+                    let value = ((x.creation_time_ms >> ((8 * byte) as u32)) & 255) as u8;
+                    if read_byte() != Some(value) { return 1; }
+                    byte += 1;
+                }
                 let ok = compare(&data,x.authority);
                 let body = compare(&data,x.body);
                 if !ok || !body { return 1; }

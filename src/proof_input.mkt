@@ -8,7 +8,7 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
     let authority = compact_record::field(&data, &mut tx);
     let created = compact_record::field(&data, &mut tx);
     let executable = compact_record::field(&data, &mut tx);
-    // Timing, fee and metadata have separate execution policy. All remaining
+    // Fee and lifetime policy belong to admission. All remaining
     // fields must still lie inside the authenticated original payload.
     let ttl = compact_record::field(&data, &mut tx);
     let nonce = compact_record::field(&data, &mut tx);
@@ -16,6 +16,9 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
     let metadata = compact_record::field(&data, &mut tx);
     let attachments = compact_record::field(&data, &mut tx);
     if !compact_record::done(&tx) { return None; }
+    let creation_time_ms = match compact_record::word(&data, created, 8) {
+        Some(v) => v, None => { return None; }
+    };
     let sequence = match compact_record::variant(&data, executable, 0) {
         Some(v) => v,
         None => { return None; }
@@ -46,7 +49,7 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
     }
     if !compact_record::done(&items) { return None; }
     match found {
-        Some(body) => Some(Action { authority: authority, index: index, count: n, body: body }),
+        Some(body) => Some(Action { authority: authority, creation_time_ms: creation_time_ms, index: index, count: n, body: body }),
         None => None,
     }
 }

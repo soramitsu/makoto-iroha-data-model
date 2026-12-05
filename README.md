@@ -112,7 +112,7 @@ The streaming block-entry test compares 200 complete compact Rust transaction se
 
 ### Signed VerifyProof instructions
 
-Use `proof_input::select` with an original block transaction, or `select_frame` with a standalone transaction. Supply the trusted network hash and zero-based instruction index. Both functions authenticate the single controller, validate the complete instruction vector framing and return the authority and original bare VerifyProof bytes. `proof_attachment::read` checks the native PIPA-R backend and verifying-key ID, optional envelope hash and inline lane witness shape. The execution layer owns registry membership, lane membership and the proof verdict.
+Use `proof_input::select` with an original block transaction, or `select_frame` with a standalone transaction. Supply the trusted network hash and zero-based instruction index. Both functions authenticate the single controller, validate the complete instruction vector framing and return the authority, the signed creation time in milliseconds, and the original bare VerifyProof bytes. `proof_attachment::read` checks the native PIPA-R backend and verifying-key ID, optional envelope hash and inline lane witness shape. The execution layer owns registry membership, lane membership and the proof verdict.
 
 Compare original Rust signed transactions by running `python3 conformance/proof_input/compare.py --model-rlib /path/to/libiroha_data_model.rlib --stock-dir ../iroha_core_zk/conformance/envelope/fixtures --kamotsu /path/to/kamotsu` with the matching SM-enabled Rust build. The cases cover all five stock relations and Ed25519, secp256k1 and SM2 authorities.
 

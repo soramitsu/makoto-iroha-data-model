@@ -50,6 +50,7 @@ fn emit(
             .downcast_ref::<VerifyProof>()?;
         Some((
             instructions.len(),
+            u64::try_from(tx.creation_time().as_millis()).unwrap(),
             norito::encode_canonical(tx.authority()).unwrap(),
             norito::encode_canonical(target).unwrap(),
         ))
@@ -58,8 +59,9 @@ fn emit(
     w.write_all(frame)?;
     w.write_all(network.as_bytes())?;
     w.write_all(&[index as u8])?;
-    if let Some((n, auth, action)) = expected {
+    if let Some((n, creation_time_ms, auth, action)) = expected {
         w.write_all(&[1, n as u8])?;
+        w.write_all(&creation_time_ms.to_le_bytes())?;
         for v in [bare(&auth), bare(&action)] {
             size(w, v.len())?;
             w.write_all(v)?;
@@ -113,7 +115,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 AccountId::new(pair.public_key().clone()),
                 FeePaymentIntent::authority(Vec::new(), None),
             );
-            builder.set_creation_time(std::time::Duration::from_millis(1));
+            let creation_ms = [0, 1, 0x1234_5678_9abc_def0, u64::MAX - 1, u64::MAX][i];
+            builder.set_creation_time(std::time::Duration::from_millis(creation_ms));
             let tx = builder
                 .with_instructions([ordinary.clone(), verify.clone(), ordinary, verify])
                 .sign(pair.private_key());

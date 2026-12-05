@@ -5,6 +5,8 @@ use payload::Span;
 #[derive(Copy)]
 pub struct Action {
     pub authority: Span,
+    /// Creation time in milliseconds from this signed payload.
+    pub creation_time_ms: u64,
     pub index: usize,
     pub count: usize,
     pub body: Span,
