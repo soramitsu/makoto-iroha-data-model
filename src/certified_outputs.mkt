@@ -487,25 +487,34 @@ fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys:
     while batch.remaining > 0
         decreases batch.remaining
     {
-        let next = asset_amount_isi::next(&data, &mut batch);
-        let op = match next {
+        let next = transfer_input::next_box(&data, &mut batch);
+        let box = match next {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        if op.asset.definition == scope.definition {
-            // The native executor also accepts a definition owner or authorized delegate.
-            // The caller authenticates that authority against the preceding World.
-            if code == 130
-                && op.kind == Kind::Burn
-                && (op.asset.holder == batch.authority
-                    || (selected(&keys, scope.accounts, op.asset.holder)
-                        && selected(&keys, scope.accounts, batch.authority))) {
-                found = true;
+        match asset_amount_isi::decode(&data, box) {
+            Some(op) => {
+                if op.asset.definition == scope.definition {
+                    // The native executor also accepts a definition owner or authorized delegate.
+                    // The caller authenticates that authority against the preceding World.
+                    if code == 130
+                        && op.kind == Kind::Burn
+                        && (op.asset.holder == batch.authority
+                            || (selected(&keys, scope.accounts, op.asset.holder)
+                                && selected(&keys, scope.accounts, batch.authority))) {
+                        found = true;
+                    }
+                    if code == 131 && op.kind == Kind::Mint && op.amount == quantity::zero() {
+                        found = true;
+                    }
+                }
             }
-            if code == 131 && op.kind == Kind::Mint && op.amount == quantity::zero() {
-                found = true;
+            None => {
+                if asset_amount_isi::ordinary_log_gas(&data, box) == None {
+                    return false;
+                }
             }
         }
     }

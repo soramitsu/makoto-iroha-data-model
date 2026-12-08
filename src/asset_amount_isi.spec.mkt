@@ -32,5 +32,9 @@ pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction>;
 pub fn next(data: &[u8], batch: &mut Batch) -> Option<Instruction>;
 /// Original Rust base gas of the admitted ordinary quantity instruction.
 pub fn gas(instruction: Instruction) -> u64;
-/// Sum native gas for a complete authenticated batch without consuming the caller's cursor.
+/// Balance replay accepts ordinary Log at each of the five stock levels. Its policy-independent
+/// cost is eight plus the UTF-8 message length in bytes. The reserved retail assessment prefix
+/// needs authenticated assessment State and is outside this projection.
+pub fn ordinary_log_gas(data: &[u8], wrapped: Span) -> Option<u64>;
+/// Sum gas across all typed asset and ordinary Log instructions without consuming the caller's cursor.
 pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64>;

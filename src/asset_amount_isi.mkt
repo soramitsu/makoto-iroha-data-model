@@ -1,3 +1,4 @@
+use payload::Layout;
 use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
@@ -101,20 +102,77 @@ pub fn gas(instruction: Instruction) -> u64 {
     if instruction.kind == Kind::Transfer { 180u64 } else { 150u64 }
 }
 
+pub fn ordinary_log_gas(data: &[u8], wrapped: Span) -> Option<u64> {
+    let id = b"\x09iroha.log";
+    let name = b"iroha_data_model::isi::transparent::Log";
+    let body = match transfer_input::typed_box(&data, wrapped, &id, &name) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let level = field(&data, &mut r);
+    let msg = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let tag = match compact_record::word(&data, level, 4) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if tag > 4 {
+        return None;
+    }
+    let text = match payload::read_string(&data, msg.start, msg.end, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if text.end != msg.end {
+        return None;
+    }
+    let n = text.end - text.start;
+    let reserved = b"iroha:retail_fee:assessment:v1:";
+    if n >= reserved.len() {
+        let mut i: usize = 0;
+        while i < reserved.len() && data[text.start + i] == reserved[i]
+            decreases reserved.len() - i
+        {
+            i += 1;
+        }
+        if i == reserved.len() {
+            return None;
+        }
+    }
+    Some(8u64 + n as u64)
+}
+
 pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
     let mut cursor = batch;
     let mut metered: u64 = 0;
     while cursor.remaining > 0
         decreases cursor.remaining
     {
-        let leg = next(&data, &mut cursor);
-        let instruction = match leg {
+        let next = transfer_input::next_box(&data, &mut cursor);
+        let wrapped = match next {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        let cost = gas(instruction);
+        let cost = match decode(&data, wrapped) {
+            Some(v) => gas(v),
+            None => match ordinary_log_gas(&data, wrapped) {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            },
+        };
         if cost > u64::MAX - metered {
             return None;
         }
@@ -131,4 +189,16 @@ fn rejects_missing_and_truncated_instruction_carriers() {
     let truncated = decode(&fake, Span { start: 0, end: fake.len() - 1 });
     let absent = decode(&empty, Span { start: 0, end: 0 });
     assert bad == None && truncated == None && absent == None;
+}
+
+#[test]
+fn rust_log_boxes_meter_utf8_and_refuse_the_reserved_marker() {
+    let empty = b"\x0a\x09iroha.log7/\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00\x8eU\xc0;B\x1e\x22\x13\x1d\xbc\xa4K\x0b\xde\xb9W\x00\x07\x00\x00\x00\x00\x00\x00\x00j\x8eF\x87\x80\xe2\xf9\xfd\x02\x04\x02\x00\x00\x00\x01\x00";
+    let utf8 = b"\x0a\x09iroha.log@8\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00\x8eU\xc0;B\x1e\x22\x13\x1d\xbc\xa4K\x0b\xde\xb9W\x00\x10\x00\x00\x00\x00\x00\x00\x00#\x1cG\xda#\xbb\xae\xc6\x02\x04\x04\x00\x00\x00\x0a\x09abc\xe6\x97\xa5\xe6\x9c\xac";
+    let reserved = b"\x0a\x09iroha.logZR\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00\x8eU\xc0;B\x1e\x22\x13\x1d\xbc\xa4K\x0b\xde\xb9W\x00*\x00\x00\x00\x00\x00\x00\x00P\x12\xfbY;\x9a\x8a3\x02\x04\x00\x00\x00\x00$#iroha:retail_fee:assessment:v1:test";
+    let a = ordinary_log_gas(&empty, Span { start: 0, end: empty.len() });
+    let b = ordinary_log_gas(&utf8, Span { start: 0, end: utf8.len() });
+    let c = ordinary_log_gas(&reserved, Span { start: 0, end: reserved.len() });
+    let cut = ordinary_log_gas(&utf8, Span { start: 0, end: utf8.len() - 1 });
+    assert a == Some(8u64) && b == Some(17u64) && c == None && cut == None;
 }
