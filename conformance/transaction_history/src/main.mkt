@@ -110,6 +110,56 @@ fn main() -> u8
         }
         let staged = transaction_history::append(&tip, &mut nodes, &hashes, count, height);
         if success == 1 {
+            let mut header = [0u8; 32];
+            let got = fill(&mut header, 32);
+            let size = word();
+            let length = match size {
+                Some(v) => v as usize,
+                None => {
+                    return 8;
+                }
+            };
+            let mut block = [0u8; 65535];
+            let loaded = fill(&mut block, length);
+            if !got || !loaded || length == 0 || height == 0 {
+                return 8;
+            }
+            let mut found = [0u8; 4096];
+            let extracted = transaction_history::external_hashes(
+                &block,
+                length,
+                height,
+                header,
+                &mut found,
+            );
+            if extracted != Some(count) || found != hashes {
+                return 9;
+            }
+            let truncated = transaction_history::external_hashes(
+                &block,
+                length - 1,
+                height,
+                header,
+                &mut found,
+            );
+            let wrong_height = transaction_history::external_hashes(
+                &block,
+                length,
+                height - 1,
+                header,
+                &mut found,
+            );
+            header[0] ^= 1;
+            let wrong_block = transaction_history::external_hashes(
+                &block,
+                length,
+                height,
+                header,
+                &mut found,
+            );
+            if truncated != None || wrong_height != None || wrong_block != None {
+                return 10;
+            }
             if staged.status != Status::Ready {
                 return 4;
             }

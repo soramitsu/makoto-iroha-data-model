@@ -49,3 +49,14 @@ pub fn genesis_hashes(
     genesis_header: [u8; 32],
     hashes: &mut [u8],
 ) -> Option<usize>;
+
+/// Inventory a nonempty external-only certified block against its pinned Iroha header
+/// and height. Recompute its entrypoint Merkle root from the original typed intents
+/// in wire order. The caller authenticates consensus and the exact predecessor link.
+pub fn external_hashes(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    header_hash: [u8; 32],
+    hashes: &mut [u8],
+) -> Option<usize>;

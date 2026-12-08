@@ -386,7 +386,7 @@ fn insufficient_space_discards_only_unpublished_rows() {
     assert empty_block.status == Status::Ready && empty_block.tip.used == initial.tip.used;
 }
 
-fn genesis_header_at(data: &[u8], span: payload::Span) -> Option<block_header::Identity> {
+fn header_at(data: &[u8], span: payload::Span) -> Option<block_header::Identity> {
     if span.start > span.end || span.end > data.len() || span.end - span.start > 512 {
         return None;
     }
@@ -408,6 +408,16 @@ pub fn genesis_hashes(
     genesis_header: [u8; 32],
     hashes: &mut [u8],
 ) -> Option<usize> {
+    external_hashes(&wire, used, 1, genesis_header, &mut hashes)
+}
+
+pub fn external_hashes(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    header_hash: [u8; 32],
+    hashes: &mut [u8],
+) -> Option<usize> {
     let body = match compact_record::signed_block(&wire, used) {
         Some(s) => s,
         None => {
@@ -425,13 +435,16 @@ pub fn genesis_hashes(
     let mut p = compact_record::reader(&wire, payload_bytes);
     let h = compact_record::field(&wire, &mut p);
     let entries = compact_record::field(&wire, &mut p);
-    let header = match genesis_header_at(&wire, h) {
+    let header = match header_at(&wire, h) {
         Some(h) => h,
         None => {
             return None;
         }
     };
-    if header.height != 1 || header.parent != [0u8; 32] || header.hash != genesis_header {
+    if height == 0
+        || header.height != height
+        || (height == 1) != (header.parent == [0u8; 32])
+        || header.hash != header_hash {
         return None;
     }
     let mut seq = compact_record::reader(&wire, entries);

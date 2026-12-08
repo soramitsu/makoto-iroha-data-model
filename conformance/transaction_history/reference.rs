@@ -21,7 +21,13 @@ struct History {
     tip: Hash,
 }
 impl History {
-    fn observe(&mut self, height: u64, hashes: &[Hash], accepted: bool) -> Result<()> {
+    fn observe(
+        &mut self,
+        height: u64,
+        hashes: &[Hash],
+        accepted: bool,
+        block: Option<&SignedBlock>,
+    ) -> Result<()> {
         let prior = self.map.root();
         let mut next = self.map.clone();
         let value = Hash::new_from_chunks(&[
@@ -56,6 +62,16 @@ impl History {
             self.output.write_all(h.as_ref())?;
         }
         self.output.write_all(self.tip.as_ref())?;
+        if let Some(block) = block {
+            let wire = block.canonical_wire()?.into_vec();
+            let decoded = decode_framed_signed_block(&wire)?;
+            assert_eq!(decoded.header().height().get(), height);
+            assert_eq!(decoded.hash(), block.hash());
+            assert!(decode_framed_signed_block(&wire[..wire.len() - 1]).is_err());
+            self.output.write_all(decoded.hash().as_ref())?;
+            self.output.write_all(&(wire.len() as u64).to_le_bytes())?;
+            self.output.write_all(&wire)?;
+        }
         Ok(())
     }
 }
@@ -110,7 +126,7 @@ fn capture(output: &Path, dir: &Path) -> Result<()> {
         }
         previous = Some(block.hash());
         let hashes: Vec<_> = block.network_input_hashes().map(Hash::from).collect();
-        hist.observe(h, &hashes, true)?;
+        hist.observe(h, &hashes, true, Some(&block))?;
         let raw_hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let ids = hashes
             .iter()
@@ -161,7 +177,12 @@ fn main() -> Result<()> {
             })
             .collect()
     };
-    hist.observe(1, &record(&chain, 1)?, true)?;
+    hist.observe(
+        1,
+        &record(&chain, 1)?,
+        true,
+        Some(chain.committed(1).block()),
+    )?;
     let created = u64::try_from(chain.genesis().header().creation_time().as_millis())? + 1;
     let log = chain.sign(
         &key,
@@ -175,13 +196,18 @@ fn main() -> Result<()> {
     let failed = chain.sign(&key, [Burn::asset_quantity(3u32, absent).into()], created);
     let verdicts = chain.commit(vec![log.clone(), failed.clone()]);
     assert_eq!(verdicts, [true, false]);
-    hist.observe(2, &record(&chain, 2)?, true)?;
+    hist.observe(
+        2,
+        &record(&chain, 2)?,
+        true,
+        Some(chain.committed(2).block()),
+    )?;
     for tx in [log, failed] {
         let hash = Hash::from(tx.hash());
         let proposal = chain.proposal(None, vec![tx]);
         let rejected = chain.begin_proposal(proposal, Default::default()).is_err();
         assert!(rejected);
-        hist.observe(3, &[hash], false)?;
+        hist.observe(3, &[hash], false, None)?;
     }
     let next: Vec<_> = (0..9)
         .map(|i| {
@@ -197,7 +223,12 @@ fn main() -> Result<()> {
     let committed = execution.publish(Signers::Quorum)?;
     drop(execution);
     assert_eq!(committed.block().network_entrypoint_count(), 9);
-    hist.observe(3, &record(&chain, 3)?, true)?;
+    hist.observe(
+        3,
+        &record(&chain, 3)?,
+        true,
+        Some(chain.committed(3).block()),
+    )?;
     println!(
         "Certified genesis and two successors matched the Rust membership store. H3 refused repeat inclusion of both H2 execution outcomes."
     );
