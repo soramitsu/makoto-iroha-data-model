@@ -46,3 +46,7 @@ pub fn verify_single_prefix(envelope: &[u8], used: usize, network: [u8; 32]) -> 
 /// Verify a Compact single-key Ed25519 or secp256k1 envelope embedded in its parent buffer. Return the
 /// authenticated bare payload extent, requiring exact consumption and the pinned deployment.
 pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span>;
+
+/// Return Rust's marked ExternalEntrypointRef hash of the supplied bare Compact payload.
+/// This is the signed intent identifier; callers authenticate the signature or pinned entrypoint root.
+pub fn external_hash(data: &[u8], body: Span) -> Option<[u8; 32]>;

@@ -82,30 +82,7 @@ fn admission_hash(
     if !in_window(timing.creation_time_ms, ttl, maximum, block) {
         return None;
     }
-    // ExternalEntrypointRef hashes variant zero followed by the compact length and bare payload.
-    // Authentication already checked the compact field and its canonical length.
-    let mut prefix = [0u8; 14];
-    let size = payload::write_length(
-        &mut prefix,
-        4,
-        Layout::Compact,
-        (body.end - body.start) as u64,
-    );
-    let n = match size {
-        Some(n) => n,
-        None => {
-            return None;
-        }
-    };
-    let mut state = blake2::start();
-    let head = blake2::update(&mut state, &prefix, 0, n);
-    let rest = blake2::update(&mut state, &data, body.start, body.end);
-    if !head || !rest {
-        return None;
-    }
-    let mut digest = blake2::finish(&state);
-    digest[31] |= 1;
-    Some(digest)
+    transaction::external_hash(&data, body)
 }
 
 fn write_hash(hashes: &mut [u8], slot: usize, value: [u8; 32]) {

@@ -1,0 +1,478 @@
+#[derive(Copy)]
+struct Link {
+    slot: u64,
+    digest: [u8; 32],
+}
+#[derive(Copy)]
+struct Node {
+    split: usize,
+    label: [u8; 32],
+    left: Link,
+    right: Link,
+}
+
+fn word(data: &[u8], at: usize, width: usize) -> u64 {
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        n |= (data[at + i] as u64) << ((8 * i) as u32);
+        i += 1;
+    }
+    n
+}
+fn put_word(data: &mut [u8], at: usize, width: usize, n: u64) {
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        data[at + i] = ((n >> ((8 * i) as u32)) & 255) as u8;
+        i += 1;
+    }
+}
+fn read_hash(data: &[u8], at: usize) -> [u8; 32] {
+    let mut h = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        h[i] = data[at + i];
+        i += 1;
+    }
+    h
+}
+fn put_hash(data: &mut [u8], at: usize, h: [u8; 32]) {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        data[at + i] = h[i];
+        i += 1;
+    }
+}
+fn digest(tag: &[u8], a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> [u8; 32] {
+    let mut h = blake2::start();
+    let start = blake2::update(&mut h, &tag, 0, tag.len());
+    let p = blake2::update(&mut h, &a, 0, a.len());
+    let q = blake2::update(&mut h, &b, 0, b.len());
+    let r = blake2::update(&mut h, &c, 0, c.len());
+    let s = blake2::update(&mut h, &d, 0, d.len());
+    assert start && p && q && r && s;
+    let mut result_hash = blake2::finish(&h);
+    result_hash[31] |= 1;
+    result_hash
+}
+fn canonical_word(n: u64) -> [u8; 8] {
+    let mut le = [0u8; 8];
+    put_word(&mut le, 0, 8, n);
+    le
+}
+fn key_digest(key: [u8; 32]) -> [u8; 32] {
+    let tag = b"iroha:transaction-membership:key:v1\0";
+    let nil = [0u8; 0];
+    digest(&tag, &key, &nil, &nil, &nil)
+}
+fn height_digest(height: u64) -> [u8; 32] {
+    let tag = b"iroha:transaction-membership:height:v1\0";
+    let n = canonical_word(height);
+    let nil = [0u8; 0];
+    digest(&tag, &n, &nil, &nil, &nil)
+}
+fn map_root(entries: u64, top: [u8; 32]) -> [u8; 32] {
+    let tag = b"iroha:merkle-map:root:v1\0";
+    let n = canonical_word(entries);
+    let nil = [0u8; 0];
+    digest(&tag, &n, &top, &nil, &nil)
+}
+fn node_digest(n: &Node) -> [u8; 32] {
+    if n.split == 256 {
+        let tag = b"iroha:merkle-map:leaf:v1\0";
+        let nil = [0u8; 0];
+        return digest(&tag, &n.label, &n.left.digest, &nil, &nil);
+    }
+    let tag = b"iroha:merkle-map:branch:v1\0";
+    let bit = [(n.split & 255) as u8, 0u8];
+    digest(&tag, &bit, &n.label, &n.left.digest, &n.right.digest)
+}
+
+pub fn empty() -> Tip {
+    let tag = b"iroha:merkle-map:empty:v1\0";
+    let top = iroha_hash::hash_bytes(&tag);
+    Tip { height: 0, entries: 0, used: 0, top: top, previous: map_root(0, top) }
+}
+pub fn height(tip: &Tip) -> u64 {
+    tip.height
+}
+pub fn retained(tip: &Tip) -> usize {
+    tip.used
+}
+
+pub fn commitment(tip: &Tip) -> [u8; 32] {
+    let tag = b"iroha:transaction-membership:root:v1\0";
+    let h = canonical_word(tip.height);
+    let current = map_root(tip.entries, tip.top);
+    let nil = [0u8; 0];
+    digest(&tag, &h, &current, &tip.previous, &nil)
+}
+pub fn save(tip: &Tip) -> [u8; 88] {
+    let mut output = [0u8; 88];
+    put_word(&mut output, 0, 8, tip.height);
+    put_word(&mut output, 8, 8, tip.entries);
+    put_word(&mut output, 16, 8, tip.used as u64);
+    put_hash(&mut output, 24, tip.top);
+    put_hash(&mut output, 56, tip.previous);
+    output
+}
+
+fn read_node(nodes: &[u8], slot: u64) -> Node {
+    let at = ((slot - 1) as usize) * 114;
+    Node {
+        split: word(&nodes, at, 2) as usize,
+        label: read_hash(&nodes, at + 2),
+        left: Link { slot: word(&nodes, at + 98, 8), digest: read_hash(&nodes, at + 34) },
+        right: Link { slot: word(&nodes, at + 106, 8), digest: read_hash(&nodes, at + 66) },
+    }
+}
+fn open_node(nodes: &[u8], link: Link, used: usize, height: u64) -> Option<Node> {
+    if used > nodes.len() || link.slot == 0 || link.slot > (used / 114) as u64 {
+        return None;
+    }
+    let n = read_node(&nodes, link.slot);
+    if n.split > 256 || node_digest(&n) != link.digest {
+        return None;
+    }
+    if n.split == 256 {
+        if n.left.slot == 0 || n.left.slot > height || height_digest(n.left.slot) != n.left.digest {
+            return None;
+        }
+    } else if n.left.slot == 0
+        || n.left.slot >= link.slot
+        || n.right.slot == 0
+        || n.right.slot >= link.slot {
+        return None;
+    }
+    Some(n)
+}
+pub fn restore(cursor: [u8; 88], expected: [u8; 32], nodes: &[u8], retained: usize) -> Option<Tip> {
+    if retained > nodes.len() || retained % 114 != 0 || word(&cursor, 16, 8) != retained as u64 {
+        return None;
+    }
+    let t = Tip {
+        height: word(&cursor, 0, 8),
+        entries: word(&cursor, 8, 8),
+        used: retained,
+        top: read_hash(&cursor, 24),
+        previous: read_hash(&cursor, 56),
+    };
+    if commitment(&t) != expected || t.entries > (retained / 114) as u64 {
+        return None;
+    }
+    if t.entries == 0 {
+        let start = empty();
+        if retained != 0 || t.top != start.top {
+            return None;
+        }
+    } else {
+        let head = Link { slot: (retained / 114) as u64, digest: t.top };
+        if open_node(&nodes, head, retained, t.height) == None {
+            return None;
+        }
+    }
+    Some(t)
+}
+fn write_node(nodes: &mut [u8], tip: &mut Tip, n: Node) -> Option<Link> {
+    let at = tip.used;
+    if at > nodes.len() || nodes.len() - at < 114 {
+        return None;
+    }
+    put_word(&mut nodes, at, 2, n.split as u64);
+    put_hash(&mut nodes, at + 2, n.label);
+    put_hash(&mut nodes, at + 34, n.left.digest);
+    put_hash(&mut nodes, at + 66, n.right.digest);
+    put_word(&mut nodes, at + 98, 8, n.left.slot);
+    put_word(&mut nodes, at + 106, 8, n.right.slot);
+    tip.used += 114;
+    Some(Link { slot: (tip.used / 114) as u64, digest: node_digest(&n) })
+}
+
+fn right(key: [u8; 32], bit: usize) -> bool {
+    (key[bit / 8] & (128u8 >> (bit % 8) as u32)) != 0
+}
+fn common(key: [u8; 32], label: [u8; 32], limit: usize) -> usize {
+    let mut bit: usize = 0;
+    while bit < limit
+        decreases limit - bit
+    {
+        if right(key, bit) != right(label, bit) {
+            return bit;
+        }
+        bit += 1;
+    }
+    bit
+}
+fn label_at(key: [u8; 32], split: usize) -> [u8; 32] {
+    let mut p = [0u8; 32];
+    let mut i: usize = 0;
+    while i < split / 8
+        decreases split / 8 - i
+    {
+        p[i] = key[i];
+        i += 1;
+    }
+    if split % 8 != 0 {
+        p[i] = key[i] & (255u8 ^ (255u8 >> (split % 8) as u32));
+    }
+    p
+}
+fn parent_node(key: [u8; 32], split: usize, added: Link, previous: Link) -> Node {
+    let later = right(key, split);
+    Node {
+        split: split,
+        label: label_at(key, split),
+        left: if later { previous } else { added },
+        right: if later { added } else { previous },
+    }
+}
+
+fn insert(tip: &mut Tip, nodes: &mut [u8], key: [u8; 32], value: [u8; 32]) -> Status {
+    let mut route = [0u64; 256];
+    let mut depth: usize = 0;
+    let mut split: usize = 256;
+    let mut link = Link { slot: (tip.used / 114) as u64, digest: tip.top };
+    let mut found = false;
+    while link.slot != 0 && !found && depth <= 256
+        decreases if found { 0 } else { 257 - depth }
+    {
+        let branch = match open_node(&nodes, link, tip.used, tip.height) {
+            Some(n) => n,
+            None => {
+                return Status::Unavailable;
+            }
+        };
+        split = common(key, branch.label, branch.split);
+        if split < branch.split {
+            found = true;
+        } else {
+            if branch.split == 256 {
+                return Status::Duplicate;
+            }
+            if depth == 256 {
+                return Status::Unavailable;
+            }
+            route[depth] = link.slot;
+            depth += 1;
+            link = if right(key, branch.split) { branch.right } else { branch.left };
+        }
+    }
+    let leaf = Node {
+        split: 256,
+        label: key,
+        left: Link { slot: tip.height, digest: value },
+        right: Link { slot: 0, digest: [0u8; 32] },
+    };
+    let written = write_node(&mut nodes, &mut tip, leaf);
+    let mut added = match written {
+        Some(v) => v,
+        None => {
+            return Status::Unavailable;
+        }
+    };
+    if link.slot != 0 {
+        let parent = parent_node(key, split, added, link);
+        let written = write_node(&mut nodes, &mut tip, parent);
+        added = match written {
+            Some(v) => v,
+            None => {
+                return Status::Unavailable;
+            }
+        };
+    }
+    while depth > 0
+        decreases depth
+    {
+        depth -= 1;
+        // These parent slots were authenticated during descent and precede every new byte.
+        let mut ancestor = read_node(&nodes, route[depth]);
+        if right(key, ancestor.split) {
+            ancestor.right = added;
+        } else {
+            ancestor.left = added;
+        }
+        let written = write_node(&mut nodes, &mut tip, ancestor);
+        added = match written {
+            Some(v) => v,
+            None => {
+                return Status::Unavailable;
+            }
+        };
+    }
+    tip.top = added.digest;
+    tip.entries += 1;
+    Status::Ready
+}
+
+pub fn append(parent: &Tip, nodes: &mut [u8], hashes: &[u8], count: usize, height: u64) -> Append {
+    if parent.height == u64::MAX
+        || height != parent.height + 1
+        || parent.used > nodes.len()
+        || count > hashes.len() / 32
+        || count as u64 > u64::MAX - parent.entries {
+        return Append { status: Status::Unavailable, tip: parent };
+    }
+    let mut next: Tip = parent;
+    next.previous = map_root(parent.entries, parent.top);
+    next.height = height;
+    let value = height_digest(height);
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let hash = read_hash(&hashes, i * 32);
+        if (hash[31] & 1) == 0 {
+            return Append { status: Status::Unavailable, tip: parent };
+        }
+        let inserted = insert(&mut next, &mut nodes, key_digest(hash), value);
+        if inserted != Status::Ready {
+            return Append { status: inserted, tip: parent };
+        }
+        i += 1;
+    }
+    Append { status: Status::Ready, tip: next }
+}
+
+#[test]
+fn appended_paths_restore_and_preserve_the_certified_parent() {
+    let genesis = empty();
+    let mut arena = [0u8; 3000];
+    let first = [1u8; 32];
+    let next = [3u8; 32];
+    let third = [5u8; 32];
+    let a = append(&genesis, &mut arena, &first, 1, 1);
+    let b = append(&a.tip, &mut arena, &next, 1, 2);
+    let c = append(&b.tip, &mut arena, &third, 1, 3);
+    assert a.status == Status::Ready && b.status == Status::Ready && c.status == Status::Ready;
+    let cursor = save(&c.tip);
+    let expected = commitment(&c.tip);
+    let restored = restore(cursor, expected, &arena, c.tip.used);
+    let wrong_root = restore(cursor, [0u8; 32], &arena, c.tip.used);
+    let truncated = restore(cursor, expected, &arena, c.tip.used - 1);
+    let repeat = append(&c.tip, &mut arena, &first, 1, 4);
+    let gap = append(&c.tip, &mut arena, &next, 1, 5);
+    assert restored == Some(c.tip) && wrong_root == None && truncated == None;
+    assert repeat.status == Status::Duplicate && gap.status == Status::Unavailable;
+    let earlier = save(&a.tip);
+    let prior = commitment(&a.tip);
+    let reopened = restore(earlier, prior, &arena, a.tip.used);
+    assert reopened == Some(a.tip);
+    arena[2] ^= 1;
+    let damaged = append(&c.tip, &mut arena, &first, 1, 4);
+    assert damaged.status == Status::Unavailable && damaged.tip == c.tip;
+}
+
+#[test]
+fn insufficient_space_discards_only_unpublished_rows() {
+    let genesis = empty();
+    let mut nodes = [0u8; 300];
+    let first = [7u8; 32];
+    let second = [11u8; 32];
+    let initial = append(&genesis, &mut nodes, &first, 1, 1);
+    let attempted = append(&initial.tip, &mut nodes, &second, 1, 2);
+    let existing = append(&initial.tip, &mut nodes, &first, 1, 2);
+    let no_work = [0u8; 0];
+    let empty_block = append(&initial.tip, &mut nodes, &no_work, 0, 2);
+    assert initial.status == Status::Ready && attempted.status == Status::Unavailable;
+    assert existing.status == Status::Duplicate && attempted.tip == initial.tip;
+    assert empty_block.status == Status::Ready && empty_block.tip.used == initial.tip.used;
+}
+
+fn genesis_header_at(data: &[u8], span: payload::Span) -> Option<block_header::Identity> {
+    if span.start > span.end || span.end > data.len() || span.end - span.start > 512 {
+        return None;
+    }
+    let n = span.end - span.start;
+    let mut header = [0u8; 512];
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        header[i] = data[span.start + i];
+        i += 1;
+    }
+    block_header::decode(&header, n)
+}
+
+pub fn genesis_hashes(
+    wire: &[u8],
+    used: usize,
+    genesis_header: [u8; 32],
+    hashes: &mut [u8],
+) -> Option<usize> {
+    let body = match compact_record::signed_block(&wire, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = compact_record::reader(&wire, body);
+    let signatures = compact_record::field(&wire, &mut outer);
+    let payload_bytes = compact_record::field(&wire, &mut outer);
+    let result_bytes = compact_record::field(&wire, &mut outer);
+    let certificates = compact_record::field(&wire, &mut outer);
+    if !compact_record::done(&outer) {
+        return None;
+    }
+    let mut p = compact_record::reader(&wire, payload_bytes);
+    let h = compact_record::field(&wire, &mut p);
+    let entries = compact_record::field(&wire, &mut p);
+    let header = match genesis_header_at(&wire, h) {
+        Some(h) => h,
+        None => {
+            return None;
+        }
+    };
+    if header.height != 1 || header.parent != [0u8; 32] || header.hash != genesis_header {
+        return None;
+    }
+    let mut seq = compact_record::reader(&wire, entries);
+    let n = compact_record::count(&wire, &mut seq);
+    if n == 0 || n > hashes.len() / 32 {
+        return None;
+    }
+    let mut tree = iroha_merkle::empty();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let entry = compact_record::field(&wire, &mut seq);
+        let envelope = match transfer_input::envelope(&wire, entry) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut r = compact_record::reader(&wire, envelope);
+        let signature = compact_record::field(&wire, &mut r);
+        let original = compact_record::field(&wire, &mut r);
+        let multisig = compact_record::field(&wire, &mut r);
+        if !compact_record::done(&r) {
+            return None;
+        }
+        let digest = match transaction::external_hash(&wire, original) {
+            Some(h) => h,
+            None => {
+                return None;
+            }
+        };
+        let added = iroha_merkle::append(&mut tree, &digest);
+        if !added {
+            return None;
+        }
+        put_hash(&mut hashes, i * 32, digest);
+        i += 1;
+    }
+    if !compact_record::done(&seq) || iroha_merkle::root(&tree) != Some(header.entry_root) {
+        return None;
+    }
+    Some(n)
+}

@@ -409,3 +409,32 @@ fn reject_unframed_signature() {
     let ok = verify_single(&bytes, [1u8; 32]);
     assert !ok;
 }
+
+pub fn external_hash(data: &[u8], body: Span) -> Option<[u8; 32]> {
+    if body.start > body.end || body.end > data.len() {
+        return None;
+    }
+    // ExternalEntrypointRef hashes variant zero followed by the compact length and bare payload.
+    let mut prefix = [0u8; 14];
+    let size = payload::write_length(
+        &mut prefix,
+        4,
+        Layout::Compact,
+        (body.end - body.start) as u64,
+    );
+    let n = match size {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut state = blake2::start();
+    let head = blake2::update(&mut state, &prefix, 0, n);
+    let rest = blake2::update(&mut state, &data, body.start, body.end);
+    if !head || !rest {
+        return None;
+    }
+    let mut digest = blake2::finish(&state);
+    digest[31] |= 1;
+    Some(digest)
+}

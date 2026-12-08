@@ -1,0 +1,138 @@
+use transaction_history::Status;
+
+fn fill(buf: &mut [u8], n: usize) -> bool
+    uses io
+{
+    if n > buf.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        match read_byte() {
+            Some(b) => {
+                buf[i] = b;
+            }
+            None => {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn word() -> Option<u64>
+    uses io
+{
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        match read_byte() {
+            Some(b) => {
+                n |= (b as u64) << ((i * 8) as u32);
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(n)
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut network = [0u8; 32];
+    let net = fill(&mut network, 32);
+    let size = word();
+    let n = match size {
+        Some(v) => v as usize,
+        None => {
+            return 2;
+        }
+    };
+    let mut genesis = [0u8; 32768];
+    let block = fill(&mut genesis, n);
+    if !net || !block {
+        return 2;
+    }
+    let mut from_genesis = [0u8; 4096];
+    let genesis_count = transaction_history::genesis_hashes(
+        &genesis,
+        n,
+        network,
+        &mut from_genesis,
+    );
+    let mut tip = transaction_history::empty();
+    let mut nodes = [0u8; 65535];
+    let mut records: usize = 0;
+    while records < 64
+        decreases 64 - records
+    {
+        let tag = read_byte();
+        let success = match tag {
+            Some(v) => v,
+            None => {
+                return if records > 0 { 0 } else { 2 };
+            }
+        };
+        let h = word();
+        let height = match h {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let number = word();
+        let count = match number {
+            Some(v) => v as usize,
+            None => {
+                return 2;
+            }
+        };
+        if count > 128 {
+            return 2;
+        }
+        let mut hashes = [0u8; 4096];
+        let mut root = [0u8; 32];
+        let read = fill(&mut hashes, count * 32);
+        let pinned = fill(&mut root, 32);
+        if !read || !pinned {
+            return 2;
+        }
+        if height == 1 && (genesis_count != Some(count) || from_genesis != hashes) {
+            return 3;
+        }
+        let staged = transaction_history::append(&tip, &mut nodes, &hashes, count, height);
+        if success == 1 {
+            if staged.status != Status::Ready {
+                return 4;
+            }
+        } else if success != 0 || staged.status != Status::Duplicate {
+            return 5;
+        }
+        let retained = transaction_history::commitment(&staged.tip);
+        if retained != root {
+            return 6;
+        }
+        let cursor = transaction_history::save(&staged.tip);
+        tip = match transaction_history::restore(
+            cursor,
+            retained,
+            &nodes,
+            transaction_history::retained(&staged.tip),
+        ) {
+            Some(t) => t,
+            None => {
+                return 7;
+            }
+        };
+        records += 1;
+    }
+    2
+}

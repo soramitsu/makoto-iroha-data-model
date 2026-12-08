@@ -1,0 +1,51 @@
+/// A retained cut of the Rust transaction-membership radix map. Each leaf records the first
+/// certified inclusion height, including business instructions whose execution was refused.
+#[derive(Copy)]
+pub struct Tip {
+    height: u64,
+    entries: u64,
+    used: usize,
+    top: [u8; 32],
+    previous: [u8; 32],
+}
+
+pub enum Status {
+    Ready,
+    Duplicate,
+    Unavailable,
+}
+
+#[derive(Copy)]
+pub struct Append {
+    pub status: Status,
+    pub tip: Tip,
+}
+
+/// Empty membership before the authenticated genesis block.
+pub fn empty() -> Tip;
+/// Height of the latest retained block and length of the immutable arena prefix.
+pub fn height(tip: &Tip) -> u64;
+pub fn retained(tip: &Tip) -> usize;
+/// Rust's domain-separated frontier, current-map and rollback-map commitment.
+pub fn commitment(tip: &Tip) -> [u8; 32];
+/// Compact local cursor. The caller binds its commitment to the canonical network and block tip.
+pub fn save(tip: &Tip) -> [u8; 88];
+/// Restore against an independently retained commitment and the durable preceding arena extent.
+pub fn restore(cursor: [u8; 88], expected: [u8; 32], nodes: &[u8], retained: usize) -> Option<Tip>;
+/// Stage one contiguous height's complete list of authenticated entrypoint digests, including
+/// failed business verdicts. The input contains exactly count initialized 32-byte hashes followed
+/// by optional caller workspace. Gaps, malformed hashes, corrupt paths and capacity failures are
+/// Unavailable. A matched prior or repeated digest is Duplicate. The arena prefix through
+/// parent.used is immutable on every outcome. On Ready, publish the new bytes and cursor only
+/// after certifying and durably recording this exact block. On failure discard the uncommitted tail.
+pub fn append(parent: &Tip, nodes: &mut [u8], hashes: &[u8], count: usize, height: u64) -> Append;
+
+/// Recover external intent hashes in their original order from a typed genesis block. Require
+/// height one, absent parent, the independently pinned genesis header hash, and equality of the
+/// locally reconstructed entrypoint Merkle root. The caller retains the signing authority check.
+pub fn genesis_hashes(
+    wire: &[u8],
+    used: usize,
+    genesis_header: [u8; 32],
+    hashes: &mut [u8],
+) -> Option<usize>;

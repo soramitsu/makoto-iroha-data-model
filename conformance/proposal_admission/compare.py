@@ -10,15 +10,15 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def compile_reference(core, rust_dir, destination):
+def compile_reference(core, rust_dir, destination, source=HERE / "reference.rs", extra=()):
     deps = core.parent
     index = deps.parent / ".fingerprint"
     stamp = index / core.stem.removeprefix("lib") / "lib-iroha_core.json"
     args = [
-        "rustc", "--edition=2024", HERE / "reference.rs",
+        "rustc", "--edition=2024", source,
         "-L", f"dependency={deps}", "--extern", f"iroha_core={core}",
     ]
-    crates = {"iroha_crypto", "iroha_data_model", "norito"}
+    crates = {"iroha_crypto", "iroha_data_model", "norito", *extra}
     for _, name, _, checksum in json.loads(stamp.read_text())["deps"]:
         if name not in crates:
             continue
