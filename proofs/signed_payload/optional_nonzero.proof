@@ -1,27 +1,27 @@
--- @goal signed_payload::optional_nonzero#d.spec_wf.1 sha256:77aa114e86e90d485d93efb93fee27b468fa058ab0a11404a45ce50a979e164a
+-- @goal signed_payload::optional_nonzero#d.spec_wf.1 sha256:ab16e0e6db44dfb888cc95a1ae564837ece84194e791318c8af7ab30d91cd2b3
 intros
 omega
 
--- @goal signed_payload::optional_nonzero#d.spec_wf.2 sha256:4938489ce22d051b9668a66ad37f3964b96e082dc84e519edbf2231ba29629a3
+-- @goal signed_payload::optional_nonzero#d.spec_wf.2 sha256:48f87c9aab03b94af0fa78b6a3a4e1f863c5dde2b9fbca3623ea6734917eea9a
 intros
 omega
 
--- @goal signed_payload::optional_nonzero#s4.postcondition.1 sha256:483cf5d81874ab75d714720e867e54978dbdbd3efbbfaa46d9e8ad8773a54cda
+-- @goal signed_payload::optional_nonzero#s4.postcondition.1 sha256:432799aba80caa1fee6912ce33dcc6b16bdfe9f98bd58da8e8cae9ed3e63931c
 intro x0_data x0_start x0_end x0_layout x0_width cr0 t0_0 t2_0
 intros
 cases cr0 <;> subst_vars <;> simp_all [Makoto.toBool] <;> grind
 
--- @goal signed_payload::optional_nonzero#s10.postcondition.1 sha256:10ecb6f3f20d00b3e391e3ada0742371d47c2952e74e3d015f7c80dbfdd9084c
+-- @goal signed_payload::optional_nonzero#s10.postcondition.1 sha256:2c43bca9c997d5bb712644d3ccbd50ffc063a721e710b550aa5cd9036ed4ae2c
 intro x0_data x0_start x0_end x0_layout x0_width cr0 t0_0 x0_value t1_0 x0_field t3_0 t4_0 t5_0
 intros
 cases cr0 <;> subst_vars <;> simp_all [Makoto.toBool] <;> grind
 
--- @goal signed_payload::optional_nonzero#s15.postcondition.1 sha256:9e03771ee052ba31dc4a755e480bf819fa69f534a2085e269736d2060c861a91
+-- @goal signed_payload::optional_nonzero#s15.postcondition.1 sha256:1bddc0d59cd21c10fbda8bf0bcb21c8f5bafada17cb267c340a0e0478e73e5c5
 intro x0_data x0_start x0_end x0_layout x0_width cr0 t0_0 x0_value t1_0 x0_field t3_0 t4_0 t6_0 t7_0 t8_0
 intros
 cases cr0 <;> subst_vars <;> simp_all [Makoto.toBool] <;> grind
 
--- @goal signed_payload::optional_nonzero#s28.postcondition.1 sha256:e0a77c37f02d63b35632cb2d21c999c20afce4e69a4776691425a294488d164b
+-- @goal signed_payload::optional_nonzero#s28.postcondition.1 sha256:b24b2f43d37fc91dfabdcb23a14a4d664ae7259da42e359a512b36190cc73d0f
 intro x0_data x0_start x0_end x0_layout x0_width cr0 t0_0 x0_value t1_0 x0_field t3_0 t4_0 t6_0 t7_0 t9_0 t10_0 cr18 t11_0 x0_word t13_0 t14_0 t16_0 t15_0 t15_1 t15_2 t12_0 t12_1 t12_2
 intro h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50
 subst t0_0

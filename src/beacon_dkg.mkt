@@ -1,0 +1,1182 @@
+use payload::Layout;
+use compact_record::Reader;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::word;
+use compact_record::done;
+
+fn number(data: &[u8], r: &mut Reader, width: usize) -> Option<u64> {
+    let span = field(&data, &mut r);
+    word(&data, span, width)
+}
+
+fn extract(data: &[u8], r: &mut Reader, out: &mut [u8]) -> bool {
+    let span = field(&data, &mut r);
+    if !r.ok || span.end - span.start != out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        out[i] = data[span.start + i];
+        i += 1;
+    }
+    true
+}
+
+fn put(out: &mut [u8], at: &mut usize, src: &[u8]) {
+    assert at <= out.len() && src.len() <= out.len() - at;
+    let mut i: usize = 0;
+    while i < src.len()
+        decreases src.len() - i
+    {
+        out[at + i] = src[i];
+        i += 1;
+    }
+    at += src.len();
+}
+
+fn be(out: &mut [u8], at: &mut usize, width: usize, value: u64) {
+    assert width <= 8 && at <= out.len() && width <= out.len() - at;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        out[at + i] = ((value >> (((width - 1 - i) * 8) as u32)) & 255) as u8;
+        i += 1;
+    }
+    at += width;
+}
+
+// All graph edges refer to original compact fields. A record may be large even for
+// four seats. Only one bounded signature preimage is materialized at a time.
+#[derive(Copy)]
+struct Graph {
+    session: Span,
+    dealers: Span,
+    recipients: Span,
+    deliveries: Span,
+    acceptances: Span,
+    commitments_end: u64,
+    deliveries_end: u64,
+    acceptances_end: u64,
+    event: [u8; 32],
+    parameters: [u8; 32],
+    canonical: [u8; 134],
+}
+
+fn copy_span(data: &[u8], part: Span, output: &mut [u8], at: &mut usize) -> bool {
+    if part.end > data.len()
+        || part.start > part.end
+        || at > output.len()
+        || part.end - part.start > output.len() - at {
+        return false;
+    }
+    let mut i = part.start;
+    while i < part.end
+        decreases part.end - i
+    {
+        output[at] = data[i];
+        at += 1;
+        i += 1;
+    }
+    true
+}
+fn data_hash(data: &[u8], part: Span, session: Span, tag: &[u8]) -> [u8; 32] {
+    let mut h = blake2::start();
+    feed(&mut h, &tag);
+    let a = blake2::update(&mut h, &data, session.start, session.end);
+    let b = blake2::update(&mut h, &data, part.start, part.end);
+    assert a && b;
+    mark(&h)
+}
+fn pair(index: usize) -> [u8; 2] {
+    [((index >> 8) as% u8), index as% u8]
+}
+fn group_count() -> [u8; 4] {
+    [0u8, 0, 0, 4]
+}
+fn typed_session(network: [u8; 32], id: [u8; 32], roster: [u8; 32]) -> [u8; 134] {
+    let mut s = [0u8; 134];
+    let mut at: usize = 0;
+    let tag = b"iroha.threshold-bls.session.v1\0";
+    put(&mut s, &mut at, &tag);
+    be(&mut s, &mut at, 2, 1);
+    be(&mut s, &mut at, 1, 1);
+    put(&mut s, &mut at, &network);
+    put(&mut s, &mut at, &id);
+    put(&mut s, &mut at, &roster);
+    be(&mut s, &mut at, 2, 4);
+    be(&mut s, &mut at, 2, 2);
+    assert at == s.len();
+    s
+}
+fn parameters(s: &[u8; 134], h: &[u8; 96], v: &[u8; 96]) -> Option<[u8; 32]> {
+    let tag = b"iroha.threshold-bls.adaptive-parameters.v1\0";
+    let mut message = [0u8; 256];
+    let mut at: usize = 0;
+    put(&mut message, &mut at, &tag);
+    put(&mut message, &mut at, &s);
+    let hd = b"IROHA-THRESHOLD-BLS-DKG-H_BLS12381G2_XMD:SHA-256_SSWU_RO_V1_";
+    let vd = b"IROHA-THRESHOLD-BLS-DKG-V_BLS12381G2_XMD:SHA-256_SSWU_RO_V1_";
+    if h == v
+        || bls_min_pk::hash_g2(&message, at, &hd) != Some(h)
+        || bls_min_pk::hash_g2(&message, at, &vd) != Some(v) {
+        return None;
+    }
+    let mut state = sha2::new();
+    sha2::update(&mut state, &tag);
+    sha2::update(&mut state, &s);
+    sha2::update(&mut state, &h);
+    sha2::update(&mut state, &v);
+    Some(sha2::finalize(&state))
+}
+fn geometry(
+    data: &[u8],
+    t: Span,
+    network: [u8; 32],
+    id: [u8; 32],
+    roster: [u8; 32],
+    height: u64,
+    contribution: [u8; 32],
+) -> Option<Graph> {
+    let mut r = reader(&data, t);
+    let session = field(&data, &mut r);
+    let mut h = [0u8; 96];
+    let mut v = [0u8; 96];
+    let a = extract(&data, &mut r, &mut h);
+    let b = extract(&data, &mut r, &mut v);
+    let dealers = field(&data, &mut r);
+    let recipients = field(&data, &mut r);
+    let deliveries = field(&data, &mut r);
+    let acceptances = field(&data, &mut r);
+    let qualified = field(&data, &mut r);
+    let mut event = [0u8; 32];
+    let c = extract(&data, &mut r, &mut event);
+    let finished = number(&data, &mut r, 8);
+    let finalized = match finished {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if !a
+        || !b
+        || !c
+        || !done(&r)
+        || finalized > height
+        || event == [0u8; 32]
+        || event != contribution {
+        return None;
+    }
+    let mut sr = reader(&data, session);
+    let ver = number(&data, &mut sr, 2);
+    let mut net = [0u8; 32];
+    let mut sid = net;
+    let mut attempt = net;
+    let mut order = net;
+    let d = extract(&data, &mut sr, &mut net);
+    let e = extract(&data, &mut sr, &mut sid);
+    let f = extract(&data, &mut sr, &mut attempt);
+    let generation = number(&data, &mut sr, 8);
+    let g = extract(&data, &mut sr, &mut order);
+    let n = number(&data, &mut sr, 2);
+    let k = number(&data, &mut sr, 2);
+    let mut heights = [0u64; 4];
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let value = number(&data, &mut sr, 8);
+        heights[i] = match value {
+            Some(x) => x,
+            None => {
+                return None;
+            }
+        };
+        if i > 0 && heights[i] <= heights[i - 1] {
+            return None;
+        }
+        i += 1;
+    }
+    if ver != Some(1u64)
+        || !d
+        || !e
+        || !f
+        || !g
+        || net != network
+        || sid != id
+        || attempt == [0u8; 32]
+        || generation != Some(0u64)
+        || order != roster
+        || n != Some(4u64)
+        || k != Some(2u64)
+        || !done(&sr)
+        || heights[3] > finalized {
+        return None;
+    }
+    let mut q = reader(&data, qualified);
+    let count = compact_record::count(&data, &mut q);
+    if count != 4 {
+        return None;
+    }
+    i = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let index = number(&data, &mut q, 2);
+        if index != Some((i + 1) as u64) {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&q) {
+        return None;
+    }
+    let canonical = typed_session(network, id, roster);
+    let params = match parameters(&canonical, &h, &v) {
+        Some(p) => p,
+        None => {
+            return None;
+        }
+    };
+    let mut hash = blake2::start();
+    let tag = b"iroha.global-threshold-beacon.dkg-events.v1\0";
+    feed(&mut hash, &tag);
+    let wrote = blake2::update(&mut hash, &data, session.start, session.end);
+    if !wrote {
+        return None;
+    }
+    feed(&mut hash, &h);
+    feed(&mut hash, &v);
+    let ok_recipients = extend(&mut hash, &data, recipients);
+    if !ok_recipients {
+        return None;
+    }
+    let ok_dealers = extend(&mut hash, &data, dealers);
+    if !ok_dealers {
+        return None;
+    }
+    let ok_deliveries = extend(&mut hash, &data, deliveries);
+    if !ok_deliveries {
+        return None;
+    }
+    let ok_acceptances = extend(&mut hash, &data, acceptances);
+    if !ok_acceptances {
+        return None;
+    }
+    let ok_qualified = extend(&mut hash, &data, qualified);
+    if !ok_qualified {
+        return None;
+    }
+    let mut end = [0u8; 8];
+    let mut at: usize = 0;
+    be(&mut end, &mut at, 8, finalized);
+    feed(&mut hash, &end);
+    if mark(&hash) != event {
+        return None;
+    }
+    Some(Graph {
+        session: session,
+        dealers: dealers,
+        recipients: recipients,
+        deliveries: deliveries,
+        acceptances: acceptances,
+        commitments_end: heights[1],
+        deliveries_end: heights[2],
+        acceptances_end: heights[3],
+        event: event,
+        parameters: params,
+        canonical: canonical,
+    })
+}
+fn feed(h: &mut blake2::Stream, data: &[u8]) {
+    let ok = blake2::update(&mut h, &data, 0, data.len());
+    assert ok;
+}
+fn mark(h: &blake2::Stream) -> [u8; 32] {
+    let mut hash = blake2::finish(&h);
+    hash[31] |= 1;
+    hash
+}
+
+fn seat_key(epoch: &epoch_boundary::InitialEpoch, index: usize) -> [u8; 48] {
+    let mut key = [0u8; 48];
+    if index >= 4 || epoch.key_bytes != 204 {
+        return key;
+    }
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        key[i] = epoch.keys[6 + 50 * index + i];
+        i += 1;
+    }
+    key
+}
+fn signature(data: &[u8], original: Span, key: &[u8; 48], message: &[u8], used: usize) -> bool {
+    let mut r = reader(&data, original);
+    let n = compact_record::count(&data, &mut r);
+    if n != 96 {
+        return false;
+    }
+    let mut bytes = [0u8; 96];
+    let mut i: usize = 0;
+    while i < 96
+        decreases 96 - i
+    {
+        let b = number(&data, &mut r, 1);
+        bytes[i] = match b {
+            Some(v) => v as u8,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    let dst = [1u8];
+    let suite = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_for signing messages";
+    done(&r) && bls_min_pk::verify_prefix(&key, &message, used, &bytes, &dst, &suite)
+}
+fn prefix(data: &[u8], graph: &Graph, tag: &[u8], out: &mut [u8]) -> usize {
+    let mut at: usize = 0;
+    put(&mut out, &mut at, &tag);
+    let ok = copy_span(&data, graph.session, &mut out, &mut at);
+    if ok { at } else { 0 }
+}
+fn peer_matches(data: &[u8], span: Span, key: &[u8; 48]) -> bool {
+    let mut outer = reader(&data, span);
+    let inner = field(&data, &mut outer);
+    let mut r = reader(&data, inner);
+    let len = compact_record::count(&data, &mut r);
+    let alg = number(&data, &mut r, 1);
+    if !done(&outer) || len != 49 || alg != Some(2u64) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        let b = number(&data, &mut r, 1);
+        if b != Some(key[i] as u64) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+fn contributory(key: &[u8; 32]) -> bool {
+    let scalar = [0x42u8; 32];
+    let mut shared = [0u8; 32];
+    let ok = x25519_dalek::agree(&scalar, &key, &mut shared);
+    ok && shared != [0u8; 32]
+}
+fn bytes_of(data: &[u8], span: Span, size: usize) -> bool {
+    let raw = match payload::read_bytes(&data, span.start, span.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if raw.end != span.end || raw.end - raw.start != size {
+        return false;
+    }
+    let mut i = raw.start;
+    while i < raw.end
+        decreases raw.end - i
+    {
+        if data[i] != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+// FIPS 203 encapsulation-key modulus check for the three packed polynomials.
+fn kem_key(data: &[u8], span: Span) -> bool {
+    if !bytes_of(&data, span, 1184) {
+        return false;
+    }
+    let mut i = span.start + 8;
+    let end = i + 1152;
+    while i < end
+        decreases end - i
+    {
+        let a = (data[i] as u16) | (((data[i + 1] & 15) as u16) << 8);
+        let b = ((data[i + 1] as u16) >> 4) | ((data[i + 2] as u16) << 4);
+        if a >= 3329 || b >= 3329 {
+            return false;
+        }
+        i += 3;
+    }
+    true
+}
+fn recipients(
+    data: &[u8],
+    graph: &Graph,
+    epoch: &epoch_boundary::InitialEpoch,
+) -> Option<[u8; 128]> {
+    let mut r = reader(&data, graph.recipients);
+    let n = compact_record::count(&data, &mut r);
+    if n != 4 {
+        return None;
+    }
+    let mut hashes = [0u8; 128];
+    let mut keys = hashes;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let row = field(&data, &mut r);
+        let mut k = reader(&data, row);
+        let index = number(&data, &mut k, 2);
+        let peer = field(&data, &mut k);
+        let mut x = [0u8; 32];
+        let got = extract(&data, &mut k, &mut x);
+        let kem = field(&data, &mut k);
+        let sig = field(&data, &mut k);
+        let key = seat_key(&epoch, i);
+        if !done(&k)
+            || index != Some((i + 1) as u64)
+            || !got
+            || !peer_matches(&data, peer, &key)
+            || !contributory(&x)
+            || !kem_key(&data, kem) {
+            return None;
+        }
+        let mut msg = [0u8; 2048];
+        let tag = b"iroha.global-threshold-beacon.dkg-recipient-key.v1\0";
+        let mut at = prefix(&data, &graph, &tag, &mut msg);
+        if at == 0 {
+            return None;
+        }
+        be(&mut msg, &mut at, 2, (i + 1) as u64);
+        let wrote = copy_span(&data, peer, &mut msg, &mut at);
+        if !wrote {
+            return None;
+        }
+        let start = at;
+        put(&mut msg, &mut at, &x);
+        let appended = copy_span(&data, kem, &mut msg, &mut at);
+        if !appended || !signature(&data, sig, &key, &msg, at) {
+            return None;
+        }
+        let mut hash = blake2::start();
+        let added = blake2::update(&mut hash, &msg, start, at);
+        if !added {
+            return None;
+        }
+        let fingerprint = mark(&hash);
+        store(&mut keys, i, &fingerprint);
+        let mut j: usize = 0;
+        while j < i
+            decreases i - j
+        {
+            if item(&keys, j) == fingerprint {
+                return None;
+            }
+            j += 1;
+        }
+        let domain = b"iroha.global-threshold-beacon.dkg-recipient-key-hash.v1\0";
+        let hashed = data_hash(&data, row, graph.session, &domain);
+        store(&mut hashes, i, &hashed);
+        i += 1;
+    }
+    if done(&r) { Some(hashes) } else { None }
+}
+
+fn edge(
+    data: &[u8],
+    row: Span,
+    graph: &Graph,
+    key: &[u8; 48],
+    i: usize,
+    dealer: [u8; 32],
+    binding: [u8; 32],
+    acceptance: bool,
+) -> bool {
+    let mut r = reader(&data, row);
+    let a = number(&data, &mut r, 2);
+    let b = number(&data, &mut r, 2);
+    let mut hash = [0u8; 32];
+    let mut reference = hash;
+    let got = extract(&data, &mut r, &mut hash);
+    let got_ref = extract(&data, &mut r, &mut reference);
+    let when = number(&data, &mut r, 8);
+    let height = match when {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if a != Some((i / 4 + 1) as u64)
+        || b != Some((i % 4 + 1) as u64)
+        || !got
+        || !got_ref
+        || hash != dealer
+        || reference != binding
+        || binding == [0u8; 32] {
+        return false;
+    }
+    let mut msg = [0u8; 2048];
+    let mut at: usize = 0;
+    if acceptance {
+        if height < graph.deliveries_end || height >= graph.acceptances_end {
+            return false;
+        }
+        let tag = b"iroha.global-threshold-beacon.dkg-share-acceptance.v1\0";
+        at = prefix(&data, &graph, &tag, &mut msg);
+    } else {
+        if height < graph.commitments_end || height >= graph.deliveries_end {
+            return false;
+        }
+        let tag = b"iroha.global-threshold-beacon.dkg-private-edge.v1\0";
+        at = prefix(&data, &graph, &tag, &mut msg);
+    }
+    if at == 0 {
+        return false;
+    }
+    be(&mut msg, &mut at, 2, (i / 4 + 1) as u64);
+    be(&mut msg, &mut at, 2, (i % 4 + 1) as u64);
+    put(&mut msg, &mut at, &hash);
+    put(&mut msg, &mut at, &reference);
+    be(&mut msg, &mut at, 8, height);
+    if !acceptance {
+        let mut x = [0u8; 32];
+        let got_key = extract(&data, &mut r, &mut x);
+        let cipher = field(&data, &mut r);
+        let encrypted = field(&data, &mut r);
+        if !got_key
+            || !contributory(&x)
+            || !bytes_of(&data, cipher, 1088)
+            || encrypted.end - encrypted.start != 132
+            || word(&data, Span { start: encrypted.start, end: encrypted.start + 8 }, 8)
+                != Some(124u64) {
+            return false;
+        }
+        put(&mut msg, &mut at, &x);
+        let first = copy_span(&data, cipher, &mut msg, &mut at);
+        let second = copy_span(&data, encrypted, &mut msg, &mut at);
+        if !first || !second {
+            return false;
+        }
+    }
+    let sig = field(&data, &mut r);
+    done(&r) && signature(&data, sig, &key, &msg, at)
+}
+fn graph_edges(
+    data: &[u8],
+    g: &Graph,
+    epoch: &epoch_boundary::InitialEpoch,
+    dealers: &[u8; 128],
+    recipients: &[u8; 128],
+) -> bool {
+    let mut d = reader(&data, g.deliveries);
+    let mut a = reader(&data, g.acceptances);
+    let n = compact_record::count(&data, &mut d);
+    let m = compact_record::count(&data, &mut a);
+    if n != 16 || m != 16 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        let sent = field(&data, &mut d);
+        let accepted = field(&data, &mut a);
+        let dealer = seat_key(&epoch, i / 4);
+        let recipient = seat_key(&epoch, i % 4);
+        if !d.ok
+            || !a.ok
+            || !edge(
+                &data,
+                sent,
+                &g,
+                &dealer,
+                i,
+                item(&dealers, i / 4),
+                item(&recipients, i % 4),
+                false,
+            ) {
+            return false;
+        }
+        let tag = b"iroha.global-threshold-beacon.dkg-encrypted-share-hash.v1\0";
+        let hash = data_hash(&data, sent, g.session, &tag);
+        if !edge(&data, accepted, &g, &recipient, i, item(&dealers, i / 4), hash, true) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&d) && done(&a)
+}
+fn extend(hash: &mut blake2::Stream, data: &[u8], span: Span) -> bool {
+    blake2::update(&mut hash, &data, span.start, span.end)
+}
+fn item(data: &[u8; 128], index: usize) -> [u8; 32] {
+    assert index < 4;
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[i] = data[32 * index + i];
+        i += 1;
+    }
+    out
+}
+fn store(data: &mut [u8; 128], index: usize, hash: &[u8; 32]) {
+    let mut at = index * 32;
+    put(&mut data, &mut at, &hash);
+}
+fn challenge(
+    g: &Graph,
+    index: usize,
+    c: &[u8; 96],
+    d: &[u8; 96],
+    nonce: &[u8; 96],
+) -> Option<[u8; 32]> {
+    let tag = b"iroha.threshold-bls.das-ren.dealer-pok.v1\0";
+    let version = pair(1);
+    let seat = pair(index);
+    let count = [0u8, 0, 0, 2];
+    let mut counter: u64 = 0;
+    while counter < 65536
+        decreases 65536 - counter
+    {
+        let mut suffix = [0u8; 4];
+        let mut at: usize = 0;
+        be(&mut suffix, &mut at, 4, counter);
+        let mut h = sha2::new();
+        sha2::update(&mut h, &tag);
+        sha2::update(&mut h, &version);
+        sha2::update(&mut h, &g.parameters);
+        sha2::update(&mut h, &g.canonical);
+        sha2::update(&mut h, &seat);
+        sha2::update(&mut h, &count);
+        sha2::update(&mut h, &c);
+        sha2::update(&mut h, &d);
+        sha2::update(&mut h, &nonce);
+
+        sha2::update(&mut h, &suffix);
+        let derived = sha2::finalize(&h);
+        if bls_min_pk::canonical_scalar(&derived) {
+            return Some(derived);
+        }
+        counter += 1;
+    }
+    None
+}
+fn coefficient(data: &[u8], r: &mut Reader, out: &mut [u8; 96]) -> bool {
+    let part = field(&data, &mut r);
+    let ended = payload::read_array(&data, part.start, part.end, Layout::Compact, &mut out);
+    r.ok && ended == Some(part.end)
+}
+fn dealers(
+    data: &[u8],
+    g: &Graph,
+    epoch: &epoch_boundary::InitialEpoch,
+    all: &mut [u8; 768],
+    transcript: &mut sha2::Sha256,
+) -> Option<[u8; 128]> {
+    let mut r = reader(&data, g.dealers);
+    let n = compact_record::count(&data, &mut r);
+    if n != 4 {
+        return None;
+    }
+    let mut hashes = [0u8; 128];
+    let mut i: usize = 0;
+    let mut pos: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let row = field(&data, &mut r);
+        let mut k = reader(&data, row);
+        let index = number(&data, &mut k, 2);
+        let coefficients = field(&data, &mut k);
+        let opening = field(&data, &mut k);
+        let sig = field(&data, &mut k);
+        if !r.ok || !done(&k) || index != Some((i + 1) as u64) {
+            return None;
+        }
+        let mut cs = reader(&data, coefficients);
+        let count = compact_record::count(&data, &mut cs);
+        let mut c = [0u8; 96];
+        let mut d = c;
+        let first = coefficient(&data, &mut cs, &mut c);
+        let second = coefficient(&data, &mut cs, &mut d);
+        let mut pk = reader(&data, opening);
+        let mut nonce = [0u8; 96];
+        let mut response = [0u8; 32];
+        let a = extract(&data, &mut pk, &mut nonce);
+        let b = extract(&data, &mut pk, &mut response);
+        if count != 2 || !first || !second || !done(&cs) || !a || !b || !done(&pk) {
+            return None;
+        }
+        let scalar = match challenge(&g, i + 1, &c, &d, &nonce) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !bls_min_pk::verify_g2_opening(&c, &nonce, &scalar, &response) {
+            return None;
+        }
+        let key = seat_key(&epoch, i);
+        let tag = b"iroha.global-threshold-beacon.dkg-dealer-commitment.v1\0";
+        let mut msg = [0u8; 1024];
+        let mut at = prefix(&data, &g, &tag, &mut msg);
+        if at == 0 {
+            return None;
+        }
+        let seat = pair(i + 1);
+        put(&mut msg, &mut at, &seat);
+        let wrote = copy_span(&data, coefficients, &mut msg, &mut at);
+        let appended = copy_span(&data, opening, &mut msg, &mut at);
+        if !wrote || !appended || !signature(&data, sig, &key, &msg, at) {
+            return None;
+        }
+        let domain = b"iroha.global-threshold-beacon.dkg-dealer.v1\0";
+        let hash = data_hash(&data, row, g.session, &domain);
+        store(&mut hashes, i, &hash);
+        put(&mut all, &mut pos, &c);
+        put(&mut all, &mut pos, &d);
+        sha2::update(&mut transcript, &seat);
+        sha2::update(&mut transcript, &c);
+        sha2::update(&mut transcript, &d);
+        sha2::update(&mut transcript, &nonce);
+        sha2::update(&mut transcript, &response);
+        i += 1;
+    }
+    if done(&r) { Some(hashes) } else { None }
+}
+fn shares(
+    data: &[u8],
+    part: Span,
+    g: &Graph,
+    all: &[u8; 768],
+    transcript: &mut sha2::Sha256,
+) -> bool {
+    let mut r = reader(&data, part);
+    let n = compact_record::count(&data, &mut r);
+    if n != 4 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let row = field(&data, &mut r);
+        let mut sr = reader(&data, row);
+        let index = number(&data, &mut sr, 2);
+        let mut participant = [0u8; 32];
+        let mut share = [0u8; 96];
+        let first = extract(&data, &mut sr, &mut participant);
+        let second = extract(&data, &mut sr, &mut share);
+        let seat = pair(i + 1);
+        let tag = b"iroha.threshold-bls.das-ren.participant-seat.v1\0";
+        let mut h = sha2::new();
+        sha2::update(&mut h, &tag);
+        sha2::update(&mut h, &g.canonical);
+        sha2::update(&mut h, &seat);
+        if index != Some((i + 1) as u64)
+            || !r.ok
+            || !done(&sr)
+            || !first
+            || !second
+            || sha2::finalize(&h) != participant
+            || bls_min_pk::public_polynomial(&all, 4, 2, (i + 1) as u16) != Some(share) {
+            return false;
+        }
+        sha2::update(&mut transcript, &seat);
+        sha2::update(&mut transcript, &participant);
+        sha2::update(&mut transcript, &share);
+        i += 1;
+    }
+    done(&r)
+}
+pub fn validate(
+    data: &[u8],
+    original: Span,
+    network: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+    identity: [u8; 32],
+    transcript: [u8; 32],
+) -> bool {
+    if !epoch.npos
+        || epoch.generation != 0
+        || epoch.beacon_session != [0u8; 32]
+        || epoch.beacon_transcript != [0u8; 32]
+        || epoch.key_bytes != 204
+        || identity == [0u8; 32]
+        || transcript == [0u8; 32] {
+        return false;
+    }
+    let mut record = reader(&data, original);
+    let session = field(&data, &mut record);
+    let activated = number(&data, &mut record, 1);
+    let retired = number(&data, &mut record, 1);
+    if !done(&record) || activated != Some(0u64) || retired != Some(0u64) {
+        return false;
+    }
+    let mut r = reader(&data, session);
+    let version = number(&data, &mut r, 2);
+    let mut net = [0u8; 32];
+    let mut id = net;
+    let mut roster = net;
+    let a = extract(&data, &mut r, &mut net);
+    let b = extract(&data, &mut r, &mut id);
+    let c = extract(&data, &mut r, &mut roster);
+    let n = number(&data, &mut r, 2);
+    let t = number(&data, &mut r, 2);
+    let mut group = [0u8; 96];
+    let d = extract(&data, &mut r, &mut group);
+    let public = field(&data, &mut r);
+    let graph = field(&data, &mut r);
+    let mut event = [0u8; 32];
+    let mut claimed = event;
+    let e = extract(&data, &mut r, &mut event);
+    let f = extract(&data, &mut r, &mut claimed);
+    if !done(&r)
+        || !a
+        || !b
+        || !c
+        || !d
+        || !e
+        || !f
+        || version != Some(1u64)
+        || net != network
+        || id != identity
+        || roster != epoch.beacon_roster
+        || n != Some(4u64)
+        || t != Some(2u64)
+        || claimed != transcript {
+        return false;
+    }
+    let g = match geometry(&data, graph, net, id, roster, epoch.context.height, event) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut h = sha2::new();
+    let tag = b"iroha.threshold-bls.das-ren.public-transcript.v1\0";
+    let ver = pair(1);
+    let count = group_count();
+    sha2::update(&mut h, &tag);
+    sha2::update(&mut h, &ver);
+    sha2::update(&mut h, &g.parameters);
+    sha2::update(&mut h, &event);
+    sha2::update(&mut h, &count);
+    let keys = match recipients(&data, &g, &epoch) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut all = [0u8; 768];
+    let checked = dealers(&data, &g, &epoch, &mut all, &mut h);
+    let hashes = match checked {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if bls_min_pk::public_polynomial(&all, 4, 2, 0) != Some(group) {
+        return false;
+    }
+    sha2::update(&mut h, &group);
+    let valid = shares(&data, public, &g, &all, &mut h);
+    valid && graph_edges(&data, &g, &epoch, &hashes, &keys) && sha2::finalize(&h) == transcript
+}
+
+fn boxed(data: &[u8], item: Span) -> Option<Span> {
+    let id = b"\x30iroha.consensus.threshold-key-lifecycle.apply.v1";
+    let name = b"iroha_data_model::isi::consensus_keys::ApplyThresholdKeyLifecycleCertificateV1";
+    let body = match transfer_input::typed_box(&data, item, &id, &name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let cert = field(&data, &mut r);
+    if done(&r) { Some(cert) } else { None }
+}
+pub fn lifecycle(data: &[u8], item: Span) -> bool {
+    boxed(&data, item) != None
+}
+pub fn gas() -> u64 {
+    128
+}
+fn digest(data: &[u8], span: Span) -> Option<[u8; 32]> {
+    let mut h = blake2::start();
+    let ok = blake2::update(&mut h, &data, span.start, span.end);
+    if ok { Some(mark(&h)) } else { None }
+}
+fn quorum(
+    data: &[u8],
+    span: Span,
+    epoch: &epoch_boundary::InitialEpoch,
+    msg: &[u8],
+    used: usize,
+) -> bool {
+    let mut r = reader(&data, span);
+    let n = compact_record::count(&data, &mut r);
+    if n != 3 {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut minimum: u64 = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let row = field(&data, &mut r);
+        let mut sr = reader(&data, row);
+        let index = number(&data, &mut sr, 2);
+        let seat = match index {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let sig = field(&data, &mut sr);
+        if seat < minimum || seat >= 4 || !done(&sr) {
+            return false;
+        }
+        let key = seat_key(&epoch, seat as usize);
+        if !signature(&data, sig, &key, &msg, used) {
+            return false;
+        }
+        minimum = seat + 1;
+        i += 1;
+    }
+    done(&r)
+}
+// Height zero cannot name an activation. Refuse a certificate without a
+// representable successor before either the World value or the event is built.
+fn activation_height(height: u64) -> u64
+    ensures (result == 0) == (height == u64::MAX)
+    ensures result != 0 ==> result > height && result - 1 == height
+{
+    if height == u64::MAX { 0 } else { height + 1 }
+}
+#[test]
+fn installation_and_its_event_share_the_same_successor() {
+    let first = activation_height(8);
+    let final_height = activation_height(u64::MAX - 1);
+    let absent = activation_height(u64::MAX);
+    assert first == 9 && final_height == u64::MAX && absent == 0;
+}
+pub fn public_state(data: &[u8], item: Span) -> Option<PublicState> {
+    let cert = match boxed(&data, item) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, cert);
+    let version = number(&data, &mut r, 2);
+    let action = number(&data, &mut r, 4);
+    let predecessor = number(&data, &mut r, 1);
+    let effective = number(&data, &mut r, 8);
+    let mut net = [0u8; 32];
+    let mut roster = net;
+    let mut id = net;
+    let mut transcript = net;
+    let a = extract(&data, &mut r, &mut net);
+    let b = extract(&data, &mut r, &mut roster);
+    let size = number(&data, &mut r, 2);
+    let q = number(&data, &mut r, 2);
+    let c = extract(&data, &mut r, &mut id);
+    let d = extract(&data, &mut r, &mut transcript);
+    let state = field(&data, &mut r);
+    let signatures = field(&data, &mut r);
+    if !done(&r)
+        || version != Some(1u64)
+        || action != Some(0u64)
+        || predecessor != Some(0u64)
+        || !a
+        || !b
+        || !c
+        || !d
+        || size != Some(4u64)
+        || q != Some(3u64) {
+        return None;
+    }
+    let bytes = match payload::read_bytes(&data, state.start, state.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if bytes.end != state.end || bytes.end - bytes.start > 65535 {
+        return None;
+    }
+    let name = b"iroha_core::beacon::FinalizedGlobalThresholdBeaconKeySessionRecordV1";
+    let schema = sha256::schema_hash(&name);
+    let record = match compact_record::compact_frame(&data, bytes, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let height = match effective {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let activation = activation_height(height);
+    if activation == 0 {
+        return None;
+    }
+    let mut original = reader(&data, record);
+    let session = field(&data, &mut original);
+    let active = number(&data, &mut original, 1);
+    let retired = number(&data, &mut original, 1);
+    if !done(&original) || active != Some(0u64) || retired != Some(0u64) {
+        return None;
+    }
+    Some(PublicState {
+        identity: id,
+        transcript: transcript,
+        activation: activation,
+        height: height,
+        network: net,
+        roster: roster,
+        signatures: signatures,
+        bytes: bytes,
+        record: record,
+    })
+}
+pub fn admit(
+    data: &[u8],
+    item: Span,
+    network: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+) -> Option<Installation> {
+    let height = epoch.context.height;
+    if height == u64::MAX
+        || height < epoch.first_height
+        || height > epoch.last_height
+        || epoch.key_bytes != 204 {
+        return None;
+    }
+
+    let state = match public_state(&data, item) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if state.network != network || state.roster != epoch.beacon_roster || state.height != height {
+        return None;
+    }
+    let bytes = state.bytes;
+    let record = state.record;
+    let id = state.identity;
+    let transcript = state.transcript;
+    let roster = state.roster;
+    let signatures = state.signatures;
+    let hash = match digest(&data, bytes) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut msg = [0u8; 256];
+    let mut at: usize = 0;
+    let domain = b"iroha.consensus.threshold-key-lifecycle.qc.v1\0";
+    put(&mut msg, &mut at, &domain);
+    be(&mut msg, &mut at, 2, 1);
+    be(&mut msg, &mut at, 1, 1);
+    be(&mut msg, &mut at, 1, 0);
+    be(&mut msg, &mut at, 8, height);
+    put(&mut msg, &mut at, &network);
+    put(&mut msg, &mut at, &roster);
+    be(&mut msg, &mut at, 2, 4);
+    be(&mut msg, &mut at, 2, 3);
+    put(&mut msg, &mut at, &id);
+    put(&mut msg, &mut at, &transcript);
+    be(&mut msg, &mut at, 8, (bytes.end - bytes.start) as u64);
+    put(&mut msg, &mut at, &hash);
+    if !quorum(&data, signatures, &epoch, &msg, at)
+        || !validate(&data, record, network, &epoch, id, transcript) {
+        return None;
+    }
+    let binding = match digest(&data, item) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Installation { identity: id, height: height, digest: binding, item: item, record: record })
+}
+pub fn matches(data: &[u8], item: Span, permit: &Installation) -> bool {
+    item == permit.item && digest(&data, item) == Some(permit.digest)
+}
+pub fn activated(data: &[u8], permit: &Installation, out: &mut [u8]) -> Option<usize> {
+    if !matches(&data, permit.item, &permit) {
+        return None;
+    }
+    let n = retain(&data, permit.record, activation_height(permit.height), &mut out);
+    n
+}
+
+pub fn recover(
+    data: &[u8],
+    item: Span,
+    height: u64,
+    out: &mut [u8],
+    identity: &mut [u8; 32],
+) -> usize {
+    let state = match public_state(&data, item) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    if state.height != height {
+        return 0;
+    }
+    let n = retain(&data, state.record, state.activation, &mut out);
+    match n {
+        Some(v) => {
+            identity = state.identity;
+            v
+        },
+        None => 0,
+    }
+}
+fn retain(data: &[u8], record: Span, activation: u64, out: &mut [u8]) -> Option<usize> {
+    // The admitted record ends in two one-byte None fields. Retain the exact session field.
+    let original = Span { start: record.start, end: record.end - 4 };
+    let size = original.end - original.start + 13;
+    if size > out.len() {
+        return None;
+    }
+    let mut pos: usize = 0;
+    let wrote = copy_span(&data, original, &mut out, &mut pos);
+    assert wrote;
+    let prefix = [10u8, 1, 8];
+    put(&mut out, &mut pos, &prefix);
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[pos + i] = (activation >> ((i * 8) as u32)) as% u8;
+        i += 1;
+    }
+    out[pos + 8] = 1;
+    out[pos + 9] = 0;
+    Some(size)
+}
+
+pub fn session_id(permit: &Installation) -> [u8; 32] {
+    permit.identity
+}
+pub fn installed_at(permit: &Installation) -> u64 {
+    permit.height
+}

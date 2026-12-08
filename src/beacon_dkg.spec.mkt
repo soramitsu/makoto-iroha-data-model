@@ -1,0 +1,68 @@
+use payload::Span;
+/// Verify the complete first four-seat, two-share Global adaptive DKG under its authenticated
+/// generation-zero ready slot. The ordinary compact session record is still unactivated.
+/// The caller separately checks the lifecycle certificate and absence of any predecessor key.
+pub fn validate(
+    data: &[u8],
+    original: Span,
+    network: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+    identity: [u8; 32],
+    transcript: [u8; 32],
+) -> bool;
+
+/// A verified first installation binds the exact typed instruction, the authenticated
+/// signing roster and the original unactivated record. The ledger still has to prove
+/// absence at both the singleton active key and the session id in the parent World.
+#[derive(Copy)]
+pub struct Installation {
+    identity: [u8; 32],
+    height: u64,
+    digest: [u8; 32],
+    item: Span,
+    record: Span,
+}
+
+/// Structural recognition for metering and output encoding only. Never authorizes execution.
+pub fn lifecycle(data: &[u8], item: Span) -> bool;
+/// Stock meter_instruction falls through to BASE_CUSTOM for this instruction.
+pub fn gas() -> u64;
+/// Require one exact, ordered quorum of the scheduled validators over the V1
+/// certificate, including its original framed public state and bootstrap predecessor.
+pub fn admit(
+    data: &[u8],
+    item: Span,
+    network: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+) -> Option<Installation>;
+pub fn matches(data: &[u8], item: Span, permit: &Installation) -> bool;
+/// Reproduce the retained bare record from the verified bytes. Bootstrap activation
+/// starts at the following height. A short destination or changed source leaves out intact.
+pub fn activated(data: &[u8], permit: &Installation, out: &mut [u8]) -> Option<usize>;
+
+pub fn session_id(permit: &Installation) -> [u8; 32];
+pub fn installed_at(permit: &Installation) -> u64;
+
+/// Structural fields used by event encoding and recovery. This is not execution authority.
+#[derive(Copy)]
+pub struct PublicState {
+    pub identity: [u8; 32],
+    pub transcript: [u8; 32],
+    pub activation: u64,
+    height: u64,
+    network: [u8; 32],
+    roster: [u8; 32],
+    signatures: Span,
+    bytes: Span,
+    record: Span,
+}
+pub fn public_state(data: &[u8], item: Span) -> Option<PublicState>;
+/// Recover candidate original bytes only. An archive reader authenticates the rebuilt
+/// active pointer and record against the retained World before consuming either.
+pub fn recover(
+    data: &[u8],
+    item: Span,
+    height: u64,
+    out: &mut [u8],
+    identity: &mut [u8; 32],
+) -> usize;

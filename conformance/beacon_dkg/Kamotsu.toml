@@ -1,0 +1,10 @@
+[package]
+name="verify_beacon_dkg"
+version="0.1.0"
+edition="2027"
+[toolchain]
+makoto="0.1.0"
+[capabilities]
+io=true
+[dependencies]
+iroha_data_model={path="../.."}

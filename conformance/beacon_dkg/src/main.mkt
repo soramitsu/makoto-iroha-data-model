@@ -1,0 +1,118 @@
+fn read(out: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= out.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = match read_byte() {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        i += 1;
+    }
+}
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut d = [0u8; 32];
+    read(&mut d, 32);
+    d
+}
+fn word() -> u64
+    uses io
+{
+    let mut d = [0u8; 8];
+    read(&mut d, 8);
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        n |= (d[i] as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    n
+}
+fn main() -> u8
+    uses io
+{
+    let network = digest();
+    let identity = digest();
+    let transcript = digest();
+    let instance = digest();
+    let height = word();
+    let size = word() as usize;
+    let mut epoch_original = [0u8; 8192];
+    read(&mut epoch_original, size);
+    let current = match epoch_boundary::admitted_epoch(
+        &epoch_original,
+        payload::Span { start: 0, end: size },
+        instance,
+        network,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let n = word() as usize;
+    let mut data = [0u8; 65535];
+    read(&mut data, n);
+    let framed = word();
+    if framed != 0 {
+        let item = payload::Span { start: 0, end: n };
+        let permit = match beacon_dkg::admit(&data, item, network, &current) {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        let mut out = [0u8; 65535];
+        let mut tiny = [19u8; 1];
+        let small = beacon_dkg::activated(&data, &permit, &mut tiny);
+        if small != None
+            || tiny[0] != 19
+            || beacon_dkg::session_id(&permit) != identity
+            || beacon_dkg::installed_at(&permit) != height
+            || !beacon_dkg::matches(&data, item, &permit) {
+            return 2;
+        }
+        let size = beacon_dkg::activated(&data, &permit, &mut out);
+        if size != Some(framed as usize) {
+            return 2;
+        }
+        let mut i: usize = 0;
+        while i < framed as usize
+            decreases (framed as usize) - i
+        {
+            if read_byte() != Some(out[i]) {
+                return 2;
+            }
+            i += 1;
+        }
+        data[n - 1] ^= 1;
+        let changed = beacon_dkg::activated(&data, &permit, &mut out);
+        if changed != None {
+            return 2;
+        }
+        return 0;
+    }
+    if beacon_dkg::validate(
+        &data,
+        payload::Span { start: 0, end: n },
+        network,
+        &current,
+        identity,
+        transcript,
+    ) {
+        0
+    } else {
+        1
+    }
+}
