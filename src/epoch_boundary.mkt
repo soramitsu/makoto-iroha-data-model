@@ -376,11 +376,12 @@ fn auth_id(a: &Authorization) -> [u8; 32] {
 #[derive(Copy)]
 struct Epoch {
     authority: Authorization,
+    seed: [u8; 32],
     layout: Span,
     roster: Span,
 }
 
-fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
+fn epoch(d: &[u8], s: Span, genesis: bool) -> Option<Epoch> {
     let mut r = read(s);
     let layout = field(&d, &mut r);
     let version = number(&d, &mut r, 2);
@@ -389,7 +390,7 @@ fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
     let auth = field(&d, &mut r);
     let roster = field(&d, &mut r);
     let seed = hash(&d, &mut r);
-    if !done(&r) || version != 1 || mode != 1 || seed == [0u8; 32] {
+    if !done(&r) || version != 1 || (mode != 1 && !(genesis && mode == 0)) || seed == [0u8; 32] {
         return None;
     }
     let a = match authorization(&d, auth) {
@@ -401,7 +402,7 @@ fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
     if a.network != net {
         return None;
     }
-    Some(Epoch { authority: a, layout: layout, roster: roster })
+    Some(Epoch { authority: a, seed: seed, layout: layout, roster: roster })
 }
 
 fn related(d: &[u8], a: &Epoch, b: &Epoch) -> bool {
@@ -602,7 +603,7 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         || context_hash(&d, current) != Some(parent) {
         return None;
     }
-    let a = match epoch(&d, current) {
+    let a = match epoch(&d, current, false) {
         Some(v) => v,
         None => {
             return None;
@@ -613,7 +614,7 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         || !same_bytes(&x, 16, &a.authority.network) {
         return None;
     }
-    let n = match epoch(&d, next) {
+    let n = match epoch(&d, next, false) {
         Some(v) => v,
         None => {
             return None;
@@ -734,4 +735,78 @@ pub fn successor(
         Some(body) => project(&preimage, body, incumbent, &preimage),
         None => None,
     }
+}
+
+pub fn initial_epoch(
+    data: &[u8],
+    span: Span,
+    instance: [u8; 32],
+    network: [u8; 32],
+) -> Option<InitialEpoch> {
+    if span.start > span.end || span.end > data.len() {
+        return None;
+    }
+    let e = match epoch(&data, span, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if e.authority.network != network || e.authority.decision != 0 || e.authority.last < 3 {
+        return None;
+    }
+    let mut l = read(e.layout);
+    let codec = number(&data, &mut l, 4);
+    let chunk = number(&data, &mut l, 4);
+    let shards = number(&data, &mut l, 2);
+    let parity = number(&data, &mut l, 2);
+    let maximum = number(&data, &mut l, 8);
+    let count = number(&data, &mut l, 4);
+    let layout = da_manifest::DaLayout {
+        chunk_size: chunk as usize,
+        data_shards: shards as usize,
+        parity_shards: parity as usize,
+        max_payload: maximum as usize,
+        max_chunks: count as usize,
+    };
+    if !done(&l)
+        || codec != 0
+        || maximum > 16777216
+        || da_manifest::geometry(layout.max_payload, layout) == None {
+        return None;
+    }
+    let id = match context_hash(&data, span) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let m = match roster(&data, &e) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let context = Context { instance: instance, epoch: 0, epoch_context: id, height: 2 };
+    let key_bytes = 4 + 50 * m.count;
+    let admitted = match qc_wire::prepare_roster(
+        context,
+        &m.keys,
+        key_bytes,
+        &m.proofs,
+        96 * m.count,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(InitialEpoch {
+        context: context,
+        admitted: admitted,
+        keys: m.keys,
+        key_bytes: key_bytes,
+        layout: layout,
+        leader_seed: e.seed,
+    })
 }

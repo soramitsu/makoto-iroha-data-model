@@ -40,3 +40,22 @@ pub fn authenticated_body(
     height: u64,
     result_hash: &[u8; 32],
 ) -> Option<Span>;
+
+/// Generation-zero authority decoded from a canonical bare ValidatorEpochContextV1.
+/// The caller authenticates its assignment to height two under the retained parent World.
+#[derive(Copy)]
+pub struct InitialEpoch {
+    pub context: Context,
+    pub admitted: qc_wire::AdmittedRoster,
+    pub keys: [u8; 1554],
+    pub key_bytes: usize,
+    pub layout: da_manifest::DaLayout,
+    pub leader_seed: [u8; 32],
+}
+
+pub fn initial_epoch(
+    data: &[u8],
+    span: Span,
+    instance: [u8; 32],
+    network: [u8; 32],
+) -> Option<InitialEpoch>;
