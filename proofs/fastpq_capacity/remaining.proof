@@ -1,0 +1,39 @@
+-- @goal fastpq_capacity::remaining#s2.div_zero.1 sha256:ccddee52f8cf3847ff1660ca8d0e56d8294fbeef2adf26c199897322fc0c3113
+intros
+subst_vars
+simp_all
+
+-- @goal fastpq_capacity::remaining#s8.postcondition.1 sha256:30eef518e5f52b621d93e68a41c02fa5bdce816c59d587b066659bbbe9c7418c
+intro room cost units t0 t2 t3 t1 t11 t12 t4 hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
+by_cases hz : cost = 0
+· simp_all
+· have ht : t0 = true := by simp [h4, hz]
+  have hlt : room / cost < units := by simpa [ht, h6 ht, h8 ht, h9 ht, h11 ht] using h13
+  have hp : 0 < cost := by omega
+  subst t4
+  simpa [Int.mul_comm] using (Int.ediv_lt_iff_lt_mul hp).mp hlt
+
+-- @goal fastpq_capacity::remaining#s9.overflow.1 sha256:29d328e0b86320dbfca963cf1fe0cbd21fac6d73f453a391731d742cf79fb449
+intro room cost units t0 t2 t3 t1 t11 t12 hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
+by_cases hz : cost = 0
+· simp [hz]
+· have ht : t0 = true := by simp [h4, hz]
+  have hle : units ≤ room / cost := by simpa [ht, h6 ht, h8 ht, h9 ht, h11 ht] using h13
+  have hp : 0 < cost := by omega
+  have paid : cost * units ≤ room := by simpa [Int.mul_comm] using (Int.le_ediv_iff_mul_le hp).mp hle
+  exact ⟨Int.mul_nonneg hc.1 hu.1, Int.le_trans paid hr.2⟩
+
+-- @goal fastpq_capacity::remaining#s10.overflow.1 sha256:3334eb8f573c6bc4a8c8ed6490bf1b881dd405c0172b436316814a7751e5dee5
+intro room cost units t0 t2 t3 t1 t11 t12 prod hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
+by_cases hz : cost = 0
+· simpa [h14, hz] using hr
+· have ht : t0 = true := by simp [h4, hz]
+  have hle : units ≤ room / cost := by simpa [ht, h6 ht, h8 ht, h9 ht, h11 ht] using h13
+  have hp : 0 < cost := by omega
+  have paid : prod ≤ room := by simpa [h14, Int.mul_comm] using (Int.le_ediv_iff_mul_le hp).mp hle
+  omega
+
+-- @goal fastpq_capacity::remaining#s12.postcondition.1 sha256:db08651f43569e3b64dd6c162c86b68aeee87084d4a796156c807be57a7601ef
+intros
+subst_vars
+simp

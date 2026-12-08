@@ -1,0 +1,169 @@
+use compact_record::Reader;
+
+pub fn remaining(room: u64, cost: u64, units: u64) -> Option<u64> {
+    if cost != 0 && units > room / cost {
+        return None;
+    }
+    Some(room - cost * units)
+}
+
+fn word(data: &[u8], r: &mut Reader, width: usize) -> u64 {
+    let part = compact_record::field(&data, &mut r);
+    match compact_record::word(&data, part, width) {
+        Some(v) => v,
+        None => {
+            r.ok = false;
+            0
+        }
+    }
+}
+
+fn minimum(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+#[derive(Copy)]
+struct Terminal {
+    count: u64,
+    pipeline: u64,
+    time: u64,
+}
+
+fn terminal(data: &[u8], span: Span) -> Option<Terminal> {
+    let mut r = compact_record::reader(&data, span);
+    let rows = word(&data, &mut r, 4);
+    let single = word(&data, &mut r, 8);
+    let bytes = word(&data, &mut r, 8);
+    let wire = word(&data, &mut r, 8);
+    let pipeline = word(&data, &mut r, 4);
+    let time_triggers = word(&data, &mut r, 4);
+    let time = word(&data, &mut r, 4);
+    // Canonical complete terminal frames at the maximum V1 Name length, in
+    // Network, Pipeline and Time order. The native conformance probe verifies
+    // these encoded extents, including the larger of both Pipeline variants.
+    let network_row = 135u64;
+    let pipeline_row = 781u64;
+    let time_row = 791u64;
+    if !compact_record::done(&r)
+        || single > bytes
+        || bytes > wire
+        || wire > 268435456
+        || rows == 0
+        || single < time_row
+        || time_triggers == 0
+        || time == 0 {
+        return None;
+    }
+    let base_rows = pipeline + time;
+    let base_bytes = pipeline * pipeline_row + time * time_row;
+    if rows < base_rows || bytes < base_bytes {
+        return None;
+    }
+    let count = minimum(
+        (rows - base_rows) / (1 + pipeline),
+        (bytes - base_bytes) / (network_row + pipeline * pipeline_row),
+    );
+    if count == 0 {
+        return None;
+    }
+    Some(Terminal { count: count, pipeline: pipeline, time: time })
+}
+
+fn dimensions(data: &[u8], span: Span, single: bool) -> Option<[u64; 6]> {
+    let mut r = compact_record::reader(&data, span);
+    let mut limits = [0u64; 6];
+    let mut i: usize = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        let width = if i < 3 { 4usize } else { 8usize };
+        let bound = word(&data, &mut r, width);
+        if bound == 0 {
+            return None;
+        }
+        limits[i] = bound;
+        i += 1;
+    }
+    if !compact_record::done(&r)
+        || limits[1] > limits[2]
+        || limits[4] > limits[5]
+        || (single && (limits[0] != 1 || limits[2] > 2147483647 || limits[4] != limits[5])) {
+        return None;
+    }
+    Some(limits)
+}
+
+pub fn network_limit(data: &[u8], output: Span, source: Span) -> Option<u32> {
+    let plan = match terminal(&data, output) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&data, source);
+    let entry = compact_record::field(&data, &mut r);
+    let total = compact_record::field(&data, &mut r);
+    let maintenance = word(&data, &mut r, 4);
+    let required = compact_record::field(&data, &mut r);
+    let mut reserve = compact_record::reader(&data, required);
+    let slots = word(&data, &mut reserve, 4);
+    let per_slot = compact_record::field(&data, &mut reserve);
+    if !compact_record::done(&r)
+        || !compact_record::done(&reserve)
+        || maintenance == 0
+        || slots == 0
+        || plan.pipeline + plan.time > u32::MAX as u64
+        || plan.pipeline == u32::MAX as u64 {
+        return None;
+    }
+    let intrinsic = match dimensions(&data, entry, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let block = match dimensions(&data, total, false) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mandatory = match dimensions(&data, per_slot, true) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut cap = plan.count;
+    let mut i: usize = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        let unit = intrinsic[i];
+        if unit > block[i] || mandatory[i] > unit {
+            return None;
+        }
+        if i != 4 {
+            let left = match remaining(block[i], mandatory[i], slots) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let room = match remaining(left, unit, plan.pipeline + plan.time + maintenance) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let invocations = 1 + plan.pipeline;
+            let bound = if i < 3 { u32::MAX as u64 } else { u64::MAX };
+            if unit > bound / invocations {
+                return None;
+            }
+            cap = minimum(cap, room / (unit * invocations));
+        }
+        i += 1;
+    }
+    Some(cap as u32)
+}

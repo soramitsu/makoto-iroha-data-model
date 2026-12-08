@@ -1,0 +1,41 @@
+fn main() -> u8
+    uses io
+{
+    let cut = match read_byte() {
+        Some(v) => v as usize,
+        None => {
+            return 12;
+        }
+    };
+    let mut wire = [0u8; 512];
+    let mut n: usize = 0;
+    let mut byte = read_byte();
+    while n < wire.len() && byte != None
+        decreases wire.len() - n
+    {
+        match byte {
+            Some(b) => {
+                wire[n] = b;
+            }
+            None => {
+                return 12;
+            }
+        }
+        n += 1;
+        byte = read_byte();
+    }
+    if byte != None || cut > n {
+        return 12;
+    }
+    match fastpq_capacity::network_limit(
+        &wire,
+        payload::Span { start: 0, end: cut },
+        payload::Span { start: cut, end: n },
+    ) {
+        Some(v) => {
+            print_uint(v as u64);
+            0
+        }
+        None => 1,
+    }
+}

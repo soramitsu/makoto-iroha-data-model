@@ -1,0 +1,22 @@
+use payload::Span;
+
+/// Remaining capacity after paying for identical reservations. All operands denote
+/// natural counts, including a product larger than any representable machine word.
+pub fn remaining(room: u64, cost: u64, units: u64) -> Option<u64>
+    ensures match result {
+        Some(left) => left as int + cost as int * units as int == room as int,
+        None => cost as int * units as int > room as int,
+    };
+
+/// Maximum count of Network inputs funded by the full conservative terminal plan
+/// and all six FASTPQ source dimensions in authenticated compact BlockParameters.
+/// Per-statement bytes take a maximum across entries. The other five dimensions
+/// add disjoint Network, Pipeline, Time, maintenance, and mandatory reservations.
+/// Malformed fields and infeasible internal reserves return None. A valid source
+/// envelope may have room for zero more Network inputs.
+pub fn network_limit(data: &[u8], output: Span, source: Span) -> Option<u32>;
+
+example remaining(8, 4, 2) == Some(0u64);
+example remaining(8, 4, 3) == None;
+example remaining(u64::MAX, 0, u64::MAX) == Some(u64::MAX);
+example remaining(u64::MAX, u64::MAX, 2) == None;
