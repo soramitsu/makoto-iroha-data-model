@@ -16,7 +16,10 @@ def main():
     parser.add_argument("--core", required=True, type=Path, help="iroha_core rlib built with dev-tools,iroha-core-tests")
     parser.add_argument("--kamotsu", required=True, type=Path)
     parser.add_argument("--capture-dir", type=Path, help="read existing certified genesis and contiguous successor wires")
+    parser.add_argument("--fresh", action="store_true", help="use certified Kura blocks from the elected fresh chain")
     args = parser.parse_args()
+    if args.fresh and args.capture_dir is None:
+        parser.error("--fresh requires --capture-dir")
     compile_reference = runpy.run_path(HERE.parent / "proposal_admission/compare.py")["compile_reference"]
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
     with tempfile.TemporaryDirectory(prefix="iroha-committed-membership-") as tmp:
@@ -27,11 +30,13 @@ def main():
         if args.capture_dir is None:
             subprocess.run([rust, corpus], check=True)
         else:
-            cuts = subprocess.check_output([rust, corpus, "--capture-dir", args.capture_dir.resolve()], text=True)
+            kind = "--fresh-dir" if args.fresh else "--capture-dir"
+            cuts = subprocess.check_output([rust, corpus, kind, args.capture_dir.resolve()], text=True)
+            prefix = "fresh-height-" if args.fresh else "height-"
             for line in cuts.splitlines():
                 height, root, inputs = line.split("\t")
                 if int(height) >= 2:
-                    folder = args.capture_dir if height == "2" else args.capture_dir / f"height-{height}"
+                    folder = args.capture_dir if height == "2" else args.capture_dir / f"{prefix}{height}"
                     expected = json.loads((folder / "execution.json").read_text())["input_hashes"]
                     assert (inputs.split(",") if inputs else []) == expected, height
                 print(f"H{height} {root} {inputs}")

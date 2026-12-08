@@ -32,3 +32,8 @@ pub fn ordinary(
     hashes: &mut [u8],
     routed: bool,
 ) -> bool;
+
+/// Sort the initialized 32-byte intent hashes by their original bytes and reject
+/// duplicates. Use the same insertion order to build and to reconstruct the
+/// ordinary local membership arena. Unused workspace is preserved.
+pub fn order_unique(hashes: &mut [u8], count: usize) -> bool;

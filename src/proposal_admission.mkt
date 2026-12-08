@@ -193,7 +193,10 @@ fn sift(hashes: &mut [u8], start: usize, end: usize) {
     }
 }
 
-fn unique(hashes: &mut [u8], count: usize) -> bool {
+pub fn order_unique(hashes: &mut [u8], count: usize) -> bool {
+    if count > hashes.len() / 32 {
+        return false;
+    }
     let mut i = count / 2;
     while i > 0
         decreases i
@@ -287,7 +290,7 @@ pub fn ordinary(
     if !compact_record::done(&r) || !compact_record::done(&routes) {
         return false;
     }
-    let distinct = unique(&mut hashes, count);
+    let distinct = order_unique(&mut hashes, count);
     distinct
 }
 
@@ -310,9 +313,9 @@ fn membership_sorts_whole_hashes_and_refuses_nonadjacent_duplicates() {
     h[95] = 3;
     h[127] = 2;
     h[159] = 5;
-    let ok = unique(&mut h, 5);
+    let ok = order_unique(&mut h, 5);
     assert ok && h[31] == 1 && h[63] == 2 && h[95] == 3 && h[127] == 4 && h[159] == 5;
     h[159] = 2;
-    let duplicate = unique(&mut h, 5);
+    let duplicate = order_unique(&mut h, 5);
     assert !duplicate;
 }

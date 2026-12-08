@@ -160,6 +160,12 @@ fn main() -> u8
             if truncated != None || wrong_height != None || wrong_block != None {
                 return 10;
             }
+            let mut sorted = [0u8; 4096];
+            let read_sorted = fill(&mut sorted, count * 32);
+            let ordered = proposal_admission::order_unique(&mut found, count);
+            if !read_sorted || !ordered || found != sorted {
+                return 11;
+            }
             if staged.status != Status::Ready {
                 return 4;
             }

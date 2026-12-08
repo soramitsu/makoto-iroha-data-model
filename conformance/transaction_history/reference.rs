@@ -71,6 +71,11 @@ impl History {
             self.output.write_all(decoded.hash().as_ref())?;
             self.output.write_all(&(wire.len() as u64).to_le_bytes())?;
             self.output.write_all(&wire)?;
+            let mut sorted = hashes.to_vec();
+            sorted.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+            for digest in sorted {
+                self.output.write_all(digest.as_ref())?;
+            }
         }
         Ok(())
     }
@@ -87,7 +92,7 @@ fn history(path: &Path, network: &[u8], genesis: &[u8]) -> Result<History> {
     })
 }
 
-fn capture(output: &Path, dir: &Path) -> Result<()> {
+fn capture(output: &Path, dir: &Path, fresh: bool) -> Result<()> {
     iroha_data_model::isi::set_instruction_registry(
         iroha_data_model::instruction_registry::default(),
     );
@@ -95,6 +100,7 @@ fn capture(output: &Path, dir: &Path) -> Result<()> {
     let initial = decode_framed_signed_block(&genesis)?;
     let mut hist = history(output, initial.hash().as_ref(), &genesis)?;
     // A complete capture contains H2 at the top and subsequent cuts in height-N/.
+    let prefix = if fresh { "fresh-height-" } else { "height-" };
     let mut last: u64 = 2;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -102,7 +108,7 @@ fn capture(output: &Path, dir: &Path) -> Result<()> {
             if let Some(n) = entry
                 .file_name()
                 .to_str()
-                .and_then(|s| s.strip_prefix("height-"))
+                .and_then(|s| s.strip_prefix(prefix))
                 .and_then(|s| s.parse::<u64>().ok())
             {
                 last = last.max(n);
@@ -113,6 +119,13 @@ fn capture(output: &Path, dir: &Path) -> Result<()> {
     for h in 1..=last {
         let block = if h == 1 {
             initial.clone()
+        } else if fresh {
+            let path = if h == 2 {
+                dir.join("fresh-proposal/certified.wire")
+            } else {
+                dir.join(format!("{prefix}{h}/{h}.wire"))
+            };
+            decode_framed_signed_block(&fs::read(path)?)?
         } else {
             let folder = if h == 2 {
                 dir.to_owned()
@@ -141,12 +154,13 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(args.next().ok_or("expected vector file")?);
     if let Some(flag) = args.next() {
-        if flag != "--capture-dir" {
-            return Err("expected --capture-dir".into());
+        if flag != "--capture-dir" && flag != "--fresh-dir" {
+            return Err("expected --capture-dir or --fresh-dir".into());
         }
         return capture(
             &path,
             &PathBuf::from(args.next().ok_or("expected captured block directory")?),
+            flag == "--fresh-dir",
         );
     }
     let key = KeyPair::from_seed(vec![42; 32], Algorithm::Ed25519);
