@@ -57,3 +57,22 @@ pub fn verify_transfer_receipts(
     keys: &[u8],
     verdicts: &mut [u8],
 ) -> Option<Execution>;
+
+/// Open the World root and incumbent epoch from one locally derived, unframed R
+/// original. The caller verifies the parent CommitQC and independently supplies the
+/// Global network, height and R digest. Active SCCP, beacon or boundary controls refuse.
+#[derive(Copy)]
+pub struct OrdinaryWorld {
+    pub root: [u8; 32],
+    pub epoch: payload::Span,
+    pub next_parameters: payload::Span,
+    pub following_parameters: payload::Span,
+}
+
+pub fn ordinary_world(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+) -> Option<OrdinaryWorld>;

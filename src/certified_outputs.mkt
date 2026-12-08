@@ -16,6 +16,8 @@ struct Leaves {
 
 #[derive(Copy)]
 struct Commitment {
+    schedule: Span,
+    beacon: Span,
     world: [u8; 32],
     size: u64,
     digest: [u8; 32],
@@ -159,6 +161,8 @@ fn commitment(data: &[u8], span: Span, height: u64, expected: &[u8; 32]) -> Opti
         return None;
     }
     Some(Commitment {
+        schedule: schedule,
+        beacon: beacon,
         world: root,
         size: size,
         digest: digest,
@@ -759,4 +763,81 @@ fn delegated_shortfalls_require_explicit_holder_and_signer_membership() {
     let outside = selected(&keys, 2, unrelated);
     let truncated = selected(&keys, 1, delegate);
     assert direct && delegated && !outside && !truncated;
+}
+
+fn ready_parameters(data: &[u8], slot: Span, height: u64) -> Option<Span> {
+    let tag = match payload::read_tag(&data, slot.start, slot.end, Layout::Compact) {
+        Some(t) => t,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 0 {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: tag.next, end: slot.end });
+    let position = field(&data, &mut r);
+    let params = field(&data, &mut r);
+    if !done(&r) || word(&data, position, 8) != Some(height) || params.end - params.start != 50 {
+        return None;
+    }
+    Some(params)
+}
+
+pub fn ordinary_world(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+) -> Option<OrdinaryWorld> {
+    if height > u64::MAX - 2 || used < 261 || used > preimage.len() || preimage[64] != 0 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if preimage[16 + i] != network[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let c = match commitment(&preimage, Span { start: 0, end: used }, height, &result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut s = reader(&preimage, c.schedule);
+    let h = field(&preimage, &mut s);
+    let epoch = field(&preimage, &mut s);
+    let boundary = field(&preimage, &mut s);
+    let a = field(&preimage, &mut s);
+    let b = field(&preimage, &mut s);
+    if !done(&s)
+        || word(&preimage, h, 8) != Some(height)
+        || epoch.start == epoch.end
+        || word(&preimage, boundary, 1) != Some(0)
+        || word(&preimage, c.beacon, 1) != Some(0) {
+        return None;
+    }
+    let next_params = match ready_parameters(&preimage, a, height + 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let following_params = match ready_parameters(&preimage, b, height + 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(OrdinaryWorld {
+        root: c.world,
+        epoch: epoch,
+        next_parameters: next_params,
+        following_parameters: following_params,
+    })
 }

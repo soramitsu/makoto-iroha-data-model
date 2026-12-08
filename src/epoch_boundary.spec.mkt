@@ -45,6 +45,7 @@ pub fn authenticated_body(
 /// The caller authenticates its assignment to height two under the retained parent World.
 #[derive(Copy)]
 pub struct InitialEpoch {
+    pub last_height: u64,
     pub context: Context,
     pub admitted: qc_wire::AdmittedRoster,
     pub keys: [u8; 1554],

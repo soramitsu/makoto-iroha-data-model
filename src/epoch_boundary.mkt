@@ -802,6 +802,7 @@ pub fn initial_epoch(
         }
     };
     Some(InitialEpoch {
+        last_height: e.authority.last,
         context: context,
         admitted: admitted,
         keys: m.keys,
