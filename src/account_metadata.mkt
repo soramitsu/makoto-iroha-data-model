@@ -1,0 +1,209 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use payload::Layout;
+
+fn string(data: &[u8], span: Span) -> Option<Span> {
+    let s = match payload::read_string(&data, span.start, span.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if s.end == span.end { Some(s) } else { None }
+}
+
+fn same(data: &[u8], s: Span, literal: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != literal.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < literal.len()
+        decreases literal.len() - i
+    {
+        if data[s.start + i] != literal[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn scalar(data: &[u8], s: Span) -> bool {
+    if s.start >= s.end || s.end > data.len() || s.end - s.start > 1024 {
+        return false;
+    }
+    let no = b"false";
+    let yes = b"true";
+    let none = b"null";
+    if same(&data, s, &no) || same(&data, s, &yes) || same(&data, s, &none) {
+        return true;
+    }
+    if data[s.start] == 34 {
+        if s.end - s.start < 2 || data[s.end - 1] != 34 {
+            return false;
+        }
+        let mut i = s.start + 1;
+        while i < s.end - 1
+            decreases s.end - i
+        {
+            let c = data[i];
+            if c < 32 || c > 126 || c == 34 || c == 92 {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    let mut i = s.start;
+    let negative = data[i] == 45;
+    if negative {
+        i += 1;
+    }
+    if i == s.end || (data[i] == 48 && (negative || s.end - i != 1)) {
+        return false;
+    }
+    let mut value = 0u64;
+    while i < s.end
+        decreases s.end - i
+    {
+        let c = data[i];
+        if c < 48 || c > 57 {
+            return false;
+        }
+        let digit = (c - 48) as u64;
+        if value > (u64::MAX - digit) / 10 {
+            return false;
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    !negative || value <= 9223372036854775808u64
+}
+
+fn key_kind(data: &[u8], name: Span) -> Option<bool> {
+    let s = match string(&data, name) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if s.start == s.end || s.end - s.start > 128 {
+        return None;
+    }
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        let c = data[i];
+        if !(c >= 65 && c <= 90
+            || c >= 97 && c <= 122
+            || c >= 48 && c <= 57
+            || c == 95
+            || c == 45) {
+            return None;
+        }
+        i += 1;
+    }
+    // Native enrollment and asset controls have distinct instruction semantics.
+    let retail = b"retail_fee_enrollment";
+    let control = b"asset_transfer_controls";
+    let nonce = b"contract_deploy_nonce";
+    if same(&data, s, &retail) || same(&data, s, &control) {
+        return None;
+    }
+    Some(same(&data, s, &nonce))
+}
+
+fn value(data: &[u8], json: Span) -> Option<Span> {
+    let mut r = reader(&data, json);
+    let encoded = field(&data, &mut r);
+    let s = match string(&data, encoded) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if done(&r) && scalar(&data, s) { Some(s) } else { None }
+}
+
+pub fn ordinary_entry(data: &[u8], key: Span, json: Span) -> bool {
+    key_kind(&data, key) == Some(false) && value(&data, json) != None
+}
+
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Change> {
+    let id = b"\x13iroha.set_key_value";
+    let name = b"iroha_data_model::isi::SetKeyValueBox";
+    let box = match transfer_input::typed_box(&data, wrapped, &id, &name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let row = match compact_record::variant(&data, box, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, row);
+    let account = field(&data, &mut r);
+    let key = field(&data, &mut r);
+    let val = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let target = match account_id::ed25519_key_at(&data, account.start, account.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let native = match key_kind(&data, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let content = match value(&data, val) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if target == [0u8; 32] {
+        return None;
+    }
+    Some(Change {
+        target: target,
+        id: account,
+        name: key,
+        json: val,
+        content: content,
+        body: row,
+        native: native,
+    })
+}
+
+pub fn gas(change: Change) -> u64 {
+    if change.content.start > change.content.end
+        || change.content.end - change.content.start > 1024 {
+        return 0;
+    }
+    64 + (change.content.end - change.content.start) as u64
+}
+
+#[test]
+fn native_account_metadata_box_uses_the_original_json_size() {
+    let wire = b"\x14\x13iroha.set_key_value\x90\x01\x88\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00\x7fS+\xc7,\x10]<\xd6=\xda\x90\xe0\x0d\xf8\x99\x00`\x00\x00\x00\x00\x00\x00\x00\xf8\xed\xddT9\x0b\x91\x81\x02\x01\x00\x00\x00[O\x00\x00\x00\x00J!\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x19\x01\x7f\x01k\x01#\x01\xe1\x01l\x01\x85\x012\x01\xc6\x01\xab\x01\xc8\x018\x01\xfa\x01\xcd\x01^\x01\xa7\x01\x89\x01\xbe\x01\x0c\x01v\x01\xb2\x01\x92\x01\x03\x014\x01\x03\x01\x9b\x01\xfa\x01\x8b\x01=\x016\x01\x8d\x01a\x06\x05level\x03\x02\x011";
+    let op = match decode(&wire, Span { start: 0, end: wire.len() }) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let priced = gas(op);
+    let short = decode(&wire, Span { start: 0, end: wire.len() - 1 });
+    assert priced == 65 && !op.native && short == None && op.content.end - op.content.start == 1;
+}

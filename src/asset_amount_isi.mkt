@@ -169,11 +169,14 @@ pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
             None => if account_registration::decode(&data, wrapped) != None {
                 account_registration::gas()
             } else {
-                match ordinary_log_gas(&data, wrapped) {
-                    Some(n) => n,
-                    None => {
-                        return None;
-                    }
+                match account_metadata::decode(&data, wrapped) {
+                    Some(change) => account_metadata::gas(change),
+                    None => match ordinary_log_gas(&data, wrapped) {
+                        Some(n) => n,
+                        None => {
+                            return None;
+                        }
+                    },
                 }
             },
         };

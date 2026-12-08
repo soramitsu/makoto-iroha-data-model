@@ -1,0 +1,19 @@
+use payload::Span;
+/// A native SetKeyValue<Account> envelope. Target, name and JSON retain their exact input bytes.
+/// The ordinary family accepts unambiguous ASCII names and canonical scalar JSON metadata.
+#[derive(Copy)]
+pub struct Change {
+    pub target: [u8; 32],
+    pub id: Span,
+    pub name: Span,
+    pub json: Span,
+    pub content: Span,
+    pub body: Span,
+    pub native: bool,
+}
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Change>;
+/// Exact native gas is the base SetKeyValue price plus the canonical JSON's UTF-8 byte count.
+pub fn gas(change: Change) -> u64
+    ensures result == 0 || 64 <= result && result <= 1088;
+/// Validate the supported ordinary map-key and scalar originals while opening persisted account details.
+pub fn ordinary_entry(data: &[u8], key: Span, json: Span) -> bool;
