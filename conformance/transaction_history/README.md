@@ -15,3 +15,5 @@ python3 libraries/iroha_data_model/conformance/transaction_history/compare.py \
 ```
 
 The in-process Rust worker certifies genesis and two successors. It verifies exact stock membership heights and refuses replay of both the accepted Log and the failed Burn from height two. Makoto must reconstruct the original genesis inventory, reproduce the three stock radix commitments, retain the same commitment for the two refusals, and reopen every cursor. Native unit cases also cover interrupted appends, damaged path bytes, incomplete storage and retained predecessor roots.
+
+For an existing `makoto_certified_world_execution` capture, add `--capture-dir PATH` to the command above. Rust checks the contiguous Iroha header chain, reads the signed `genesis.wire` and each `executed.wire`, and emits the exact native membership commitment and ordered entrypoint hashes for each height. The driver compares the ordinary inputs with `execution.json` and asks Makoto to restore and reproduce each membership cut. This mode consumes previously certified fixtures and starts no chain.

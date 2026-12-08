@@ -5,8 +5,13 @@ use iroha_core::{
     sumeragi::test_chain::{CertifiedTestChain, Signers, TestChainConfig},
 };
 use iroha_crypto::{Algorithm, Hash, KeyPair, MerkleMap};
-use iroha_data_model::{Level, prelude::*};
-use std::{error::Error, fs::File, io::Write, path::PathBuf};
+use iroha_data_model::{Level, block::decode_framed_signed_block, prelude::*};
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -54,8 +59,80 @@ impl History {
         Ok(())
     }
 }
+fn history(path: &Path, network: &[u8], genesis: &[u8]) -> Result<History> {
+    let mut file = File::create(path)?;
+    file.write_all(network)?;
+    file.write_all(&(genesis.len() as u64).to_le_bytes())?;
+    file.write_all(genesis)?;
+    Ok(History {
+        output: file,
+        map: MerkleMap::new(&AllocationBudget::new(1 << 25)),
+        tip: Hash::new([]),
+    })
+}
+
+fn capture(output: &Path, dir: &Path) -> Result<()> {
+    iroha_data_model::isi::set_instruction_registry(
+        iroha_data_model::instruction_registry::default(),
+    );
+    let genesis = fs::read(dir.join("genesis.wire"))?;
+    let initial = decode_framed_signed_block(&genesis)?;
+    let mut hist = history(output, initial.hash().as_ref(), &genesis)?;
+    // A complete capture contains H2 at the top and subsequent cuts in height-N/.
+    let mut last: u64 = 2;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            if let Some(n) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.strip_prefix("height-"))
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                last = last.max(n);
+            }
+        }
+    }
+    let mut previous = None;
+    for h in 1..=last {
+        let block = if h == 1 {
+            initial.clone()
+        } else {
+            let folder = if h == 2 {
+                dir.to_owned()
+            } else {
+                dir.join(format!("height-{h}"))
+            };
+            decode_framed_signed_block(&fs::read(folder.join("executed.wire"))?)?
+        };
+        if block.header().height().get() != h || block.header().prev_block_hash() != previous {
+            return Err(format!("height {h} is not the next original Iroha header").into());
+        }
+        previous = Some(block.hash());
+        let hashes: Vec<_> = block.network_input_hashes().map(Hash::from).collect();
+        hist.observe(h, &hashes, true)?;
+        let raw_hex = |v: &[u8]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let ids = hashes
+            .iter()
+            .map(|hash| raw_hex(hash.as_ref()))
+            .collect::<Vec<_>>();
+        println!("{h}\t{}\t{}", raw_hex(hist.tip.as_ref()), ids.join(","));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let path = PathBuf::from(std::env::args_os().nth(1).ok_or("expected vector file")?);
+    let mut args = std::env::args_os().skip(1);
+    let path = PathBuf::from(args.next().ok_or("expected vector file")?);
+    if let Some(flag) = args.next() {
+        if flag != "--capture-dir" {
+            return Err("expected --capture-dir".into());
+        }
+        return capture(
+            &path,
+            &PathBuf::from(args.next().ok_or("expected captured block directory")?),
+        );
+    }
     let key = KeyPair::from_seed(vec![42; 32], Algorithm::Ed25519);
     let account = AccountId::new(key.public_key().clone());
     let mut cfg = TestChainConfig::new(World::new(), 1000);
@@ -63,16 +140,11 @@ fn main() -> Result<()> {
     cfg.genesis_instructions
         .push(Register::account(Account::new(account.clone())).into());
     let mut chain = CertifiedTestChain::start(cfg).map_err(|e| format!("{e:?}"))?;
-    let mut file = File::create(path)?;
-    file.write_all(chain.network_id().as_bytes())?;
-    let genesis = chain.genesis().canonical_wire()?.into_vec();
-    file.write_all(&(genesis.len() as u64).to_le_bytes())?;
-    file.write_all(genesis.as_ref())?;
-    let mut hist = History {
-        output: file,
-        map: MerkleMap::new(&AllocationBudget::new(1 << 25)),
-        tip: Hash::new([]),
-    };
+    let mut hist = history(
+        &path,
+        chain.network_id().as_bytes(),
+        &chain.genesis().canonical_wire()?.into_vec(),
+    )?;
     let record = |c: &CertifiedTestChain, h: u64| -> Result<Vec<Hash>> {
         let committed = c.committed(h);
         let view = c.state().view();

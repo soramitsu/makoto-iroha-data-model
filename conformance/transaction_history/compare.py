@@ -1,6 +1,7 @@
 """Compare the retained radix index with the Rust block worker and the stock membership MerkleMap."""
 
 import argparse
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -14,6 +15,7 @@ def main():
     parser.add_argument("--iroha", required=True, type=Path)
     parser.add_argument("--core", required=True, type=Path, help="iroha_core rlib built with dev-tools,iroha-core-tests")
     parser.add_argument("--kamotsu", required=True, type=Path)
+    parser.add_argument("--capture-dir", type=Path, help="read existing certified genesis and contiguous successor wires")
     args = parser.parse_args()
     compile_reference = runpy.run_path(HERE.parent / "proposal_admission/compare.py")["compile_reference"]
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
@@ -22,10 +24,20 @@ def main():
         rust = out / "reference"
         compile_reference(args.core.resolve(), args.iroha.resolve(), rust, HERE / "reference.rs", ("iroha_allocation",))
         corpus = out / "certified.dat"
-        subprocess.run([rust, corpus], check=True)
+        if args.capture_dir is None:
+            subprocess.run([rust, corpus], check=True)
+        else:
+            cuts = subprocess.check_output([rust, corpus, "--capture-dir", args.capture_dir.resolve()], text=True)
+            for line in cuts.splitlines():
+                height, root, inputs = line.split("\t")
+                if int(height) >= 2:
+                    folder = args.capture_dir if height == "2" else args.capture_dir / f"height-{height}"
+                    expected = json.loads((folder / "execution.json").read_text())["input_hashes"]
+                    assert (inputs.split(",") if inputs else []) == expected, height
+                print(f"H{height} {root} {inputs}")
         with corpus.open("rb") as source:
             subprocess.run([HERE / "target/debug/check_transaction_history"], stdin=source, check=True)
-        print("All five membership decisions and native commitments matched, including restore at each cut.")
+        print("All native membership commitments matched, including restore at each cut.")
 
 
 if __name__ == "__main__":
