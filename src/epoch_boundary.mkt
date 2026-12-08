@@ -676,6 +676,7 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         last: n.authority.last,
         epoch: n.authority.epoch,
         context: id,
+        leader_seed: n.seed,
         selection_anchor: anchor,
         timestamp_ms: bigword(&x, 56, 8),
         seats: members.count,
@@ -743,7 +744,21 @@ pub fn initial_epoch(
     instance: [u8; 32],
     network: [u8; 32],
 ) -> Option<InitialEpoch> {
-    if span.start > span.end || span.end > data.len() {
+    let verified = admitted_epoch(&data, span, instance, network, 2);
+    match verified {
+        Some(e) => { if e.context.epoch == 0 && e.last_height >= 3 { Some(e) } else { None } }
+        None => None,
+    }
+}
+
+pub fn admitted_epoch(
+    data: &[u8],
+    span: Span,
+    instance: [u8; 32],
+    network: [u8; 32],
+    height: u64,
+) -> Option<InitialEpoch> {
+    if span.start > span.end || span.end > data.len() || height < 2 {
         return None;
     }
     let e = match epoch(&data, span, true) {
@@ -752,7 +767,7 @@ pub fn initial_epoch(
             return None;
         }
     };
-    if e.authority.network != network || e.authority.decision != 0 || e.authority.last < 3 {
+    if e.authority.network != network || height < e.authority.first || height > e.authority.last {
         return None;
     }
     let mut l = read(e.layout);
@@ -787,7 +802,12 @@ pub fn initial_epoch(
             return None;
         }
     };
-    let context = Context { instance: instance, epoch: 0, epoch_context: id, height: 2 };
+    let context = Context {
+        instance: instance,
+        epoch: e.authority.epoch,
+        epoch_context: id,
+        height: height,
+    };
     let key_bytes = 4 + 50 * m.count;
     let admitted = match qc_wire::prepare_roster(
         context,
@@ -802,6 +822,7 @@ pub fn initial_epoch(
         }
     };
     Some(InitialEpoch {
+        first_height: e.authority.first,
         last_height: e.authority.last,
         context: context,
         admitted: admitted,

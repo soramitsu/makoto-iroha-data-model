@@ -9,6 +9,7 @@ pub struct Successor {
     pub last: u64,
     pub epoch: u64,
     pub context: [u8; 32],
+    pub leader_seed: [u8; 32],
     /// B−1 Iroha header selected by the boundary result.
     pub selection_anchor: [u8; 32],
     /// B creation time from the certified SCCP header.
@@ -41,10 +42,11 @@ pub fn authenticated_body(
     result_hash: &[u8; 32],
 ) -> Option<Span>;
 
-/// Generation-zero authority decoded from a canonical bare ValidatorEpochContextV1.
-/// The caller authenticates its assignment to height two under the retained parent World.
+/// Authority decoded from a canonical bare ValidatorEpochContextV1.
+/// The caller authenticates its assignment under the retained parent World.
 #[derive(Copy)]
 pub struct InitialEpoch {
+    pub first_height: u64,
     pub last_height: u64,
     pub context: Context,
     pub admitted: qc_wire::AdmittedRoster,
@@ -59,4 +61,15 @@ pub fn initial_epoch(
     span: Span,
     instance: [u8; 32],
     network: [u8; 32],
+) -> Option<InitialEpoch>;
+
+/// Verify the full retained epoch, its canonical identity and all BLS proofs for
+/// an authorized height. The caller must bind this identity to signed genesis
+/// or the previous incumbent's independently verified boundary certificate.
+pub fn admitted_epoch(
+    data: &[u8],
+    span: Span,
+    instance: [u8; 32],
+    network: [u8; 32],
+    height: u64,
 ) -> Option<InitialEpoch>;
