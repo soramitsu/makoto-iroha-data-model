@@ -44,19 +44,27 @@ def check(exe, stock, height):
     core, result, iroha = ((previous / n).read_bytes() for n in
                            ("core-hash.bin", "result.bin", "iroha-hash.bin"))
     id_and_seed = pulse_parts[-1] + pulse_parts[-2]
-    frozen_seed = fields((new / "epoch.bare").read_bytes())[-1]
+    frozen = (new / "epoch.bare").read_bytes()
+    frozen_seed = fields(frozen)[-1]
+    bounds = fields(fields(frozen)[4])[3:5]
+    period = 1 + int.from_bytes(bounds[1], "little") - int.from_bytes(bounds[0], "little")
 
     def run(accepted=False, net=network, roster=session[3], transcript=session[-1],
             members=int.from_bytes(session[4],"little"), parent=core, parent_r=result,
-            anchor=iroha, data=pulse):
+            anchor=iroha, data=pulse, length=period, boundary=height + 1, expected=frozen):
         buf = (net + session[2] + roster + transcript + key + struct.pack("<Q", members)
                + instance + epoch + ctx + struct.pack("<Q", height) + struct.pack("<Q",len(epoch_original)) + epoch_original
                + struct.pack("<Q",len(retained)) + retained + parent + parent_r
-               + anchor + struct.pack("<Q", len(data)) + data + id_and_seed + frozen_seed)
+               + anchor + struct.pack("<Q", len(data)) + data + id_and_seed + frozen_seed
+               + struct.pack("<QQQ", length, boundary, len(expected)) + expected)
         actual = subprocess.run([exe], input=buf).returncode
         assert actual == int(not accepted), (height, actual, accepted)
 
     run(accepted=True)
+    run(length=2)
+    run(length=(1 << 64) - 1)
+    run(boundary=height)
+    run(expected=epoch_original)
     run(net=bytes(32))
     run(roster=ctx)
     run(transcript=ctx)
@@ -79,7 +87,7 @@ def main():
     subprocess.run([a.kamotsu.resolve(),"--package",HERE,"build"],check=True)
     for height in (9,19):
         check(HERE / "target/debug/verify_beacon_pulse", a.stock, height)
-    print("Both native Rust pulses and next-epoch seeds matched; sixteen substituted-context cases refused.")
+    print("Both native Rust pulses, successor seeds and complete retained epoch contexts matched. Twenty-four substituted inputs were refused.")
 
 
 if __name__ == "__main__":

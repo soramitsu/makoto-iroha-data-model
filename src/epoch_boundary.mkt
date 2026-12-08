@@ -855,3 +855,108 @@ pub fn admitted_epoch(
         leader_seed: e.seed,
     })
 }
+
+fn append_original(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut out, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn put_number(w: &mut encoder::Writer, out: &mut [u8], width: usize, number: u64) {
+    encoder::write_length(&mut w, &mut out, width as u64);
+    encoder::write_word(&mut w, &mut out, width, number);
+}
+
+pub fn retained_context(
+    data: &[u8],
+    span: Span,
+    incumbent: Context,
+    network: [u8; 32],
+    length: u64,
+    session: [u8; 32],
+    transcript: [u8; 32],
+    seed: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    let zero = [0u8; 32];
+    let h = incumbent.height;
+    // Rust freezes both the successor and the following selection interval at B.
+    if h < 3
+        || length < 3
+        || length > (u64::MAX - h) / 2
+        || incumbent.epoch > u64::MAX - 2
+        || session == zero
+        || transcript == zero
+        || seed == zero
+        || span.start > span.end
+        || span.end > data.len() {
+        return None;
+    }
+    let e = match epoch(&data, span, false) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let a = e.authority;
+    if a.network != network
+        || a.epoch != incumbent.epoch
+        || a.last != h
+        || context_hash(&data, span) != Some(incumbent.epoch_context)
+        || (a.installed == 1 && (session != a.session || transcript != a.transcript)) {
+        return None;
+    }
+    let mut bytes = [0u8; 8192];
+    let mut w = encoder::start(Layout::Compact, 8);
+    append_original(&mut w, &mut bytes, &data, e.layout);
+    put_number(&mut w, &mut bytes, 2, 1);
+    encoder::write_field(&mut w, &mut bytes, &network);
+    put_number(&mut w, &mut bytes, 4, 1);
+    let auth = encoder::begin_field(&mut w, &mut bytes);
+    put_number(&mut w, &mut bytes, 2, 1);
+    encoder::write_field(&mut w, &mut bytes, &network);
+    put_number(&mut w, &mut bytes, 8, a.epoch + 1);
+    put_number(&mut w, &mut bytes, 8, h + 1);
+    put_number(&mut w, &mut bytes, 8, h + length);
+    put_number(&mut w, &mut bytes, 8, a.generation);
+    encoder::write_field(&mut w, &mut bytes, &a.authority);
+    let beacon = encoder::begin_field(&mut w, &mut bytes);
+    encoder::write_tag(&mut w, &mut bytes, 1);
+    let installed = encoder::begin_field(&mut w, &mut bytes);
+    encoder::write_field(&mut w, &mut bytes, &session);
+    encoder::write_field(&mut w, &mut bytes, &transcript);
+    encoder::finish_field(&mut w, &mut bytes, installed);
+    encoder::finish_field(&mut w, &mut bytes, beacon);
+    let id = auth_id(&a);
+    encoder::write_field(&mut w, &mut bytes, &id);
+    encoder::write_field(&mut w, &mut bytes, &zero);
+    put_number(&mut w, &mut bytes, 4, 2);
+    encoder::finish_field(&mut w, &mut bytes, auth);
+    append_original(&mut w, &mut bytes, &data, e.roster);
+    encoder::write_field(&mut w, &mut bytes, &seed);
+    let name = b"iroha_data_model::sumeragi::epoch::ValidatorEpochContextV1";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut bytes, &schema);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if end < 40 || end - 40 > out.len() {
+        return None;
+    }
+    let mut i: usize = 40;
+    while i < end
+        decreases end - i
+    {
+        out[i - 40] = bytes[i];
+        i += 1;
+    }
+    Some(end - 40)
+}

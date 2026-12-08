@@ -80,3 +80,18 @@ pub fn admitted_epoch(
     network: [u8; 32],
     height: u64,
 ) -> Option<InitialEpoch>;
+
+/// Construct the complete retained context for an empty election with no prior attempt.
+/// The caller authenticates the incumbent, election length, active beacon and successor
+/// seed, and proves empty eligibility and transition tables before using the output.
+pub fn retained_context(
+    data: &[u8],
+    span: Span,
+    incumbent: Context,
+    network: [u8; 32],
+    length: u64,
+    session: [u8; 32],
+    transcript: [u8; 32],
+    seed: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize>;

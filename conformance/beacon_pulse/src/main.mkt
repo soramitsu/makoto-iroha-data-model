@@ -113,5 +113,47 @@ fn main() -> u8
     let id = digest();
     let seed = digest();
     let successor = digest();
-    if v.id == id && v.seed == seed && v.successor_seed == successor { 0 } else { 2 }
+    if v.id != id || v.seed != seed || v.successor_seed != successor || height == u64::MAX {
+        return 1;
+    }
+    let period = word();
+    let candidate_height = word();
+    let at_boundary = sumeragi::Context {
+        instance: instance,
+        epoch: epoch,
+        epoch_context: eid,
+        height: candidate_height,
+    };
+    let mut seen = [0u8; 8192];
+    let written = epoch_boundary::retained_context(
+        &epoch_original,
+        payload::Span { start: 0, end: epoch_size },
+        at_boundary,
+        network,
+        period,
+        identity,
+        transcript,
+        v.successor_seed,
+        &mut seen,
+    );
+    let used = match written {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let expected = word() as usize;
+    if used != expected {
+        return 1;
+    }
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        if read_byte() != Some(seen[i]) {
+            return 1;
+        }
+        i += 1;
+    }
+    0
 }
