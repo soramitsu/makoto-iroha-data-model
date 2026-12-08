@@ -1,0 +1,423 @@
+use compact_record::Reader;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::word;
+use compact_record::done;
+use payload::Span;
+
+fn number(data: &[u8], r: &mut Reader, width: usize) -> Option<u64> {
+    let span = field(&data, &mut r);
+    word(&data, span, width)
+}
+
+fn exact(data: &[u8], r: &mut Reader, expected: &[u8]) -> bool {
+    let span = field(&data, &mut r);
+    if !r.ok || span.end - span.start != expected.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < expected.len()
+        decreases expected.len() - i
+    {
+        if data[span.start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn extract(data: &[u8], r: &mut Reader, out: &mut [u8]) -> bool {
+    let span = field(&data, &mut r);
+    if !r.ok || span.end - span.start != out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        out[i] = data[span.start + i];
+        i += 1;
+    }
+    true
+}
+
+fn put(out: &mut [u8], at: &mut usize, src: &[u8]) {
+    assert at <= out.len() && src.len() <= out.len() - at;
+    let mut i: usize = 0;
+    while i < src.len()
+        decreases src.len() - i
+    {
+        out[at + i] = src[i];
+        i += 1;
+    }
+    at += src.len();
+}
+
+fn be(out: &mut [u8], at: &mut usize, width: usize, value: u64) {
+    assert width <= 8 && at <= out.len() && width <= out.len() - at;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        out[at + i] = ((value >> (((width - 1 - i) * 8) as u32)) & 255) as u8;
+        i += 1;
+    }
+    at += width;
+}
+
+fn fields(
+    data: &[u8],
+    s: Span,
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+    sig: &mut [u8; 48],
+    seed: &mut [u8; 32],
+    id: &mut [u8; 32],
+) -> bool {
+    let mut r = reader(&data, s);
+    let version = number(&data, &mut r, 2);
+    let network = exact(&data, &mut r, &session.network);
+    let binding = exact(&data, &mut r, &session.identity);
+    let roster = exact(&data, &mut r, &session.roster);
+    let transcript = exact(&data, &mut r, &session.transcript);
+    if version != Some(1u64) || !network || !binding || !roster || !transcript {
+        return false;
+    }
+    let ctx = field(&data, &mut r);
+    let mut c = reader(&data, ctx);
+    let instance = exact(&data, &mut c, &current.instance);
+    let epoch = number(&data, &mut c, 8);
+    let identity = exact(&data, &mut c, &current.epoch_context);
+    let parent_core = exact(&data, &mut c, &parent.core);
+    let parent_result = exact(&data, &mut c, &parent.result_hash);
+    let height = number(&data, &mut r, 8);
+    let round = number(&data, &mut r, 8);
+    if !instance
+        || epoch != Some(current.epoch)
+        || !identity
+        || !parent_core
+        || !parent_result
+        || !done(&c)
+        || height != Some(current.height)
+        || round != Some(0u64) {
+        return false;
+    }
+    let anchor = field(&data, &mut r);
+    let mut a = reader(&data, anchor);
+    let preceding = number(&data, &mut a, 8);
+    let previous = exact(&data, &mut a, &parent.iroha);
+    if preceding != Some(current.height - 1) || !previous || !done(&a) {
+        return false;
+    }
+    let signature_ok = extract(&data, &mut r, &mut sig);
+    let seed_ok = extract(&data, &mut r, &mut seed);
+    let id_ok = extract(&data, &mut r, &mut id);
+    signature_ok && seed_ok && id_ok && done(&r)
+}
+
+fn signed_payload(session: &Session, current: sumeragi::Context, parent: &Parent) -> [u8; 369] {
+    let mut data = [0u8; 369];
+    let tag = b"iroha.global-threshold-beacon.pulse-payload.v1\0";
+    let mut at: usize = 0;
+    put(&mut data, &mut at, &tag);
+    be(&mut data, &mut at, 2, 1);
+    put(&mut data, &mut at, &session.network);
+    put(&mut data, &mut at, &session.identity);
+    put(&mut data, &mut at, &session.roster);
+    put(&mut data, &mut at, &session.transcript);
+    put(&mut data, &mut at, &current.instance);
+    be(&mut data, &mut at, 8, current.epoch);
+    put(&mut data, &mut at, &current.epoch_context);
+    put(&mut data, &mut at, &parent.core);
+    put(&mut data, &mut at, &parent.result_hash);
+    be(&mut data, &mut at, 8, current.height);
+    be(&mut data, &mut at, 8, 0);
+    be(&mut data, &mut at, 8, current.height - 1);
+    put(&mut data, &mut at, &parent.iroha);
+    assert at == data.len();
+    data
+}
+
+fn signature_message(session: &Session, payload_bytes: &[u8]) -> [u8; 538] {
+    let mut msg = [0u8; 538];
+    let mut at: usize = 0;
+    let tag = b"iroha.threshold-bls.message.v1\0";
+    let session_tag = b"iroha.threshold-bls.session.v1\0";
+    put(&mut msg, &mut at, &tag);
+    put(&mut msg, &mut at, &session_tag);
+    be(&mut msg, &mut at, 2, 1);
+    be(&mut msg, &mut at, 1, 1);
+    put(&mut msg, &mut at, &session.network);
+    put(&mut msg, &mut at, &session.identity);
+    put(&mut msg, &mut at, &session.roster);
+    be(&mut msg, &mut at, 2, session.seats as u64);
+    be(&mut msg, &mut at, 2, ((session.seats - 1) / 3 + 1) as u64);
+    be(&mut msg, &mut at, 4, payload_bytes.len() as u64);
+    put(&mut msg, &mut at, &payload_bytes);
+    assert at == msg.len();
+    msg
+}
+
+fn feed(h: &mut blake2::Stream, data: &[u8]) {
+    let ok = blake2::update(&mut h, &data, 0, data.len());
+    assert ok;
+}
+fn mark(h: &blake2::Stream) -> [u8; 32] {
+    let mut hash = blake2::finish(&h);
+    hash[31] |= 1;
+    hash
+}
+fn seed_digest(
+    height: u64,
+    epoch: u64,
+    session: &Session,
+    id: [u8; 32],
+    seed: [u8; 32],
+) -> [u8; 32] {
+    let mut h = blake2::start();
+    let tag = b"iroha.global-threshold-beacon.npos-successor-seed.v1\0";
+    feed(&mut h, &tag);
+    feed(&mut h, &session.network);
+    feed(&mut h, &session.identity);
+    feed(&mut h, &id);
+    feed(&mut h, &seed);
+    let mut heights = [0u8; 32];
+    let mut at: usize = 0;
+    be(&mut heights, &mut at, 8, height);
+    be(&mut heights, &mut at, 8, height - 1);
+    be(&mut heights, &mut at, 8, height + 1);
+    be(&mut heights, &mut at, 8, epoch + 1);
+    feed(&mut h, &heights);
+    mark(&h)
+}
+pub fn verify(
+    data: &[u8],
+    used: usize,
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+) -> Option<Link> {
+    let zero = [0u8; 32];
+    if used > data.len()
+        || current.height < 2
+        || current.height == u64::MAX
+        || current.epoch == u64::MAX
+        || !sumeragi::global_size(session.seats)
+        || session.network == zero
+        || session.identity == zero
+        || session.roster == zero
+        || session.transcript == zero
+        || current.instance == zero
+        || current.epoch_context == zero
+        || parent.core == zero
+        || parent.result_hash == zero
+        || parent.iroha == zero {
+        return None;
+    }
+    let ty = b"iroha_data_model::consensus::FinalizedGlobalThresholdBeaconPulseV1";
+    let schema = sha256::schema_hash(&ty);
+    let body = match compact_record::compact_frame(&data, Span { start: 0, end: used }, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut signature = [0u8; 48];
+    let mut seed = [0u8; 32];
+    let mut id = [0u8; 32];
+    let ok = fields(&data, body, &session, current, &parent, &mut signature, &mut seed, &mut id);
+    if !ok || seed == zero || id == zero {
+        return None;
+    }
+    let payload_bytes = signed_payload(&session, current, &parent);
+    let message = signature_message(&session, &payload_bytes);
+    let dst = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL:IROHA-BEACON-V1_";
+    let aug = [0u8; 0];
+    if !bls_min_pk::verify_min_signature(
+        &session.group_key,
+        &message,
+        message.len(),
+        &signature,
+        &dst,
+        &aug,
+    ) {
+        return None;
+    }
+    let mut msg_hash = sha2::new();
+    sha2::update(&mut msg_hash, &message);
+    let message_hash = sha2::finalize(&msg_hash);
+    let mut sha = sha2::new();
+    let st = b"iroha.threshold-bls.beacon-seed.salt.v1\0";
+    sha2::update(&mut sha, &st);
+    sha2::update(&mut sha, &session.transcript);
+    sha2::update(&mut sha, &message_hash);
+    let salt = sha2::finalize(&sha);
+    let info = b"iroha.threshold-bls.beacon-seed.hkdf-sha256.v1\0";
+    let mut computed = [0u8; 32];
+    let derived = hkdf::derive(&salt, &signature, &info, &mut computed);
+    if !derived || computed != seed {
+        return None;
+    }
+    let mut h = blake2::start();
+    let it = b"iroha.global-threshold-beacon.pulse-id.v1\0";
+    feed(&mut h, &it);
+    let mut size = [0u8; 4];
+    let mut at: usize = 0;
+    be(&mut size, &mut at, 4, payload_bytes.len() as u64);
+    feed(&mut h, &size);
+    feed(&mut h, &payload_bytes);
+    feed(&mut h, &signature);
+    feed(&mut h, &seed);
+    if mark(&h) != id {
+        return None;
+    }
+    Some(Link {
+        id: id,
+        seed: seed,
+        successor_seed: seed_digest(current.height, current.epoch, &session, id, seed),
+    })
+}
+
+fn optional_height(data: &[u8], span: Span) -> Option<u64> {
+    if span.start >= span.end {
+        return None;
+    }
+    if span.end - span.start == 1 && data[span.start] == 0 {
+        return Some(0u64);
+    }
+    if data[span.start] != 1 {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: span.start + 1, end: span.end });
+    let value = number(&data, &mut r, 8);
+    if !done(&r) || value == Some(0u64) { None } else { value }
+}
+
+pub fn retained_session(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    active: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+) -> Option<Session> {
+    if used > data.len() || epoch.context.height < 2 || epoch.key_bytes < 4 {
+        return None;
+    }
+    let seats = (epoch.key_bytes - 4) / 50;
+    if !sumeragi::global_size(seats) {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let original = field(&data, &mut r);
+    let a = field(&data, &mut r);
+    let b = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let started = match optional_height(&data, a) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let end = match optional_height(&data, b) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if started == 0 || started > epoch.context.height || (end != 0 && end <= epoch.context.height) {
+        return None;
+    }
+    let mut s = reader(&data, original);
+    let version = number(&data, &mut s, 2);
+    let net = exact(&data, &mut s, &network);
+    let id = exact(&data, &mut s, &active);
+    let order = exact(&data, &mut s, &epoch.beacon_roster);
+    let count = number(&data, &mut s, 2);
+    let threshold = number(&data, &mut s, 2);
+    let mut key = [0u8; 96];
+    let key_ok = extract(&data, &mut s, &mut key);
+    let shares = field(&data, &mut s);
+    let transcript = field(&data, &mut s);
+    let contributions = field(&data, &mut s);
+    let mut digest = [0u8; 32];
+    let digest_ok = extract(&data, &mut s, &mut digest);
+    if !done(&s)
+        || version != Some(1u64)
+        || !net
+        || !id
+        || !order
+        || count != Some(seats as u64)
+        || threshold != Some(((seats - 1) / 3 + 1) as u64)
+        || !key_ok
+        || !digest_ok
+        || digest == [0u8; 32]
+        || shares.start == shares.end
+        || contributions.end - contributions.start != 32 {
+        return None;
+    }
+    if epoch.beacon_session != [0u8; 32]
+        && (active != epoch.beacon_session || digest != epoch.beacon_transcript) {
+        return None;
+    }
+    let mut t = reader(&data, transcript);
+    let setup = field(&data, &mut t);
+    let mut j: usize = 0;
+    while j < 8
+        decreases 8 - j
+    {
+        let original_field = field(&data, &mut t);
+        j += 1;
+    }
+    let observed = number(&data, &mut t, 8);
+    let finalized = match observed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !done(&t) || finalized == 0 || finalized > started || finalized >= epoch.context.height {
+        return None;
+    }
+    let mut f = reader(&data, setup);
+    let ver = number(&data, &mut f, 2);
+    let network_ok = exact(&data, &mut f, &network);
+    let id_ok = exact(&data, &mut f, &active);
+    let attempt = field(&data, &mut f);
+    let generation = number(&data, &mut f, 8);
+    let roster_ok = exact(&data, &mut f, &epoch.beacon_roster);
+    let n = number(&data, &mut f, 2);
+    let q = number(&data, &mut f, 2);
+    let mut k: usize = 0;
+    while k < 4
+        decreases 4 - k
+    {
+        let h = number(&data, &mut f, 8);
+        if h == None {
+            return None;
+        }
+        k += 1;
+    }
+    if !done(&f)
+        || ver != Some(1u64)
+        || !network_ok
+        || !id_ok
+        || !roster_ok
+        || attempt.end - attempt.start != 32
+        || generation != Some(epoch.generation)
+        || n != count
+        || q != threshold {
+        return None;
+    }
+    Some(Session {
+        network: network,
+        identity: active,
+        roster: epoch.beacon_roster,
+        transcript: digest,
+        group_key: key,
+        seats: seats,
+    })
+}

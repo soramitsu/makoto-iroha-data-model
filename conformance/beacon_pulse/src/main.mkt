@@ -1,0 +1,117 @@
+fn read(out: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= out.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = match read_byte() {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        i += 1;
+    }
+}
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut d = [0u8; 32];
+    read(&mut d, 32);
+    d
+}
+fn word() -> u64
+    uses io
+{
+    let mut d = [0u8; 8];
+    read(&mut d, 8);
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        n |= (d[i] as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    n
+}
+fn main() -> u8
+    uses io
+{
+    let network = digest();
+    let identity = digest();
+    let roster = digest();
+    let transcript = digest();
+    let mut key = [0u8; 96];
+    read(&mut key, 96);
+    let seats = word() as usize;
+    let instance = digest();
+    let epoch = word();
+    let eid = digest();
+    let height = word();
+    let ctx = sumeragi::Context {
+        instance: instance,
+        epoch: epoch,
+        epoch_context: eid,
+        height: height,
+    };
+    let epoch_size = word() as usize;
+    let mut epoch_original = [0u8; 8192];
+    read(&mut epoch_original, epoch_size);
+    let current = match epoch_boundary::admitted_epoch(
+        &epoch_original,
+        payload::Span { start: 0, end: epoch_size },
+        instance,
+        network,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if current.context != ctx {
+        return 1;
+    }
+    let mut retained = [0u8; 65535];
+    let size = word() as usize;
+    read(&mut retained, size);
+    let session = match beacon_pulse::retained_session(
+        &retained,
+        size,
+        network,
+        identity,
+        &current,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if session.roster != roster
+        || session.transcript != transcript
+        || session.group_key != key
+        || session.seats != seats {
+        return 1;
+    }
+    let core = digest();
+    let result_hash = digest();
+    let iroha = digest();
+    let parent = beacon_pulse::Parent { core: core, result_hash: result_hash, iroha: iroha };
+    let mut pulse = [0u8; 1024];
+    let n = word() as usize;
+    read(&mut pulse, n);
+    let v = match beacon_pulse::verify(&pulse, n, &session, ctx, &parent) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let id = digest();
+    let seed = digest();
+    let successor = digest();
+    if v.id == id && v.seed == seed && v.successor_seed == successor { 0 } else { 2 }
+}

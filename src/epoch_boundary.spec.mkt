@@ -46,6 +46,13 @@ pub fn authenticated_body(
 /// The caller authenticates its assignment under the retained parent World.
 #[derive(Copy)]
 pub struct InitialEpoch {
+    pub npos: bool,
+    /// Validator generation and retained beacon binding from the full epoch authorization.
+    pub generation: u64,
+    pub beacon_session: [u8; 32],
+    pub beacon_transcript: [u8; 32],
+    /// HashOf<Vec<PeerId>> in the same canonical seat order as the verified PoPs.
+    pub beacon_roster: [u8; 32],
     pub first_height: u64,
     pub last_height: u64,
     pub context: Context,

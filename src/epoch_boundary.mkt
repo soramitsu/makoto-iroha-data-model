@@ -375,6 +375,7 @@ fn auth_id(a: &Authorization) -> [u8; 32] {
 
 #[derive(Copy)]
 struct Epoch {
+    npos: bool,
     authority: Authorization,
     seed: [u8; 32],
     layout: Span,
@@ -402,7 +403,7 @@ fn epoch(d: &[u8], s: Span, genesis: bool) -> Option<Epoch> {
     if a.network != net {
         return None;
     }
-    Some(Epoch { authority: a, seed: seed, layout: layout, roster: roster })
+    Some(Epoch { npos: mode == 1, authority: a, seed: seed, layout: layout, roster: roster })
 }
 
 fn related(d: &[u8], a: &Epoch, b: &Epoch) -> bool {
@@ -431,6 +432,7 @@ fn related(d: &[u8], a: &Epoch, b: &Epoch) -> bool {
 
 #[derive(Copy)]
 struct Roster {
+    beacon_roster: [u8; 32],
     keys: [u8; 1554],
     proofs: [u8; 2976],
     count: usize,
@@ -445,6 +447,12 @@ fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
     }
     let n = count as usize;
     let mut keys = [0u8; 1554];
+    let mut peers = blake2::start();
+    let count_bytes = [n as u8, 0, 0, 0, 0, 0, 0, 0];
+    let began = blake2::update(&mut peers, &count_bytes, 0, 8);
+    if !began {
+        return None;
+    }
     keys[3] = n as u8;
     let mut proofs = [0u8; 2976];
     let gen_tag = b"iroha:validator-generation:v1";
@@ -470,6 +478,14 @@ fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
         let mut member = read(m);
         let peer = field(&d, &mut member);
         let possession = field(&d, &mut member);
+        if peer.end - peer.start != 107 {
+            return None;
+        }
+        let size_ok = blake2::push(&mut peers, 107);
+        let peer_ok = blake2::update(&mut peers, &d, peer.start, peer.end);
+        if !size_ok || !peer_ok {
+            return None;
+        }
         if !done(&member) {
             return None;
         }
@@ -523,7 +539,9 @@ fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
     if !ok {
         return None;
     }
-    Some(Roster { keys: keys, proofs: proofs, count: n, root: root })
+    let mut beacon_roster = blake2::finish(&peers);
+    beacon_roster[31] |= 1;
+    Some(Roster { beacon_roster: beacon_roster, keys: keys, proofs: proofs, count: n, root: root })
 }
 
 fn ready(d: &[u8], s: Span, h: u64) -> bool {
@@ -822,6 +840,11 @@ pub fn admitted_epoch(
         }
     };
     Some(InitialEpoch {
+        npos: e.npos,
+        generation: e.authority.generation,
+        beacon_session: e.authority.session,
+        beacon_transcript: e.authority.transcript,
+        beacon_roster: m.beacon_roster,
         first_height: e.authority.first,
         last_height: e.authority.last,
         context: context,

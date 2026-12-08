@@ -1,0 +1,86 @@
+"""Compare both pre-boundary pulses with stock input, including the elected successor seed."""
+
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+
+
+def fields(data):
+    result = []
+    at = 0
+    while at < len(data):
+        n = 0
+        shift = 0
+        while True:
+            item = data[at]
+            at += 1
+            n |= (item & 127) << shift
+            if item < 128:
+                break
+            shift += 7
+        assert at + n <= len(data)
+        result.append(data[at:at+n])
+        at += n
+    return result
+
+
+def check(exe, stock, height):
+    current = stock / f"height-{height}"
+    previous = stock / f"height-{height - 1}"
+    new = stock / f"height-{height + 2}"
+    pulse = (current / "pulse.nrt").read_bytes()
+    pulse_parts = fields(pulse[40:])
+    session = fields(fields((current / "beacon-session.bare").read_bytes())[0])
+    network = (current / "network.bin").read_bytes()
+    instance = (current / "instance.bin").read_bytes()
+    epoch_original=(current/"epoch.bare").read_bytes()
+    retained=(current/"beacon-session.bare").read_bytes()
+    epoch = (current / "epoch.bin").read_bytes()
+    ctx = (current / "context-id.bin").read_bytes()
+    key = (current / "beacon-key.bin").read_bytes()
+    core, result, iroha = ((previous / n).read_bytes() for n in
+                           ("core-hash.bin", "result.bin", "iroha-hash.bin"))
+    id_and_seed = pulse_parts[-1] + pulse_parts[-2]
+    frozen_seed = fields((new / "epoch.bare").read_bytes())[-1]
+
+    def run(accepted=False, net=network, roster=session[3], transcript=session[-1],
+            members=int.from_bytes(session[4],"little"), parent=core, parent_r=result,
+            anchor=iroha, data=pulse):
+        buf = (net + session[2] + roster + transcript + key + struct.pack("<Q", members)
+               + instance + epoch + ctx + struct.pack("<Q", height) + struct.pack("<Q",len(epoch_original)) + epoch_original
+               + struct.pack("<Q",len(retained)) + retained + parent + parent_r
+               + anchor + struct.pack("<Q", len(data)) + data + id_and_seed + frozen_seed)
+        actual = subprocess.run([exe], input=buf).returncode
+        assert actual == int(not accepted), (height, actual, accepted)
+
+    run(accepted=True)
+    run(net=bytes(32))
+    run(roster=ctx)
+    run(transcript=ctx)
+    run(members=7)
+    run(parent=iroha)
+    run(parent_r=core)
+    run(anchor=parent_hash(current))
+    run(data=(stock / f"height-{19 if height==9 else 9}" / "pulse.nrt").read_bytes())
+
+
+def parent_hash(directory):
+    return (directory / "iroha-hash.bin").read_bytes()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--kamotsu",type=Path,required=True)
+    p.add_argument("stock", type=Path, help="makoto_epoch_execution output")
+    a = p.parse_args()
+    subprocess.run([a.kamotsu.resolve(),"--package",HERE,"build"],check=True)
+    for height in (9,19):
+        check(HERE / "target/debug/verify_beacon_pulse", a.stock, height)
+    print("Both native Rust pulses and next-epoch seeds matched; sixteen substituted-context cases refused.")
+
+
+if __name__ == "__main__":
+    main()

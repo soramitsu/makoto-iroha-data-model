@@ -16,6 +16,7 @@ struct Leaves {
 
 #[derive(Copy)]
 struct Commitment {
+    parent_world: [u8; 32],
     schedule: Span,
     beacon: Span,
     world: [u8; 32],
@@ -160,7 +161,14 @@ fn commitment(data: &[u8], span: Span, height: u64, expected: &[u8; 32]) -> Opti
     if size == 0 || size > 268435456 || input_count.count > output_count.count {
         return None;
     }
+    let before = match hash_at(&data, parent_world) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     Some(Commitment {
+        parent_world: before,
         schedule: schedule,
         beacon: beacon,
         world: root,
@@ -791,6 +799,25 @@ pub fn ordinary_world(
     network: [u8; 32],
     result_hash: [u8; 32],
 ) -> Option<OrdinaryWorld> {
+    let cut = match epoch_world(&preimage, used, height, network, result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cut.pending || cut.boundary || cut.pulse.start != cut.pulse.end {
+        return None;
+    }
+    Some(cut.world)
+}
+
+pub fn epoch_world(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+) -> Option<EpochWorld> {
     if height > u64::MAX - 2 || used < 261 || used > preimage.len() || preimage[64] != 0 {
         return None;
     }
@@ -815,11 +842,7 @@ pub fn ordinary_world(
     let boundary = field(&preimage, &mut s);
     let a = field(&preimage, &mut s);
     let b = field(&preimage, &mut s);
-    if !done(&s)
-        || word(&preimage, h, 8) != Some(height)
-        || epoch.start == epoch.end
-        || word(&preimage, boundary, 1) != Some(0)
-        || word(&preimage, c.beacon, 1) != Some(0) {
+    if !done(&s) || word(&preimage, h, 8) != Some(height) || epoch.start == epoch.end {
         return None;
     }
     let next_params = match ready_parameters(&preimage, a, height + 1) {
@@ -828,16 +851,137 @@ pub fn ordinary_world(
             return None;
         }
     };
-    let following_params = match ready_parameters(&preimage, b, height + 2) {
-        Some(v) => v,
-        None => {
+    let no_boundary = word(&preimage, boundary, 1) == Some(0u64);
+    let empty = Span { start: 0, end: 0 };
+    let pulse = if word(&preimage, c.beacon, 1) == Some(0u64) {
+        empty
+    } else {
+        if c.beacon.start >= c.beacon.end || preimage[c.beacon.start] != 1 {
             return None;
         }
+        let mut r = reader(&preimage, Span { start: c.beacon.start + 1, end: c.beacon.end });
+        let body = field(&preimage, &mut r);
+        if !done(&r) || body.start == body.end {
+            return None;
+        }
+        body
     };
-    Some(OrdinaryWorld {
-        root: c.world,
-        epoch: epoch,
-        next_parameters: next_params,
-        following_parameters: following_params,
+    let pending = ready_parameters(&preimage, b, height + 2) == None;
+    let mut predecessor = empty;
+    let following_params = if pending {
+        if !no_boundary || pulse.start == pulse.end {
+            return None;
+        }
+        let tag = match payload::read_tag(&preimage, b.start, b.end, Layout::Compact) {
+            Some(t) => t,
+            None => {
+                return None;
+            }
+        };
+        if tag.value != 1 {
+            return None;
+        }
+        let mut r = reader(&preimage, Span { start: tag.next, end: b.end });
+        let at = field(&preimage, &mut r);
+        let boundary_height = field(&preimage, &mut r);
+        let previous = field(&preimage, &mut r);
+        predecessor = previous;
+        let parameters = field(&preimage, &mut r);
+        if !done(&r)
+            || word(&preimage, at, 8) != Some(height + 2)
+            || word(&preimage, boundary_height, 8) != Some(height + 1)
+            || previous.end - previous.start != 32
+            || parameters.end - parameters.start != 50 {
+            return None;
+        }
+        parameters
+    } else {
+        if pulse.start != pulse.end {
+            return None;
+        }
+        match ready_parameters(&preimage, b, height + 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        }
+    };
+    Some(EpochWorld {
+        following: b,
+        predecessor: predecessor,
+        pending: pending,
+        boundary: !no_boundary,
+        pulse: pulse,
+        world: OrdinaryWorld {
+            root: c.world,
+            epoch: epoch,
+            next_parameters: next_params,
+            following_parameters: following_params,
+        },
     })
+}
+
+pub fn control_matches(
+    data: &[u8],
+    preimage: Span,
+    height: u64,
+    result_hash: [u8; 32],
+    header: &[u8],
+    control: Span,
+) -> bool {
+    if control.start > control.end || control.end > header.len() {
+        return false;
+    }
+    let c = match commitment(&data, preimage, height, &result_hash) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if control.start == control.end {
+        return word(&data, c.beacon, 1) == Some(0u64);
+    }
+    if c.beacon.start >= c.beacon.end || data[c.beacon.start] != 1 {
+        return false;
+    }
+    let mut r = reader(&data, Span { start: c.beacon.start + 1, end: c.beacon.end });
+    let signed = field(&data, &mut r);
+    if !done(&r) {
+        return false;
+    }
+    let name = b"iroha_data_model::consensus::FinalizedGlobalThresholdBeaconPulseV1";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_record::compact_frame(&header, control, &schema) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let n = signed.end - signed.start;
+    if n == 0 || body.end - body.start != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if header[body.start + i] != data[signed.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn world_extends(
+    data: &[u8],
+    preimage: Span,
+    height: u64,
+    result_hash: [u8; 32],
+    expected_parent: [u8; 32],
+) -> bool {
+    match commitment(&data, preimage, height, &result_hash) {
+        Some(c) => c.parent_world == expected_parent,
+        None => false,
+    }
 }

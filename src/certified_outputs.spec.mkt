@@ -76,3 +76,44 @@ pub fn ordinary_world(
     network: [u8; 32],
     result_hash: [u8; 32],
 ) -> Option<OrdinaryWorld>;
+
+/// Global schedule projection from a verified R, including the native compact
+/// pulse body at B−1. A boundary marker requires the complete incumbent-signed
+/// successor relation to be checked separately by epoch_boundary::successor.
+#[derive(Copy)]
+pub struct EpochWorld {
+    pub following: payload::Span,
+    pub predecessor: payload::Span,
+    pub world: OrdinaryWorld,
+    pub pending: bool,
+    pub boundary: bool,
+    pub pulse: payload::Span,
+}
+pub fn epoch_world(
+    preimage: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    result_hash: [u8; 32],
+) -> Option<EpochWorld>;
+
+/// Require native control in the authenticated Core header to equal R's exact optional
+/// beacon original. A published Global B−1 pulse has one compact public-pulse frame.
+pub fn control_matches(
+    data: &[u8],
+    preimage: payload::Span,
+    height: u64,
+    result_hash: [u8; 32],
+    header: &[u8],
+    control: payload::Span,
+) -> bool;
+
+/// Authenticate the execution prestate under the incumbent-certified R and match an
+/// independently retained predecessor World root before advancing an archive cursor.
+pub fn world_extends(
+    data: &[u8],
+    preimage: payload::Span,
+    height: u64,
+    result_hash: [u8; 32],
+    expected_parent: [u8; 32],
+) -> bool;

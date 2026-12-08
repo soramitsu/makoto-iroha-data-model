@@ -1,0 +1,47 @@
+/// Facts from the independently authenticated active, validated DKG session.
+#[derive(Copy)]
+pub struct Session {
+    pub network: [u8; 32],
+    pub identity: [u8; 32],
+    pub roster: [u8; 32],
+    pub transcript: [u8; 32],
+    pub group_key: [u8; 96],
+    pub seats: usize,
+}
+/// Identities from the exact locally certified previous height. Core and Iroha
+/// have distinct hashes and the pulse signs both of them.
+#[derive(Copy)]
+pub struct Parent {
+    pub core: [u8; 32],
+    pub result_hash: [u8; 32],
+    pub iroha: [u8; 32],
+}
+#[derive(Copy)]
+pub struct Link {
+    pub id: [u8; 32],
+    pub seed: [u8; 32],
+    pub successor_seed: [u8; 32],
+}
+/// Authenticate a compact Global pulse, including the unique threshold signature,
+/// its derived seed, pulse identity and the independent NPoS successor seed.
+/// The caller binds session lifetime, roster and transcript to the retained World,
+/// checks the requested NPoS height and controls whether the original can be installed.
+pub fn verify(
+    data: &[u8],
+    used: usize,
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+) -> Option<Link>;
+
+/// Project an existing admitted session from the complete retained original. The caller
+/// authenticates that exact original and active session pointer against the parent World.
+/// The original World row is the persisted representation of a previously proved DKG.
+/// This operation cannot admit, activate or replace a new DKG transcript.
+pub fn retained_session(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    active: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+) -> Option<Session>;
