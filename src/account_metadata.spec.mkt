@@ -1,5 +1,5 @@
 use payload::Span;
-/// A native SetKeyValue<Account> envelope. Target, name and JSON retain their exact input bytes.
+/// A native SetKeyValue<Account> or RemoveKeyValue<Account>. Set retains its exact original JSON; removal has an empty JSON span.
 /// The ordinary family accepts unambiguous ASCII names and canonical scalar JSON metadata.
 #[derive(Copy)]
 pub struct Change {
@@ -10,10 +10,13 @@ pub struct Change {
     pub content: Span,
     pub body: Span,
     pub native: bool,
+    pub remove: bool,
 }
 pub fn decode(data: &[u8], wrapped: Span) -> Option<Change>;
-/// Exact native gas is the base SetKeyValue price plus the canonical JSON's UTF-8 byte count.
+/// Native removal costs 48. Insertion costs 64 plus the length of the canonical JSON.
 pub fn gas(change: Change) -> u64
-    ensures result == 0 || 64 <= result && result <= 1088;
-/// Validate the supported ordinary map-key and scalar originals while opening persisted account details.
+    ensures result == 0 || result == 48 || 64 <= result && result <= 1088;
+/// Validate an ordinary, nonreserved metadata key.
+pub fn ordinary_name(data: &[u8], key: Span) -> bool;
+/// Validate the complete key and scalar originals while opening a persisted AccountValue.
 pub fn ordinary_entry(data: &[u8], key: Span, json: Span) -> bool;
