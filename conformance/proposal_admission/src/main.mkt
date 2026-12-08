@@ -1,0 +1,102 @@
+fn fill(buf: &mut [u8], n: usize) -> bool
+    uses io
+{
+    if n > buf.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        match read_byte() {
+            Some(b) => {
+                buf[i] = b;
+            }
+            None => {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn word() -> Option<u64>
+    uses io
+{
+    let mut n = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        match read_byte() {
+            Some(b) => {
+                n |= (b as u64) << ((i * 8) as u32);
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    Some(n)
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut network = [0u8; 32];
+    let net = fill(&mut network, 32);
+    let time = word();
+    let params_size = word();
+    let proposal_size = word();
+    let hash_size = word();
+    let block = match time {
+        Some(n) => n,
+        None => {
+            return 2;
+        }
+    };
+    let p = match params_size {
+        Some(n) => n as usize,
+        None => {
+            return 2;
+        }
+    };
+    let b = match proposal_size {
+        Some(n) => n as usize,
+        None => {
+            return 2;
+        }
+    };
+    let h = match hash_size {
+        Some(n) => n as usize,
+        None => {
+            return 2;
+        }
+    };
+    let mut params = [0u8; 16384];
+    let mut proposal = [0u8; 65535];
+    let mut expected = [0u8; 2048];
+    let mut actual = [0u8; 2048];
+    let original = fill(&mut params, p);
+    let body = fill(&mut proposal, b);
+    let hashes = fill(&mut expected, h);
+    let tail = read_byte();
+    if !net || !original || !body || !hashes || tail != None {
+        return 2;
+    }
+    let admitted = proposal_admission::ordinary(
+        &proposal,
+        b,
+        network,
+        block,
+        &params,
+        p,
+        &mut actual,
+    );
+    if !admitted {
+        return 1;
+    }
+    if actual == expected { 0 } else { 2 }
+}

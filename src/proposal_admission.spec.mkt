@@ -1,0 +1,27 @@
+/// Signed millisecond admission against the mathematical expiration instant, even when the
+/// sum of creation and lifetime exceeds the largest representable u64 millisecond timestamp.
+pub fn in_window(created: u64, lifetime: u64, maximum: u64, block: u64) -> bool
+    ensures result
+        == (created < block
+            && lifetime <= maximum
+            && block as int <= created as int + lifetime as int);
+
+/// Check block-local admission for a resultless ordinary proposal with external transactions.
+/// The caller supplies the candidate header's time and the predecessor's authenticated bare
+/// Parameters. Every signed creation time must precede the block time, every signed TTL must
+/// be present and within the governed maximum, and the block time may equal the expiration.
+/// This slice admits parameters with sender-sequence and height-expiry enforcement disabled.
+///
+/// The caller provides 32 writable bytes per entry. On success the initialized prefix contains
+/// distinct SignedTransaction hashes in ascending byte order, for lookup in the caller's
+/// authenticated committed-transaction index. That cross-height check is a separate gate.
+/// Other admission policies, instruction execution and certification have their own gates.
+pub fn ordinary(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+) -> bool;

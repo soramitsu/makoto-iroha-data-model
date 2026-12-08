@@ -1,0 +1,261 @@
+use payload::Span;
+use payload::Layout;
+
+fn maximum_lifetime(data: &[u8], used: usize) -> Option<u64> {
+    let mut all = compact_record::reader(&data, Span { start: 0, end: used });
+    let mut transaction = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        let value = compact_record::field(&data, &mut all);
+        if i == 2 {
+            transaction = value;
+        }
+        i += 1;
+    }
+    if !compact_record::done(&all) {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, transaction);
+    let mut maximum = 0u64;
+    i = 0;
+    while i < 9
+        decreases 9 - i
+    {
+        let value = compact_record::field(&data, &mut r);
+        let width: usize = if i < 5 || i == 6 { 8 } else if i == 5 { 2 } else { 1 };
+        let n = match compact_record::word(&data, value, width) {
+            Some(n) => n,
+            None => {
+                return None;
+            }
+        };
+        if (i < 7 && n == 0) || (i >= 7 && n != 0) {
+            return None;
+        }
+        if i == 6 {
+            maximum = n;
+        }
+        i += 1;
+    }
+    if compact_record::done(&r) { Some(maximum) } else { None }
+}
+
+pub fn in_window(created: u64, lifetime: u64, maximum: u64, block: u64) -> bool {
+    // Rust Duration can represent the sum of two full u64 millisecond values.
+    // Comparing elapsed milliseconds preserves that range without forming the sum.
+    created < block && lifetime <= maximum && block - created <= lifetime
+}
+
+fn admission_hash(
+    data: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    block: u64,
+    maximum: u64,
+) -> Option<[u8; 32]> {
+    let envelope = match transfer_input::envelope(&data, entry) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let body = match transaction::authenticated_payload(&data, envelope, network) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let timing = match transaction::timing_at(&data, body, Layout::Compact) {
+        Some(t) => t,
+        None => {
+            return None;
+        }
+    };
+    let ttl = match transaction::time_to_live_ms(&timing) {
+        Some(t) => t,
+        None => {
+            return None;
+        }
+    };
+    if !in_window(timing.creation_time_ms, ttl, maximum, block) {
+        return None;
+    }
+    // ExternalEntrypointRef hashes variant zero followed by the compact length and bare payload.
+    // Authentication already checked the compact field and its canonical length.
+    let mut prefix = [0u8; 14];
+    let size = payload::write_length(
+        &mut prefix,
+        4,
+        Layout::Compact,
+        (body.end - body.start) as u64,
+    );
+    let n = match size {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut state = blake2::start();
+    let head = blake2::update(&mut state, &prefix, 0, n);
+    let rest = blake2::update(&mut state, &data, body.start, body.end);
+    if !head || !rest {
+        return None;
+    }
+    let mut digest = blake2::finish(&state);
+    digest[31] |= 1;
+    Some(digest)
+}
+
+fn write_hash(hashes: &mut [u8], slot: usize, value: [u8; 32]) {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        hashes[slot * 32 + i] = value[i];
+        i += 1;
+    }
+}
+
+fn compare(hashes: &[u8], a: usize, b: usize) -> i32 {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let x = hashes[a * 32 + i];
+        let y = hashes[b * 32 + i];
+        if x < y {
+            return -1;
+        }
+        if x > y {
+            return 1;
+        }
+        i += 1;
+    }
+    0
+}
+
+fn swap(hashes: &mut [u8], a: usize, b: usize) {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let x = hashes[a * 32 + i];
+        hashes[a * 32 + i] = hashes[b * 32 + i];
+        hashes[b * 32 + i] = x;
+        i += 1;
+    }
+}
+
+fn sift(hashes: &mut [u8], start: usize, end: usize) {
+    let mut i = start;
+    while i < end / 2
+        decreases end - i
+    {
+        let mut child = i * 2 + 1;
+        if child + 1 < end && compare(&hashes, child, child + 1) < 0 {
+            child += 1;
+        }
+        if compare(&hashes, i, child) >= 0 {
+            return;
+        }
+        swap(&mut hashes, i, child);
+        i = child;
+    }
+}
+
+fn unique(hashes: &mut [u8], count: usize) -> bool {
+    let mut i = count / 2;
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        sift(&mut hashes, i, count);
+    }
+    i = count;
+    while i > 1
+        decreases i
+    {
+        i -= 1;
+        swap(&mut hashes, 0, i);
+        sift(&mut hashes, 0, i);
+        if compare(&hashes, 0, i) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn ordinary(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+) -> bool {
+    let maximum = match maximum_lifetime(&parameters, params_size) {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(s) => s,
+        None => {
+            return false;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut r);
+    if count == 0 || count > hashes.len() / 32 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let entry = compact_record::field(&proposal, &mut r);
+        let digest = match admission_hash(&proposal, entry, network, block_time_ms, maximum) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        write_hash(&mut hashes, i, digest);
+        i += 1;
+    }
+    if !compact_record::done(&r) {
+        return false;
+    }
+    let distinct = unique(&mut hashes, count);
+    distinct
+}
+
+#[test]
+fn signed_time_and_lifetime_boundaries() {
+    let equal = in_window(9, 1, 1, 9);
+    let future = in_window(10, 1, 1, 9);
+    let boundary = in_window(8, 1, 1, 9);
+    let expired = in_window(8, 1, 1, 10);
+    let excess = in_window(8, 2, 1, 9);
+    let wide = in_window(u64::MAX - 1, 10, 10, u64::MAX);
+    assert !equal && !future && boundary && !expired && !excess && wide;
+}
+
+#[test]
+fn membership_sorts_whole_hashes_and_refuses_nonadjacent_duplicates() {
+    let mut h = [0u8; 160];
+    h[31] = 4;
+    h[63] = 1;
+    h[95] = 3;
+    h[127] = 2;
+    h[159] = 5;
+    let ok = unique(&mut h, 5);
+    assert ok && h[31] == 1 && h[63] == 2 && h[95] == 3 && h[127] == 4 && h[159] == 5;
+    h[159] = 2;
+    let duplicate = unique(&mut h, 5);
+    assert !duplicate;
+}

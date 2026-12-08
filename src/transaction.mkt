@@ -3,8 +3,11 @@ use signed_payload::optional_nonzero;
 use hex::LetterCase;
 use payload::Layout;
 
-fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
-    let mut at = start;
+pub fn timing_at(data: &[u8], body: Span, layout: Layout) -> Option<Timing> {
+    if body.start > body.end || body.end > data.len() {
+        return None;
+    }
+    let mut at = body.start;
     let mut created: u64 = 0;
     let mut ttl: u64 = 0;
     let mut nonce: u32 = 0;
@@ -13,7 +16,7 @@ fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
         invariant index <= 9
         decreases 9 - index
     {
-        let field = match payload::read_field(&data, at, data.len(), layout) {
+        let field = match payload::read_field(&data, at, body.end, layout) {
             Some(span) => span,
             None => {
                 return None;
@@ -52,7 +55,7 @@ fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
         at = field.end;
         index += 1;
     }
-    if at != data.len() {
+    if at != body.end {
         return None;
     }
     Some(Timing { creation_time_ms: created, ttl_or_zero: ttl, nonce_or_zero: nonce })
@@ -62,7 +65,7 @@ pub fn timing(data: &[u8]) -> Option<Timing> {
     let name = b"iroha_data_model::transaction::signed::model::TransactionPayload";
     let schema = sha256::schema_hash(&name);
     match frame::open_frame(&data, data.len(), &schema, 8) {
-        Some(view) => timing_fields(&data, view.start, view.layout),
+        Some(view) => timing_at(&data, Span { start: view.start, end: data.len() }, view.layout),
         None => None,
     }
 }
@@ -100,10 +103,10 @@ fn field_count_and_frame_identity() {
     // Opaque fields can be empty in this projection test.
     let data = [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0];
     let bare = timing(&data);
-    let ok = timing_fields(&data, 0, Layout::Compact);
-    let missing = timing_fields(&data, 1, Layout::Compact);
+    let ok = timing_at(&data, Span { start: 0, end: data.len() }, Layout::Compact);
+    let missing = timing_at(&data, Span { start: 1, end: data.len() }, Layout::Compact);
     let extra = [0u8, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
-    let trailing = timing_fields(&extra, 0, Layout::Compact);
+    let trailing = timing_at(&extra, Span { start: 0, end: extra.len() }, Layout::Compact);
     assert bare == None && missing == None && trailing == None;
     assert ok == Some(Timing { creation_time_ms: 7, ttl_or_zero: 0, nonce_or_zero: 0 });
 }

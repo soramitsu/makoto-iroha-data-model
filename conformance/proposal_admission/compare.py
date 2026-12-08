@@ -1,0 +1,63 @@
+"""Compare signed proposals and stock transaction hashes with the in-process Rust block worker."""
+
+import argparse
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+
+
+def compile_reference(core, rust_dir, destination):
+    deps = core.parent
+    index = deps.parent / ".fingerprint"
+    stamp = index / core.stem.removeprefix("lib") / "lib-iroha_core.json"
+    args = [
+        "rustc", "--edition=2024", HERE / "reference.rs",
+        "-L", f"dependency={deps}", "--extern", f"iroha_core={core}",
+    ]
+    crates = {"iroha_crypto", "iroha_data_model", "norito"}
+    for _, name, _, checksum in json.loads(stamp.read_text())["deps"]:
+        if name not in crates:
+            continue
+        key = checksum.to_bytes(8, "little").hex()
+        origin = next(p for p in index.glob(f"*/lib-{name}") if p.read_text().strip() == key)
+        suffix = origin.parent.name.rsplit("-", 1)[1]
+        args.extend(["--extern", f"{name}={deps}/lib{name}-{suffix}.rlib"])
+    for native in (deps.parent / "build").glob("*/out"):
+        args.extend(["-L", f"native={native}"])
+    subprocess.run([*args, "-o", destination], cwd=rust_dir, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", type=Path, required=True, help="iroha_core rlib built with dev-tools,iroha-core-tests")
+    parser.add_argument("--iroha", type=Path, required=True, help="Rust checkout with the matching rust-toolchain.toml")
+    parser.add_argument("--kamotsu", type=Path, required=True)
+    args = parser.parse_args()
+    subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
+    native = HERE / "target/debug/check_proposal_admission"
+    with tempfile.TemporaryDirectory(prefix="iroha-admission-") as tmp:
+        out = Path(tmp)
+        reference = out / "reference"
+        compile_reference(args.core.resolve(), args.iroha.resolve(), reference)
+        subprocess.run([reference, out], check=True)
+        parameters = (out / "parameters.bare").read_bytes()
+        network = (out / "network").read_bytes()
+        assert len(network) == 32
+        lines = (out / "expected.tsv").read_text().splitlines()
+        for line in lines:
+            name, expected, block = line.split("\t")
+            proposal = (out / f"{name}.nrt").read_bytes()
+            hashes = (out / f"{name}.hashes").read_bytes()
+            header = struct.pack("<4Q", int(block), len(parameters), len(proposal), len(hashes))
+            result = subprocess.run([native], input=network + header + parameters + proposal + hashes)
+            assert result.returncode == 1 - int(expected), (name, result.returncode, expected)
+        accepted = sum(int(line.split("\t")[1]) for line in lines)
+        print(f"{len(lines)} proposals matched Rust ({accepted} accepted, {len(lines) - accepted} refused).")
+
+
+if __name__ == "__main__":
+    main()

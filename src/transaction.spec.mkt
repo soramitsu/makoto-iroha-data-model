@@ -12,6 +12,10 @@ pub struct Timing {
 /// This checks the outer layout, field boundaries and the three projected fields.
 pub fn timing(data: &[u8]) -> Option<Timing>;
 
+/// Project the same fields from an already delimited bare payload, including one embedded
+/// in a signed proposal. The caller identifies the layout from the containing frame.
+pub fn timing_at(data: &[u8], body: Span, layout: payload::Layout) -> Option<Timing>;
+
 /// Lifetime in milliseconds, absent when no expiry was supplied.
 pub fn time_to_live_ms(t: &Timing) -> Option<u64>;
 
