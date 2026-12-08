@@ -166,10 +166,14 @@ pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
         };
         let cost = match decode(&data, wrapped) {
             Some(v) => gas(v),
-            None => match ordinary_log_gas(&data, wrapped) {
-                Some(n) => n,
-                None => {
-                    return None;
+            None => if account_registration::decode(&data, wrapped) != None {
+                account_registration::gas()
+            } else {
+                match ordinary_log_gas(&data, wrapped) {
+                    Some(n) => n,
+                    None => {
+                        return None;
+                    }
                 }
             },
         };

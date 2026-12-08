@@ -1,0 +1,18 @@
+use payload::Span;
+
+/// A single Ed25519 account with an empty label, UAID and opaque IDs.
+/// A reserved native metadata entry is an authorization rejection. Its value
+/// must be canonical; this projection reads null, booleans and unsigned integers.
+#[derive(Copy)]
+pub struct Registration {
+    pub key: [u8; 32],
+    pub id: Span,
+    pub account: Span,
+    pub restricted: bool,
+}
+
+/// Decode an original compact RegisterBox::Account, including each wrapper.
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Registration>;
+
+/// Meter the base register and native Kaigi escrow lookup.
+pub fn gas() -> u64;

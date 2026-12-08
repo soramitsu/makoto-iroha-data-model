@@ -1,0 +1,181 @@
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+
+pub fn gas() -> u64 {
+    200 + 32768
+}
+
+fn same(data: &[u8], span: Span, text: &[u8]) -> bool {
+    if span.start > span.end || span.end > data.len() || span.end - span.start != text.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < text.len()
+        decreases text.len() - i
+    {
+        if data[span.start + i] != text[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn scalar(data: &[u8], s: Span) -> bool {
+    let no = b"false";
+    let yes = b"true";
+    let null = b"null";
+    if same(&data, s, &no) || same(&data, s, &yes) || same(&data, s, &null) {
+        return true;
+    }
+    if s.start >= s.end || s.end > data.len() || (s.end - s.start > 1 && data[s.start] == 48) {
+        return false;
+    }
+    let mut number = 0u64;
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        let c = data[i];
+        if c < 48 || c > 57 {
+            return false;
+        }
+        let digit = (c - 48) as u64;
+        if number > (u64::MAX - digit) / 10 {
+            return false;
+        }
+        number = number * 10 + digit;
+        i += 1;
+    }
+    true
+}
+
+fn string(data: &[u8], wrapped: Span) -> Option<Span> {
+    let value = match payload::read_string(&data, wrapped.start, wrapped.end, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if value.end != wrapped.end {
+        return None;
+    }
+    Some(value)
+}
+
+fn metadata(data: &[u8], raw: Span) -> Option<bool> {
+    let mut map = reader(&data, raw);
+    let count = compact_record::count(&data, &mut map);
+    if count == 0 && done(&map) {
+        return Some(false);
+    }
+    if count != 1 {
+        return None;
+    }
+    let entry = field(&data, &mut map);
+    let mut row = reader(&data, entry);
+    let name = field(&data, &mut row);
+    let val = field(&data, &mut row);
+    let mut json = reader(&data, val);
+    let encoded = field(&data, &mut json);
+    if !done(&map) || !done(&row) || !done(&json) {
+        return None;
+    }
+    let key = match string(&data, name) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let text = match string(&data, encoded) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let transfer = b"asset_transfer_controls";
+    let fee = b"retail_fee_enrollment";
+    let nonce = b"contract_deploy_nonce";
+    if (same(&data, key, &transfer) || same(&data, key, &fee) || same(&data, key, &nonce))
+        && scalar(&data, text) {
+        return Some(true);
+    }
+    None
+}
+
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Registration> {
+    let wire_id = b"\x0eiroha.register";
+    let type_name = b"iroha_data_model::isi::register::RegisterBox";
+    let record = match transfer_input::typed_box(&data, wrapped, &wire_id, &type_name) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let op = match compact_record::variant(&data, record, 2) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut instruction = reader(&data, op);
+    let account = field(&data, &mut instruction);
+    let mut body = reader(&data, account);
+    let id = field(&data, &mut body);
+    let meta = field(&data, &mut body);
+    let label = field(&data, &mut body);
+    let uaid = field(&data, &mut body);
+    let opaque = field(&data, &mut body);
+    if !done(&instruction)
+        || !done(&body)
+        || compact_record::word(&data, label, 1) != Some(0u64)
+        || compact_record::word(&data, uaid, 1) != Some(0u64)
+        || compact_record::word(&data, opaque, 8) != Some(0u64) {
+        return None;
+    }
+    let key = match account_id::ed25519_key_at(&data, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if key == [0u8; 32] {
+        return None;
+    }
+    let restricted = match metadata(&data, meta) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Registration { key: key, id: id, account: account, restricted: restricted })
+}
+
+#[test]
+fn stock_account_boxes_distinguish_creation_from_reserved_metadata() {
+    let plain = b"\x0f\x0eiroha.register\x9c\x01\x94\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00.\x9f\xa4KD\xacR\x95\xa0\xb3N\x05\xed\xcbA3\x00l\x00\x00\x00\x00\x00\x00\x00Y(\xe0\xb3BT\x93X\x02\x02\x00\x00\x00gfO\x00\x00\x00\x00J!\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01/\x01\x0a\x01{\x01)\x01\xf5\x016\x01R\x01\x00\x01\x5c\x01\xd4\x01r\x01\x0a\x01?\x01\xe7\x01\xac\x01\xd0\x01\x8c\x01\x85\x01\xa4\x01\xe2\x01\x9c\x01\xd6\x01\xf4\x01\x8d\x01\x19\x01\x05\x01\xe2\x01v\x01\xda\x01\xc6\x01\xff\x01\xef\x08\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00";
+    let plain_account = match decode(&plain, Span { start: 0, end: plain.len() }) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let reserved = b"\x0f\x0eiroha.register\xbc\x01\xb4\x00\x00\x00\x00\x00\x00\x00NRT0\x00\x00.\x9f\xa4KD\xacR\x95\xa0\xb3N\x05\xed\xcbA3\x00\x8c\x00\x00\x00\x00\x00\x00\x00=\x0f\xf0\xafG\xa10M\x02\x02\x00\x00\x00\x86\x01\x84\x01O\x00\x00\x00\x00J!\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01U\x01&\x01\xf7\x01B\x01\x94\x01\x17\x01\x11\x01\xb3\x01\xbc\x01S\x01\x0b\x01\xa4\x01O\x01\xf6\x01\xf6\x01\xda\x01\xb0\x01\xf0\x01\xab\x01q\x01\xaf\x01\x83\x01/\x01A\x01\xa7\x01\xfe\x01;\x01\x9f\x01\xda\x01\xed\x01\x9c\x01`&\x01\x00\x00\x00\x00\x00\x00\x00\x1d\x18\x17asset_transfer_controls\x03\x02\x011\x01\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00";
+    let reserved_account = match decode(&reserved, Span { start: 0, end: reserved.len() }) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert !plain_account.restricted && reserved_account.restricted;
+    assert plain_account.key != reserved_account.key
+        && plain_account.id.end - plain_account.id.start == 79;
+    let truncated = decode(&plain, Span { start: 0, end: plain.len() - 1 });
+    assert truncated == None;
+    let price = gas();
+    assert price == 32968;
+}
