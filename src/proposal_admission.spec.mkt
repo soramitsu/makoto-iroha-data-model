@@ -37,3 +37,17 @@ pub fn ordinary(
 /// duplicates. Use the same insertion order to build and to reconstruct the
 /// ordinary local membership arena. Unused workspace is preserved.
 pub fn order_unique(hashes: &mut [u8], count: usize) -> bool;
+
+/// Single-call specialization. When measured, verify the exact signed source
+/// and its gas cap, while keeping all ordinary time, size and route checks.
+pub fn measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+    call: Option<transfer_input::MeasuredCall>,
+) -> bool;
