@@ -1,7 +1,9 @@
 pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> Option<Action> {
     let signed = match transaction::authenticated_payload(&data, envelope, network) {
         Some(v) => v,
-        None => { return None; }
+        None => {
+            return None;
+        }
     };
     let mut tx = compact_record::reader(&data, signed);
     let domain = compact_record::field(&data, &mut tx);
@@ -15,24 +17,35 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
     let fee = compact_record::field(&data, &mut tx);
     let metadata = compact_record::field(&data, &mut tx);
     let attachments = compact_record::field(&data, &mut tx);
-    if !compact_record::done(&tx) { return None; }
+    if !compact_record::done(&tx) {
+        return None;
+    }
     let creation_time_ms = match compact_record::word(&data, created, 8) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let sequence = match compact_record::variant(&data, executable, 0) {
         Some(v) => v,
-        None => { return None; }
+        None => {
+            return None;
+        }
     };
     let mut items = compact_record::reader(&data, sequence);
     let n = compact_record::count(&data, &mut items);
-    if !items.ok || index >= n || n > items.end - items.at { return None; }
+    if !items.ok || index >= n || n > items.end - items.at {
+        return None;
+    }
     let mut found: Option<Span> = None;
     let mut i: usize = 0;
     while i < n
         decreases n - i
     {
         let item = compact_record::field(&data, &mut items);
-        if !items.ok { return None; }
+        if !items.ok {
+            return None;
+        }
         if i == index {
             let wire_id = b"\x25iroha.instruction.v1::zk::VerifyProof";
             let schema = b"iroha_data_model::isi::zk::VerifyProof";
@@ -40,16 +53,28 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
             match found {
                 Some(bare) => {
                     let fields = proof_attachment::read(&data, bare);
-                    if fields == None { return None; }
+                    if fields == None {
+                        return None;
+                    }
                 },
-                None => { return None; }
+                None => {
+                    return None;
+                }
             }
         }
         i += 1;
     }
-    if !compact_record::done(&items) { return None; }
+    if !compact_record::done(&items) {
+        return None;
+    }
     match found {
-        Some(body) => Some(Action { authority: authority, creation_time_ms: creation_time_ms, index: index, count: n, body: body }),
+        Some(body) => Some(Action {
+            authority: authority,
+            creation_time_ms: creation_time_ms,
+            index: index,
+            count: n,
+            body: body,
+        }),
         None => None,
     }
 }
@@ -58,7 +83,10 @@ pub fn select_frame(data: &[u8], used: usize, network: [u8; 32], index: usize) -
     let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
     let schema = sha256::schema_hash(&name);
     let signed = match compact_record::compact_frame(&data, Span { start: 0, end: used }, &schema) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     select(&data, signed, network, index)
 }

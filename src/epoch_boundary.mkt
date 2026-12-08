@@ -665,7 +665,9 @@ fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
         96 * members.count,
     ) {
         Some(v) => v,
-        None => { return None; }
+        None => {
+            return None;
+        }
     };
     Some(Successor {
         admitted: admitted,
