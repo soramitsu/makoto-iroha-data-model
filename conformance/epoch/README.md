@@ -5,7 +5,7 @@ The original certificates on the first-release capture provide the execution-res
 Regenerate from the Hyperledger Iroha checkout with the checked-in example.
 
 ```sh
-cargo run -p iroha_data_model --features test-fixtures --example makoto_epoch_boundary -- /path/to/iroha_data_model/conformance/epoch/fixtures
+cargo run -p iroha_data_model --features test-fixtures,transparent_api --example makoto_epoch_boundary -- /path/to/iroha_data_model/conformance/epoch/fixtures
 ```
 
 Each `trusted.bin` contains the mock independently supplied incumbent context and result hash. Each `expected.bin` contains the successor context and canonical counted roster. The driver verifies positive outputs and exercises semantic refusals with a freshly computed result hash and frame CRC for each mutation. The fixture generator's optional second argument `retain` or `activate` exports a corresponding four-block history, with genuine Rust CommitQCs and availability manifests, to the specified directory.
