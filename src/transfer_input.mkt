@@ -352,7 +352,13 @@ fn option_value(data: &[u8], s: Span) -> Option<Span> {
     Some(Span { start: v.start, end: v.end })
 }
 
-fn public_route(data: &[u8], s: Span) -> bool {
+fn global_plan() -> [u8; 32] {
+    // Global lane zero and data space zero are encoded as LE u32 and LE u64.
+    let preimage = b"iroha:routing-plan:v1\0\0\0\0\0\0\0\0\0\0\0\0";
+    iroha_hash::hash_prefix(&preimage, preimage.len())
+}
+
+fn public_route(data: &[u8], s: Span, plan: &[u8; 32]) -> bool {
     let mut r = reader(&data, s);
     let entrypoint = field(&data, &mut r);
     let lane = field(&data, &mut r);
@@ -365,7 +371,7 @@ fn public_route(data: &[u8], s: Span) -> bool {
         || entrypoint.end - entrypoint.start != 32
         || digest.end - digest.start != 32
         || (data[entrypoint.end - 1] & 1) == 0
-        || (data[digest.end - 1] & 1) == 0
+        || !equal(&data, digest, &plan)
         || !equal(&data, lane, &global_lane)
         || !equal(&data, space, &global_space) {
         return false;
@@ -386,41 +392,42 @@ fn public_route(data: &[u8], s: Span) -> bool {
         && word(&data, role, 4) == Some(0)
 }
 
-fn ordinary_context(data: &[u8], s: Span, expected: usize) -> bool {
+fn ordinary_context(data: &[u8], s: Span, expected: usize) -> Option<Span> {
     let present = match option_value(&data, s) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     // Certified stored proposals can precede route attachment. The caller's
     // trusted parent State independently fixes the one global ownership bucket.
     if present.start == present.end {
-        return word(&data, s, 1) == Some(0);
+        return if word(&data, s, 1) == Some(0) { Some(present) } else { None };
     }
     let mut r = reader(&data, present);
     let version = field(&data, &mut r);
     let external = field(&data, &mut r);
     let merge = field(&data, &mut r);
     if !done(&r) || word(&data, version, 1) != Some(1) || word(&data, merge, 1) != Some(0) {
-        return false;
+        return None;
     }
     let mut seq = reader(&data, external);
     let n = count(&data, &mut seq);
     if n != expected {
-        return false;
+        return None;
     }
+    let plan = global_plan();
     let mut i: usize = 0;
     while i < n
         decreases n - i
     {
         let route = field(&data, &mut seq);
-        if !seq.ok || !public_route(&data, route) {
-            return false;
+        if !seq.ok || !public_route(&data, route, &plan) {
+            return None;
         }
         i += 1;
     }
-    done(&seq)
+    if done(&seq) { Some(external) } else { None }
 }
 
 fn header_height(data: &[u8], s: Span) -> u64 {
@@ -497,7 +504,7 @@ fn service_only(data: &[u8], s: Span, height: u64) -> bool {
     }
 }
 
-pub fn entries(data: &[u8], used: usize) -> Option<Span> {
+pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields> {
     let body = match compact_record::signed_block(&data, used) {
         Some(v) => v,
         None => {
@@ -536,10 +543,20 @@ pub fn entries(data: &[u8], used: usize) -> Option<Span> {
     }
     let mut seq = reader(&data, transactions);
     let n = count(&data, &mut seq);
-    if !seq.ok || !ordinary_context(&data, context, n) {
+    if !seq.ok {
         return None;
     }
-    Some(transactions)
+    match ordinary_context(&data, context, n) {
+        Some(routes) => Some(OrdinaryFields { entries: transactions, routes: routes }),
+        None => None,
+    }
+}
+
+pub fn entries(data: &[u8], used: usize) -> Option<Span> {
+    match ordinary_fields(&data, used) {
+        Some(v) => Some(v.entries),
+        None => None,
+    }
 }
 
 #[test]
@@ -591,8 +608,9 @@ fn route_and_expiry_require_canonical_options() {
     let context = ordinary_context(&absent, Span { start: 0, end: 1 }, 1);
     let missing = optional_word(&absent, Span { start: 0, end: 1 }, 8, true);
     let no_nonce = optional_word(&absent, Span { start: 0, end: 1 }, 4, false);
-    let fieldless = public_route(&absent, Span { start: 0, end: 1 });
-    assert context && !missing && no_nonce && !fieldless;
+    let plan = global_plan();
+    let fieldless = public_route(&absent, Span { start: 0, end: 1 }, &plan);
+    assert context != None && !missing && no_nonce && !fieldless;
     let trailer = [0u8, 0];
     let wrong = option_value(&trailer, Span { start: 0, end: 2 });
     let block = entries(&trailer, 2);
@@ -650,16 +668,17 @@ fn public_context_excludes_lane_merges_and_non_global_routes() {
     let decoded_entry = hex::decode(&entry_hex, &mut entry);
     assert decoded_entry == None;
     let span = Span { start: 0, end: entry.len() };
-    let route = public_route(&entry, span);
+    let plan = global_plan();
+    let route = public_route(&entry, span, &plan);
     assert route;
     // Turn its coordinator into a participant.
     entry[entry.len() - 4] = 1;
-    let foreign_role = public_route(&entry, span);
+    let foreign_role = public_route(&entry, span, &plan);
     assert !foreign_role;
     entry[entry.len() - 4] = 0;
     // Alternate data space on the external context itself.
     entry[41] ^= 1;
-    let foreign_space = public_route(&entry, span);
+    let foreign_space = public_route(&entry, span, &plan);
     assert !foreign_space;
     let mut canonical = [0u8; 129];
     let canonical_hex = b"017f01017a01000000000000007120d8b2c11f18b3d04430ec41b88e48ff12d264bd590b14eb88a246f4ef6bb912d305040000000009080000000000000000203721da458c07608536d0cd981da42c9d6700b81b7a91a775a79c9ae78fbcea251e0100000000000000150504000000000908000000000000000004000000000100";
@@ -668,11 +687,11 @@ fn public_context_excludes_lane_merges_and_non_global_routes() {
     let scoped = Span { start: 0, end: canonical.len() };
     let ok = ordinary_context(&canonical, scoped, 1);
     let missing = ordinary_context(&canonical, scoped, 2);
-    assert ok && !missing;
+    assert ok != None && missing == None;
     let mut merge = canonical;
     merge[merge.len() - 1] = 1;
     let invalid = ordinary_context(&merge, scoped, 1);
-    assert !invalid;
+    assert invalid == None;
     let bad_header = header_height(&canonical, scoped) > 0;
     assert !bad_header;
 }

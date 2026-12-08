@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="iroha-admission-") as tmp:
         out = Path(tmp)
         reference = out / "reference"
-        compile_reference(args.core.resolve(), args.iroha.resolve(), reference)
+        compile_reference(args.core.resolve(), args.iroha.resolve(), reference, extra=("iroha_primitives",))
         subprocess.run([reference, out], check=True)
         parameters = (out / "parameters.bare").read_bytes()
         network = (out / "network").read_bytes()
@@ -52,8 +52,10 @@ def main():
             name, expected, block = line.split("\t")
             proposal = (out / f"{name}.nrt").read_bytes()
             hashes = (out / f"{name}.hashes").read_bytes()
-            header = struct.pack("<4Q", int(block), len(parameters), len(proposal), len(hashes))
-            result = subprocess.run([native], input=network + header + parameters + proposal + hashes)
+            parameter_file = out / f"{name}.parameters.bare"
+            active = parameter_file.read_bytes() if parameter_file.exists() else parameters
+            header = struct.pack("<4Q", int(block), len(active), len(proposal), len(hashes))
+            result = subprocess.run([native], input=network + header + active + proposal + hashes)
             assert result.returncode == 1 - int(expected), (name, result.returncode, expected)
         accepted = sum(int(line.split("\t")[1]) for line in lines)
         print(f"{len(lines)} proposals matched Rust ({accepted} accepted, {len(lines) - accepted} refused).")

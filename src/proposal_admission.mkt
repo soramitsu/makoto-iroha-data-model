@@ -1,14 +1,26 @@
 use payload::Span;
 use payload::Layout;
 
-fn maximum_lifetime(data: &[u8], used: usize) -> Option<u64> {
+#[derive(Copy)]
+struct Limits {
+    lifetime: u64,
+    transactions: u64,
+    instructions: u64,
+    signed_bytes: u64,
+}
+
+fn limits(data: &[u8], used: usize) -> Option<Limits> {
     let mut all = compact_record::reader(&data, Span { start: 0, end: used });
+    let mut block = Span { start: 0, end: 0 };
     let mut transaction = Span { start: 0, end: 0 };
     let mut i: usize = 0;
     while i < 6
         decreases 6 - i
     {
         let value = compact_record::field(&data, &mut all);
+        if i == 1 {
+            block = value;
+        }
         if i == 2 {
             transaction = value;
         }
@@ -17,8 +29,19 @@ fn maximum_lifetime(data: &[u8], used: usize) -> Option<u64> {
     if !compact_record::done(&all) {
         return None;
     }
+    let mut b = compact_record::reader(&data, block);
+    let cap = compact_record::field(&data, &mut b);
+    let count = match compact_record::word(&data, cap, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !b.ok || count == 0 {
+        return None;
+    }
     let mut r = compact_record::reader(&data, transaction);
-    let mut maximum = 0u64;
+    let mut maximum = Limits { lifetime: 0, transactions: count, instructions: 0, signed_bytes: 0 };
     i = 0;
     while i < 9
         decreases 9 - i
@@ -34,8 +57,14 @@ fn maximum_lifetime(data: &[u8], used: usize) -> Option<u64> {
         if (i < 7 && n == 0) || (i >= 7 && n != 0) {
             return None;
         }
+        if i == 1 {
+            maximum.instructions = n;
+        }
+        if i == 3 {
+            maximum.signed_bytes = n;
+        }
         if i == 6 {
-            maximum = n;
+            maximum.lifetime = n;
         }
         i += 1;
     }
@@ -53,7 +82,7 @@ fn admission_hash(
     entry: Span,
     network: [u8; 32],
     block: u64,
-    maximum: u64,
+    maximum: Limits,
 ) -> Option<[u8; 32]> {
     let envelope = match transfer_input::envelope(&data, entry) {
         Some(s) => s,
@@ -67,6 +96,28 @@ fn admission_hash(
             return None;
         }
     };
+    // The ordinary signed transaction has an aligned 40-byte Norito header.
+    // Its external-entrypoint discriminant and length are outside its frame.
+    if maximum.signed_bytes < 40
+        || (envelope.end - envelope.start) as u64 > maximum.signed_bytes - 40 {
+        return None;
+    }
+    let mut fields = compact_record::reader(&data, body);
+    let deployment = compact_record::field(&data, &mut fields);
+    let authority = compact_record::field(&data, &mut fields);
+    let creation = compact_record::field(&data, &mut fields);
+    let executable = compact_record::field(&data, &mut fields);
+    let instructions = match compact_record::variant(&data, executable, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut items = compact_record::reader(&data, instructions);
+    let n = compact_record::count(&data, &mut items);
+    if !fields.ok || !items.ok || n == 0 || n as u64 > maximum.instructions {
+        return None;
+    }
     let timing = match transaction::timing_at(&data, body, Layout::Compact) {
         Some(t) => t,
         None => {
@@ -79,7 +130,7 @@ fn admission_hash(
             return None;
         }
     };
-    if !in_window(timing.creation_time_ms, ttl, maximum, block) {
+    if !in_window(timing.creation_time_ms, ttl, maximum.lifetime, block) {
         return None;
     }
     transaction::external_hash(&data, body)
@@ -172,22 +223,34 @@ pub fn ordinary(
     parameters: &[u8],
     params_size: usize,
     hashes: &mut [u8],
+    routed: bool,
 ) -> bool {
-    let maximum = match maximum_lifetime(&parameters, params_size) {
+    let maximum = match limits(&parameters, params_size) {
         Some(n) => n,
         None => {
             return false;
         }
     };
-    let entries = match transfer_input::entries(&proposal, used) {
+    let fields = match transfer_input::ordinary_fields(&proposal, used) {
         Some(s) => s,
         None => {
             return false;
         }
     };
-    let mut r = compact_record::reader(&proposal, entries);
+    let mut r = compact_record::reader(&proposal, fields.entries);
     let count = compact_record::count(&proposal, &mut r);
-    if count == 0 || count > hashes.len() / 32 {
+    let present = fields.routes.start != fields.routes.end;
+    if routed && !present {
+        return false;
+    }
+    let mut routes = compact_record::reader(&proposal, fields.routes);
+    if present {
+        let route_count = compact_record::count(&proposal, &mut routes);
+        if !routes.ok || route_count != count {
+            return false;
+        }
+    }
+    if count == 0 || count > hashes.len() / 32 || count as u64 > maximum.transactions {
         return false;
     }
     let mut i: usize = 0;
@@ -201,10 +264,27 @@ pub fn ordinary(
                 return false;
             }
         };
+        if present {
+            let route = compact_record::field(&proposal, &mut routes);
+            let mut row = compact_record::reader(&proposal, route);
+            let claimed = compact_record::field(&proposal, &mut row);
+            if !row.ok || claimed.end - claimed.start != 32 {
+                return false;
+            }
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                if proposal[claimed.start + j] != digest[j] {
+                    return false;
+                }
+                j += 1;
+            }
+        }
         write_hash(&mut hashes, i, digest);
         i += 1;
     }
-    if !compact_record::done(&r) {
+    if !compact_record::done(&r) || !compact_record::done(&routes) {
         return false;
     }
     let distinct = unique(&mut hashes, count);

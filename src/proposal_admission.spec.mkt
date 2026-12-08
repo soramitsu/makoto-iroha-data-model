@@ -10,6 +10,12 @@ pub fn in_window(created: u64, lifetime: u64, maximum: u64, block: u64) -> bool
 /// The caller supplies the candidate header's time and the predecessor's authenticated bare
 /// Parameters. Every signed creation time must precede the block time, every signed TTL must
 /// be present and within the governed maximum, and the block time may equal the expiration.
+/// Every present route must bind the individual signed input in proposal order
+/// and the canonical plan digest for the single Global lane. The full block
+/// worker requires routed=true. A partial instruction executor can consume
+/// an original before consensus route attachment.
+/// Enforce the original block's external count, signed transaction frame size
+/// and nonempty native instruction count against the parent parameters.
 /// This slice admits parameters with sender-sequence and height-expiry enforcement disabled.
 ///
 /// The caller provides 32 writable bytes per entry. On success the initialized prefix contains
@@ -24,4 +30,5 @@ pub fn ordinary(
     parameters: &[u8],
     params_size: usize,
     hashes: &mut [u8],
+    routed: bool,
 ) -> bool;
