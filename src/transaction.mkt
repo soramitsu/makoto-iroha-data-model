@@ -1,32 +1,7 @@
 use signed_payload::Deployment;
+use signed_payload::optional_nonzero;
 use hex::LetterCase;
 use payload::Layout;
-
-fn optional_nonzero(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    layout: Layout,
-    width: usize,
-) -> Option<u64> {
-    let field = match payload::read_option(&data, start, end, layout) {
-        Some(value) => value,
-        None => {
-            return None;
-        }
-    };
-    if field.end != end {
-        return None;
-    }
-    // Zero denotes an absent option internally. A present zero must be rejected.
-    if field.tag == 0 {
-        return Some(0);
-    }
-    match payload::read_nonzero(&data, field.start, field.end, width) {
-        Some(word) => if word.next == end { Some(word.value) } else { None },
-        None => None,
-    }
-}
 
 fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
     let mut at = start;

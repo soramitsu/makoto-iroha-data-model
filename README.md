@@ -2,7 +2,15 @@
 
 Check the deployment identity and read creation time, lifetime and nonce. Compare the embedded payload of a signed envelope with a separately framed payload and encode the compact external-entrypoint hash input. Stream compact signed blocks, check external entrypoint roots and directly hashed bundles, and reconstruct header hashes. For compact external transactions, the reader accepts single Ed25519 and secp256k1 authorities. The ECDSA path applies Iroha’s SHA-256 message hash to the marked payload digest and requires a compressed key and low-S signature. It verifies the signature over the marked BLAKE2b-256 digest of the bare payload, separate from the entrypoint hash. Pass a `Deployment` to `block_wire::begin` with `genesis` true only for height one and `network` set to the independently pinned genesis header hash. Check ancestry and that pin separately. Use `transaction::verify_single` for an ordinary standalone frame.
 
-Only the deployment, authority, signature and top-level field boundaries are interpreted by the streaming signature check. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
+The streaming signature check interprets the deployment, authority, signature, creation time, TTL, nonce and top-level field boundaries. TTL and nonce carry a canonical optional nonzero word. A missing TTL can be decoded and receives its rejection at transaction admission. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
+
+The [timing conformance test](conformance/timing/compare.py) uses the Rust transfer fixture to compare the three fields against the complete Rust transaction payload decoder. From the node checkout, pass the dependency directory of a build of `iroha_data_model` from the selected Rust revision.
+
+```sh
+python3 libraries/iroha_data_model/conformance/timing/compare.py \
+    --iroha ../iroha --deps "$IROHA_TARGET_DIR/debug/deps" \
+    --kamotsu .toolchain/target-observer/release/kamotsu
+```
 
 The [I105 decoder](src/i105_account.spec.mkt) reads a single Ed25519 account
 from a bounded UTF-8 span. It checks the selected network's named or numeric

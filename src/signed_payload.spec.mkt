@@ -1,4 +1,5 @@
 use blake2::Stream;
+use payload::Layout;
 
 /// Only the first block accepts the genesis signing domain.
 #[derive(Copy)]
@@ -7,7 +8,11 @@ pub struct Deployment {
     pub network: [u8; 32],
 }
 
-/// Compact TransactionPayload. Retain the authority and stream all nine fields.
+/// Compact TransactionPayload. The creation time is exactly one little-endian u64.
+/// TTL and nonce use Option<NonZeroU64> and Option<NonZeroU32>. Each is exactly
+/// one None tag or a Some tag and one canonically framed word of the stated width.
+/// The signed representation permits absent TTL. Admission enforces its presence
+/// and the governed upper limit.
 #[derive(Copy)]
 pub struct Verifier {
     deployment: Deployment,
@@ -21,8 +26,38 @@ pub struct Verifier {
     failed: bool,
 }
 
+/// Decode an entire optional nonzero integer field. Some(0) represents absence.
+pub fn optional_nonzero(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    layout: Layout,
+    width: usize,
+) -> Option<u64>
+    ensures match result {
+        Some(n) => start < end <= data.len()
+            && (if n == 0 {
+                data[start] == 0 && end == start + 1
+            } else {
+                data[start] == 1
+                    && width > 1
+                    && payload::word_width(width as int)
+                    && payload::prefix(
+                        data,
+                        start as int + 1,
+                        end as int - width as int,
+                        layout != Layout::Fixed,
+                        width as int,
+                    )
+            }),
+        None => true,
+    };
+
 pub fn start(deployment: Deployment) -> Verifier;
 pub fn push(v: &mut Verifier, byte: u8) -> bool;
+
+/// All nine field boundaries and the supported wire types passed the stream checks.
+pub fn complete(v: &Verifier) -> bool;
 
 /// Check the compact TransactionSignature over the marked bare payload digest.
 /// This authenticates bytes. Instruction semantics and permissions are separate.

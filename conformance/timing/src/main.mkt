@@ -1,0 +1,38 @@
+fn main() -> u8
+    uses io
+{
+    let mut network = [0u8; 32];
+    let mut i: usize = 0;
+    while i < network.len()
+        decreases network.len() - i
+    {
+        network[i] = match read_byte() {
+            Some(b) => b,
+            None => {
+                return 2;
+            }
+        };
+        i += 1;
+    }
+    let mut v = signed_payload::start(
+        signed_payload::Deployment { genesis: false, network: network },
+    );
+    let mut left: usize = 65536;
+    while left > 0
+        decreases left
+    {
+        match read_byte() {
+            Some(b) => {
+                let accepted = signed_payload::push(&mut v, b);
+                if !accepted {
+                    return 1;
+                }
+            }
+            None => {
+                return if signed_payload::complete(&v) { 0 } else { 1 };
+            }
+        }
+        left -= 1;
+    }
+    2
+}

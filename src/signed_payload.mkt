@@ -1,5 +1,3 @@
-use payload::Layout;
-
 pub fn start(deployment: Deployment) -> Verifier {
     Verifier {
         deployment: deployment,
@@ -11,6 +9,32 @@ pub fn start(deployment: Deployment) -> Verifier {
         field: 0,
         left: 0,
         failed: false,
+    }
+}
+
+pub fn optional_nonzero(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    layout: Layout,
+    width: usize,
+) -> Option<u64> {
+    let field = match payload::read_option(&data, start, end, layout) {
+        Some(value) => value,
+        None => {
+            return None;
+        }
+    };
+    if field.end != end {
+        return None;
+    }
+    // Zero denotes an absent option internally. A present zero must be rejected.
+    if field.tag == 0 {
+        return Some(0);
+    }
+    match payload::read_nonzero(&data, field.start, field.end, width) {
+        Some(word) => if word.next == end { Some(word.value) } else { None },
+        None => None,
     }
 }
 
@@ -49,6 +73,11 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
         }
         v.authority_len = n as usize;
     }
+    if (v.field == 2 && n != 8)
+        || (v.field == 4 && n != 1 && n != 10)
+        || (v.field == 5 && n != 1 && n != 6) {
+        return false;
+    }
     v.left = n;
     true
 }
@@ -80,7 +109,23 @@ fn consume(v: &mut Verifier, byte: u8) -> bool {
     if v.field == 1 {
         v.authority[v.authority_len - (v.left as usize)] = byte;
     }
-    // TODO: decode and re-encode the remaining typed fields before admission.
+    if v.field == 4 || v.field == 5 {
+        // The length prefix has been consumed. Its storage also fits either compact option.
+        if v.used >= v.prefix.len() {
+            return false;
+        }
+        v.prefix[v.used] = byte;
+        v.used += 1;
+        if v.left == 1 {
+            let width: usize = if v.field == 4 { 8 } else { 4 };
+            let value = optional_nonzero(&v.prefix, 0, v.used, Layout::Compact, width);
+            if value == None {
+                return false;
+            }
+            v.used = 0;
+        }
+    }
+    // Executable, fee payment, metadata and attachments still require typed decoders.
     v.left -= 1;
     if v.left == 0 {
         v.field += 1;
@@ -125,8 +170,12 @@ fn decode_signature(data: &[u8]) -> Option<[u8; 64]> {
     Some(sig)
 }
 
+pub fn complete(v: &Verifier) -> bool {
+    !v.failed && v.field == 9 && v.used == 0 && v.left == 0
+}
+
 pub fn verify(v: &Verifier, signature: &[u8]) -> bool {
-    if v.failed || v.field != 9 || v.used != 0 || v.left != 0 {
+    if !complete(&v) {
         return false;
     }
     let sig = match decode_signature(&signature) {
@@ -192,4 +241,36 @@ fn compact_signature_requires_exact_sequence() {
     data[2] = 63;
     let count = decode_signature(&data);
     assert ok == Some([0u8; 64]) && element == None && count == None;
+}
+
+#[test]
+fn timing_option_storage_resets_between_fields_and_failure_sticks() {
+    let mut v = start(Deployment { genesis: true, network: [0u8; 32] });
+    v.field = 4;
+    // Present u64 with a nonzero high byte, followed by an absent nonce.
+    let options = [10u8, 1, 8, 0, 0, 0, 0, 0, 0, 0, 128, 1, 0];
+    let mut i: usize = 0;
+    while i < options.len()
+        decreases options.len() - i
+    {
+        let accepted = push(&mut v, options[i]);
+        assert accepted;
+        i += 1;
+    }
+    assert v.field == 6 && v.used == 0 && v.left == 0;
+
+    let mut w = start(Deployment { genesis: true, network: [0u8; 32] });
+    w.field = 5;
+    let nonce = [6u8, 1, 4, 0, 0, 0, 0];
+    i = 0;
+    while i < nonce.len()
+        decreases nonce.len() - i
+    {
+        let accepted = push(&mut w, nonce[i]);
+        assert accepted == (i + 1 < nonce.len());
+        i += 1;
+    }
+    let retry = push(&mut w, 1);
+    let finished = complete(&w);
+    assert !retry && !finished;
 }
