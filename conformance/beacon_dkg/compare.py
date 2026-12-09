@@ -51,11 +51,15 @@ def compare(directory, reference, out):
     ).splitlines()
     prefix = (session[1] + session[2] + session[-1] + instance
               + struct.pack('<QQ', 8, len(epoch)) + epoch + struct.pack('<Q', 0))
-    for trace in ('complete', 'omitted', 'reordered'):
+    # A squatted index leaves the target roster permanently incomplete. Every row
+    # must match Rust (status 6 otherwise) before the participant lookup fails (11).
+    squat = subprocess.run([native], input=prefix + (out / 'squat').read_bytes(), capture_output=True)
+    assert squat.returncode == 11 and not squat.stdout, (squat.returncode, squat.stdout)
+    for trace in ('complete', 'omitted', 'withheld', 'reordered', 'adversarial'):
         printed = subprocess.check_output([native], input=prefix + (out / trace).read_bytes())
         points = bytes(map(int, printed.splitlines()))
-        if trace == 'omitted':
-            assert not points, 'missing dealer produced public shares'
+        if trace in ('omitted', 'withheld'):
+            assert not points, f'{trace}: incomplete graph produced public shares'
             continue
         assert len(points) == 480
         record = out / (trace + '-record')
@@ -71,6 +75,7 @@ def compare(directory, reference, out):
             ).strip()
             assert result == expected, (trace, result, expected)
     print('Matched complete, missing-dealer and reordered next-generation Rust traces, both group keys and all eight public shares.')
+    print('Matched the signed-refusal, withheld-edge and squatted-index traces row by row.')
     print('Rust accepted both Makoto public results and rejected a substituted group key and swapped shares for each.')
     assert len(records) == 22
     for line in records:
