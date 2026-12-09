@@ -1,3 +1,4 @@
+use payload::Layout;
 use compact_record::Reader;
 use compact_record::reader;
 use compact_record::field;
@@ -199,21 +200,7 @@ pub fn verify(
     current: sumeragi::Context,
     parent: &Parent,
 ) -> Option<Link> {
-    let zero = [0u8; 32];
-    if used > data.len()
-        || current.height < 2
-        || current.height == u64::MAX
-        || current.epoch == u64::MAX
-        || !sumeragi::global_size(session.seats)
-        || session.network == zero
-        || session.identity == zero
-        || session.roster == zero
-        || session.transcript == zero
-        || current.instance == zero
-        || current.epoch_context == zero
-        || parent.core == zero
-        || parent.result_hash == zero
-        || parent.iroha == zero {
+    if used > data.len() || !valid_context(&session, current, &parent) {
         return None;
     }
     let ty = b"iroha_data_model::consensus::FinalizedGlobalThresholdBeaconPulseV1";
@@ -228,9 +215,54 @@ pub fn verify(
     let mut seed = [0u8; 32];
     let mut id = [0u8; 32];
     let ok = fields(&data, body, &session, current, &parent, &mut signature, &mut seed, &mut id);
-    if !ok || seed == zero || id == zero {
+    if !ok {
         return None;
     }
+    let derived = derive(&session, current, &parent, signature);
+    match derived {
+        Some(v) => if v.seed == seed && v.id == id { Some(v) } else { None },
+        None => None,
+    }
+}
+
+fn valid_context(session: &Session, current: sumeragi::Context, parent: &Parent) -> bool {
+    let zero = [0u8; 32];
+    if current.height < 2
+        || current.height == u64::MAX
+        || current.epoch == u64::MAX
+        || !sumeragi::global_size(session.seats)
+        || session.network == zero
+        || session.identity == zero
+        || session.roster == zero
+        || session.transcript == zero
+        || current.instance == zero
+        || current.epoch_context == zero
+        || parent.core == zero
+        || parent.result_hash == zero
+        || parent.iroha == zero {
+        return false;
+    }
+    true
+}
+
+pub fn signing_message(
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+) -> Option<[u8; 538]> {
+    if !valid_context(&session, current, &parent) {
+        return None;
+    }
+    let payload_bytes = signed_payload(&session, current, &parent);
+    Some(signature_message(&session, &payload_bytes))
+}
+
+fn derive(
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+    signature: [u8; 48],
+) -> Option<Link> {
     let payload_bytes = signed_payload(&session, current, &parent);
     let message = signature_message(&session, &payload_bytes);
     let dst = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL:IROHA-BEACON-V1_";
@@ -257,7 +289,8 @@ pub fn verify(
     let info = b"iroha.threshold-bls.beacon-seed.hkdf-sha256.v1\0";
     let mut computed = [0u8; 32];
     let derived = hkdf::derive(&salt, &signature, &info, &mut computed);
-    if !derived || computed != seed {
+    let seed = computed;
+    if !derived || seed == [0u8; 32] {
         return None;
     }
     let mut h = blake2::start();
@@ -270,7 +303,8 @@ pub fn verify(
     feed(&mut h, &payload_bytes);
     feed(&mut h, &signature);
     feed(&mut h, &seed);
-    if mark(&h) != id {
+    let id = mark(&h);
+    if id == [0u8; 32] {
         return None;
     }
     Some(Link {
@@ -278,6 +312,55 @@ pub fn verify(
         seed: seed,
         successor_seed: seed_digest(current.height, current.epoch, &session, id, seed),
     })
+}
+
+fn numeric(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
+    let mark = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, width, value);
+    encoder::finish_field(&mut w, &mut out, mark);
+}
+
+pub fn form(
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+    signature: [u8; 48],
+    out: &mut [u8],
+) -> Option<usize> {
+    if !valid_context(&session, current, &parent) {
+        return None;
+    }
+    let link = match derive(&session, current, &parent, signature) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut w = encoder::start(Layout::Compact, 8);
+    numeric(&mut w, &mut out, 2, 1);
+    encoder::write_field(&mut w, &mut out, &session.network);
+    encoder::write_field(&mut w, &mut out, &session.identity);
+    encoder::write_field(&mut w, &mut out, &session.roster);
+    encoder::write_field(&mut w, &mut out, &session.transcript);
+    let context = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &current.instance);
+    numeric(&mut w, &mut out, 8, current.epoch);
+    encoder::write_field(&mut w, &mut out, &current.epoch_context);
+    encoder::write_field(&mut w, &mut out, &parent.core);
+    encoder::write_field(&mut w, &mut out, &parent.result_hash);
+    encoder::finish_field(&mut w, &mut out, context);
+    numeric(&mut w, &mut out, 8, current.height);
+    numeric(&mut w, &mut out, 8, 0);
+    let anchor = encoder::begin_field(&mut w, &mut out);
+    numeric(&mut w, &mut out, 8, current.height - 1);
+    encoder::write_field(&mut w, &mut out, &parent.iroha);
+    encoder::finish_field(&mut w, &mut out, anchor);
+    encoder::write_field(&mut w, &mut out, &signature);
+    encoder::write_field(&mut w, &mut out, &link.seed);
+    encoder::write_field(&mut w, &mut out, &link.id);
+    let ty = b"iroha_data_model::consensus::FinalizedGlobalThresholdBeaconPulseV1";
+    let schema = sha256::schema_hash(&ty);
+    encoder::seal(&w, &mut out, &schema)
 }
 
 fn optional_height(data: &[u8], span: Span) -> Option<u64> {

@@ -1,0 +1,67 @@
+-- @goal beacon_partial::accept#s59.overflow.1 sha256:2a058b46f16771e22a119bf0d394578dad67723fc84af42753c4a249b6f57820
+intros
+omega
+
+-- @goal beacon_partial::accept#s60.overflow.1 sha256:8896462bfe4e8d9e1afa4bd4ae4565ef30a59db6cf79ec5bf48dca26699da4a0
+intros
+expose_names
+have valid : t26_0 = false := by
+  rcases h93 with yes | no
+  · have impossible := (h97 yes).trans (h94 yes)
+    simp [h99] at impossible
+  · exact no
+have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
+rw [h92] at valid
+rw [h99] at bounded
+simp at valid bounded
+omega
+
+-- @goal beacon_partial::accept#s61.overflow.1 sha256:4524c20f815d02d850abed64eb82fd7fd367de131be04f6e80536947c12158ca
+intros
+expose_names
+have valid : t26_0 = false := by
+  rcases h93 with yes | no
+  · have impossible := (h97 yes).trans (h94 yes)
+    simp [h99] at impossible
+  · exact no
+have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
+rw [h92] at valid
+rw [h99] at bounded
+simp at valid bounded
+omega
+
+-- @goal beacon_partial::accept#s109.overflow.1 sha256:86dc03994b944ac71053667c9289321292b2796c9da7be0ea6ee800f2f8fa3c4
+intros
+expose_names
+have valid : t26_0 = false := by
+  rcases h93 with yes | no
+  · have impossible := (h97 yes).trans (h94 yes)
+    simp [h99] at impossible
+  · exact no
+have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
+rw [h92] at valid
+rw [h99] at bounded
+simp at valid bounded
+omega
+
+-- @goal beacon_partial::accept#s112.overflow.1 sha256:96f9a27e01e22d9c3c3608ed7d3a28d3262a47ebe71c5be4c396e7132a8bef60
+intros
+omega
+
+-- @goal beacon_partial::accept#s127.overflow.1 sha256:d0f12634e15b21f89331aed00f1cd8265efc0d8503af09c974b8d79866164652
+intros
+expose_names
+have valid : t26_0 = false := by
+  rcases h93 with yes | no
+  · have impossible := (h97 yes).trans (h94 yes)
+    simp [h99] at impossible
+  · exact no
+have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
+rw [h92] at valid
+rw [h99] at bounded
+simp at valid bounded
+omega
+
+-- @goal beacon_partial::accept#s153.overflow.1 sha256:476d21bf821615e1bab65aab783aa58c8e7c787b1a86a1fe06885b65e8356375
+intros
+omega

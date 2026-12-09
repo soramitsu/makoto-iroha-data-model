@@ -1,0 +1,339 @@
+use compact_record::Reader;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use payload::Span;
+
+fn copy(data: &[u8], start: usize, out: &mut [u8], offset: usize, count: usize) -> bool {
+    if start > data.len() {
+        return false;
+    }
+    if count > data.len() - start {
+        return false;
+    }
+    if offset > out.len() {
+        return false;
+    }
+    if count > out.len() - offset {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        out[offset + i] = data[start + i];
+        i += 1;
+    }
+    true
+}
+
+fn extract(data: &[u8], r: &mut Reader, out: &mut [u8]) -> bool {
+    let part = field(&data, &mut r);
+    if !r.ok {
+        return false;
+    }
+    if part.end < part.start {
+        return false;
+    }
+    if part.end - part.start != out.len() {
+        return false;
+    }
+    let n = out.len();
+    copy(&data, part.start, &mut out, 0, n)
+}
+
+fn metadata(
+    data: &[u8],
+    used: usize,
+    session: &beacon_pulse::Session,
+    h: &mut [u8; 96],
+    v: &mut [u8; 96],
+    slots: &mut [u8; 704],
+) -> Option<[u8; 32]> {
+    // retained_session checks the enclosing record, setup and session lifetime.
+    let mut root = reader(&data, Span { start: 0, end: used });
+    let body = field(&data, &mut root);
+    let mut r = reader(&data, body);
+    let mut i: usize = 0;
+    while i < 7
+        decreases 7 - i
+    {
+        let skipped = field(&data, &mut r);
+        i += 1;
+    }
+    let public = field(&data, &mut r);
+    let transcript = field(&data, &mut r);
+    let mut t = reader(&data, transcript);
+    let setup = field(&data, &mut t);
+    let a = extract(&data, &mut t, &mut h);
+    let b = extract(&data, &mut t, &mut v);
+    if !root.ok || !r.ok || !a || !b {
+        return None;
+    }
+    let typed = beacon_dkg::typed_session(session.network, session.identity, session.roster);
+    let mut rows = reader(&data, public);
+    let n = compact_record::count(&data, &mut rows);
+    if n != 4 {
+        return None;
+    }
+    i = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let row = field(&data, &mut rows);
+        let mut sr = reader(&data, row);
+        let idx = field(&data, &mut sr);
+        let mut party = [0u8; 32];
+        let mut key = [0u8; 96];
+        let p = extract(&data, &mut sr, &mut party);
+        let k = extract(&data, &mut sr, &mut key);
+        let domain = b"iroha.threshold-bls.das-ren.participant-seat.v1\0";
+        let seat = [0u8, (i + 1) as u8];
+        let mut digest = sha2::new();
+        sha2::update(&mut digest, &domain);
+        sha2::update(&mut digest, &typed);
+        sha2::update(&mut digest, &seat);
+        if !rows.ok
+            || !done(&sr)
+            || compact_record::word(&data, idx, 2) != Some((i + 1) as u64)
+            || !p
+            || !k
+            || sha2::finalize(&digest) != party {
+            return None;
+        }
+        let stored = copy(&party, 0, &mut slots, i * 176, 32);
+        let kept = copy(&key, 0, &mut slots, i * 176 + 32, 96);
+        if !stored || !kept {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&rows) {
+        return None;
+    }
+    beacon_dkg::parameters(&typed, &h, &v)
+}
+
+pub fn open(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    active: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+    parent: &beacon_pulse::Parent,
+) -> Option<Reducer> {
+    let session = match beacon_pulse::retained_session(&data, used, network, active, &epoch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if session.seats != 4 {
+        return None;
+    }
+    let mut h = [0u8; 96];
+    let mut v = h;
+    let mut slots = [0u8; 704];
+    let info = metadata(&data, used, &session, &mut h, &mut v, &mut slots);
+    let parameters = match info {
+        Some(p) => p,
+        None => {
+            return None;
+        }
+    };
+    let msg = match beacon_pulse::signing_message(&session, epoch.context, &parent) {
+        Some(m) => m,
+        None => {
+            return None;
+        }
+    };
+    let d0 = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL:IROHA-BEACON-V1_";
+    let d1 = b"IROHA-THRESHOLD-BLS-PARTIAL-H1_BLS12381G1_XMD:SHA-256_SSWU_RO_V1_";
+    let h0 = match bls_min_pk::hash_g1(&msg, msg.len(), &d0) {
+        Some(p) => p,
+        None => {
+            return None;
+        }
+    };
+    // H1 binds the purpose twice. The leading Global role tag precedes
+    // the complete signing message, which already contains a typed session.
+    let mut tagged = [0u8; 539];
+    tagged[0] = 1;
+    let copied = copy(&msg, 0, &mut tagged, 1, msg.len());
+    if !copied {
+        return None;
+    }
+    let h1 = match bls_min_pk::hash_g1(&tagged, tagged.len(), &d1) {
+        Some(p) => p,
+        None => {
+            return None;
+        }
+    };
+    Some(Reducer {
+        session: session,
+        current: epoch.context,
+        parent: beacon_pulse::Parent {
+            core: parent.core,
+            result_hash: parent.result_hash,
+            iroha: parent.iroha,
+        },
+        parameters: parameters,
+        h: h,
+        v: v,
+        h0: h0,
+        h1: h1,
+        slots: slots,
+    })
+}
+
+fn challenge(
+    state: &Reducer,
+    seat: u8,
+    party: &[u8; 32],
+    key: &[u8; 96],
+    sigma: &[u8; 48],
+    x: &[u8; 96],
+    y: &[u8; 48],
+) -> Option<[u8; 32]> {
+    let tag = b"iroha.threshold-bls.das-ren.partial-proof.v1\0";
+    let version = [0u8, 1];
+    let index = [0u8, seat];
+    let mut counter = 0u32;
+    while counter < 65536
+        decreases 65536 - counter
+    {
+        let suffix = [0u8, 0, ((counter >> 8) as% u8), counter as% u8];
+        let mut trial = sha2::new();
+        sha2::update(&mut trial, &tag);
+        sha2::update(&mut trial, &version);
+        sha2::update(&mut trial, &state.session.transcript);
+        sha2::update(&mut trial, &state.parameters);
+        sha2::update(&mut trial, &x);
+        sha2::update(&mut trial, &y);
+        sha2::update(&mut trial, &key);
+        sha2::update(&mut trial, &sigma);
+        sha2::update(&mut trial, &state.h0);
+        sha2::update(&mut trial, &state.h1);
+        sha2::update(&mut trial, &index);
+        sha2::update(&mut trial, &party);
+
+        sha2::update(&mut trial, &suffix);
+        let value = sha2::finalize(&trial);
+        if bls_min_pk::canonical_scalar(&value) {
+            return Some(value);
+        }
+        counter += 1;
+    }
+    None
+}
+
+pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool> {
+    if used > frame.len() {
+        return None;
+    }
+    let name = b"iroha_data_model::consensus::GlobalThresholdBeaconPartialSignatureV1";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_record::compact_frame(&frame, Span { start: 0, end: used }, &schema) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&frame, body);
+    let mut id = [0u8; 32];
+    let a = extract(&frame, &mut r, &mut id);
+    let index = field(&frame, &mut r);
+    let mut sigma = [0u8; 48];
+    let b = extract(&frame, &mut r, &mut sigma);
+    let part = field(&frame, &mut r);
+    if !done(&r) || !a || !b || id != state.session.identity {
+        return None;
+    }
+    let seat = match compact_record::word(&frame, index, 2) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if seat == 0 || seat > 4 {
+        return None;
+    }
+    let offset = (seat as usize - 1) * 176;
+    let mut p = reader(&frame, part);
+    let mut x = [0u8; 96];
+    let mut y = [0u8; 48];
+    let mut s = [0u8; 32];
+    let mut z = s;
+    let mut u = s;
+    let c = extract(&frame, &mut p, &mut x);
+    let d = extract(&frame, &mut p, &mut y);
+    let e = extract(&frame, &mut p, &mut s);
+    let f = extract(&frame, &mut p, &mut z);
+    let g = extract(&frame, &mut p, &mut u);
+    if !done(&p) || !c || !d || !e || !f || !g {
+        return None;
+    }
+    let mut party = [0u8; 32];
+    let mut key = [0u8; 96];
+    let mut prior = [0u8; 48];
+    let i = copy(&state.slots, offset, &mut party, 0, 32);
+    let j = copy(&state.slots, offset + 32, &mut key, 0, 96);
+    let k = copy(&state.slots, offset + 128, &mut prior, 0, 48);
+    if !i || !j || !k {
+        return None;
+    }
+    let scalar = match challenge(&state, seat as u8, &party, &key, &sigma, &x, &y) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !bls_min_pk::verify_three_base_g2(&state.h, &state.v, &key, &x, &scalar, &s, &z, &u)
+        || !bls_min_pk::verify_two_base_g1(&state.h0, &state.h1, &sigma, &y, &scalar, &s, &z) {
+        return None;
+    }
+    if prior == sigma {
+        return Some(false);
+    }
+    if prior != [0u8; 48] {
+        return None;
+    }
+    let saved = copy(&sigma, 0, &mut state.slots, offset + 128, 48);
+    if saved { Some(true) } else { None }
+}
+
+pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize> {
+    let mut first = 0u16;
+    let mut a = [0u8; 48];
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let mut b = [0u8; 48];
+        let got = copy(&state.slots, i * 176 + 128, &mut b, 0, 48);
+        if !got {
+            return None;
+        }
+        if b != [0u8; 48] {
+            if first != 0 {
+                let sig = match bls_min_pk::interpolate_g1_pair(first, &a, (i + 1) as u16, &b) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                return beacon_pulse::form(
+                    &state.session,
+                    state.current,
+                    &state.parent,
+                    sig,
+                    &mut out,
+                );
+            }
+            first = (i + 1) as u16;
+            a = b;
+        }
+        i += 1;
+    }
+    None
+}
