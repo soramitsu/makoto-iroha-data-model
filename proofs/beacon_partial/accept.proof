@@ -1,22 +1,8 @@
--- @goal beacon_partial::accept#s59.overflow.1 sha256:bbe5f60f451a7a74ea71f5e595c557ded23a536f2be1088cde65a8e307cf1258
+-- @goal beacon_partial::accept#s59.overflow.1 sha256:52cb78dcd2366f6695114f72a89b0f5c63c8f7f824f399efb824cb373a826188
 intros
 omega
 
--- @goal beacon_partial::accept#s60.overflow.1 sha256:cb491d4615bc76d5bdcce81ce975a6cc2fd1ad86e87c96bbbdb2730947209275
-intros
-expose_names
-have valid : t26_0 = false := by
-  rcases h93 with yes | no
-  · have impossible := (h97 yes).trans (h94 yes)
-    simp [h99] at impossible
-  · exact no
-have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
-rw [h92] at valid
-rw [h99] at bounded
-simp at valid bounded
-omega
-
--- @goal beacon_partial::accept#s61.overflow.1 sha256:638cb526a7eaeaa7855ea5f7e7d3f3aa897583915cb6214a69fb6214a1101bd0
+-- @goal beacon_partial::accept#s60.overflow.1 sha256:40e79e373b71da7302252b6fdb8f2fe677b9426532181892110ca2e1a4a723f5
 intros
 expose_names
 have valid : t26_0 = false := by
@@ -30,7 +16,7 @@ rw [h99] at bounded
 simp at valid bounded
 omega
 
--- @goal beacon_partial::accept#s109.overflow.1 sha256:bb74d0ebf582bd2ca1d3a5f627ebe0dad979d93c2e782820656c5bb95fff6ac5
+-- @goal beacon_partial::accept#s61.overflow.1 sha256:47671b73344d9fed15a7d7fc216707b555ee614821b21ab14f32c36d7d67171f
 intros
 expose_names
 have valid : t26_0 = false := by
@@ -44,11 +30,7 @@ rw [h99] at bounded
 simp at valid bounded
 omega
 
--- @goal beacon_partial::accept#s112.overflow.1 sha256:82193f03006ec6ca0f8cbb2eb7f1063cdb6f36bab8bf4dce0ef43e20129552f4
-intros
-omega
-
--- @goal beacon_partial::accept#s127.overflow.1 sha256:26b8361e9a5e206b492f561cf0fbc49c1558165c0df4ea0eb7a65f7b05350fe9
+-- @goal beacon_partial::accept#s109.overflow.1 sha256:1f87dd9df56d2f8afd98f6348411b5191834fb972bb2e7b57561b8d24aa2da0f
 intros
 expose_names
 have valid : t26_0 = false := by
@@ -62,6 +44,24 @@ rw [h99] at bounded
 simp at valid bounded
 omega
 
--- @goal beacon_partial::accept#s153.overflow.1 sha256:d963f7e8a09d49c1f7a5c818344e56b47eaaf273e110c2747a421c3d04020d94
+-- @goal beacon_partial::accept#s112.overflow.1 sha256:f28bd41c5640ab10e839c79cc680ee35f789cf2ef99c9d3d8ff9dd9d2cf93a69
+intros
+omega
+
+-- @goal beacon_partial::accept#s127.overflow.1 sha256:97fdce5b4e5398b9dbab6d5d3975bb6f52b693d141d56f81224858a1f14cc5c2
+intros
+expose_names
+have valid : t26_0 = false := by
+  rcases h93 with yes | no
+  · have impossible := (h97 yes).trans (h94 yes)
+    simp [h99] at impossible
+  · exact no
+have bounded := (h98 valid).trans ((h96 valid).trans (h95 valid))
+rw [h92] at valid
+rw [h99] at bounded
+simp at valid bounded
+omega
+
+-- @goal beacon_partial::accept#s153.overflow.1 sha256:ee2df63307937d0b135b28ba1968530c20bfc517c608b580067f55e042634007
 intros
 omega
