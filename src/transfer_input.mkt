@@ -204,7 +204,6 @@ pub fn open_measured(
         || word(&data, time, 8) == None
         || !optional_word(&data, ttl, 8, true)
         || !optional_word(&data, nonce, 4, false)
-        || word(&data, metadata, 8) != Some(0)
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
@@ -212,10 +211,25 @@ pub fn open_measured(
     let paid: Option<u64> = match measured {
         None => None,
         Some(call) => {
-            if transaction::external_hash(&data, body) != Some(call.source) {
-                return None;
-            }
-            if call.completion != Completion::Invocation {
+            let source = match transaction::external_hash(&data, body) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if source != call.source {
+                let i = match payment_index(&call.additional, source) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if call.completion != Completion::Invocation || variant(&data, exec, 1) == None {
+                    return None;
+                }
+                fault = payment_fault(&call.additional, i);
+                Some(call.additional.gas[i])
+            } else if call.completion != Completion::Invocation {
                 if call.fault.kind != Trap::Clear || call.gas != deployment_gas() {
                     return None;
                 }
@@ -229,6 +243,38 @@ pub fn open_measured(
             }
         }
     };
+    if word(&data, metadata, 8) != Some(0) {
+        // A signed source-bound invocation has already checked the address,
+        // image hash, selector and argument review against its registered ABI.
+        let mut map = reader(&data, metadata);
+        let rows = count(&data, &mut map);
+        if paid == None || rows != 4 {
+            return None;
+        }
+        let external = match variant(&data, exec, 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut fields = reader(&data, external);
+        let address = field(&data, &mut fields);
+        let hash = field(&data, &mut fields);
+        let selector = field(&data, &mut fields);
+        let args = field(&data, &mut fields);
+        if !done(&fields) {
+            return None;
+        }
+        let checked = match payload::read_option(&data, args.start, args.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if checked.tag != 1 || checked.end != args.end {
+            return None;
+        }
+    }
     let payer = match measured_fee(&data, intent, paid) {
         Some(v) => v,
         None => {
@@ -1064,6 +1110,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
 
 pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> MeasuredCall {
     MeasuredCall {
+        additional: empty_payments(),
         source: source,
         gas: gas,
         completion: Completion::Invocation,
@@ -1075,4 +1122,107 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
             nonce: [0u8; 32],
         },
     }
+}
+
+pub fn empty_payments() -> CallPayments {
+    CallPayments {
+        used: 0,
+        sources: [0u8; 4064],
+        codes: [0u8; 4064],
+        gas: [0u64; 127],
+        kinds: [Trap::Clear; 127],
+        details: [0u8; 127],
+        positions: [FaultPosition::Execute; 127],
+        pcs: [0u64; 127],
+    }
+}
+
+fn payment_index(payments: &CallPayments, source: [u8; 32]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < payments.used && i < 127
+        decreases 127 - i
+    {
+        let mut key = [0u8; 32];
+        let mut j = 0usize;
+        while j < 32
+            decreases 32 - j
+        {
+            key[j] = payments.sources[32 * i + j];
+            j += 1;
+        }
+        if key == source {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn payment_fault(payments: &CallPayments, i: usize) -> CallFault {
+    let mut code = [0u8; 32];
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        code[j] = payments.codes[i * 32 + j];
+        j += 1;
+    }
+    CallFault {
+        kind: payments.kinds[i],
+        position: payments.positions[i],
+        detail: payments.details[i],
+        pc: payments.pcs[i],
+        code: code,
+    }
+}
+
+pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
+    let at = head.additional.used;
+    if head.completion != Completion::Invocation
+        || next.completion != Completion::Invocation
+        || at >= 127
+        || next.additional.used != 0
+        || head.source == next.source
+        || payment_index(&head.additional, next.source) != None {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        head.additional.sources[at * 32 + j] = next.source[j];
+        head.additional.codes[at * 32 + j] = next.fault.code[j];
+        j += 1;
+    }
+    head.additional.kinds[at] = next.fault.kind;
+    head.additional.positions[at] = next.fault.position;
+    head.additional.details[at] = next.fault.detail;
+    head.additional.pcs[at] = next.fault.pc;
+    head.additional.gas[at] = next.gas;
+    head.additional.used = at + 1;
+    true
+}
+
+pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool {
+    if count == 0
+        || count > 128
+        || count > outcomes.len()
+        || head.additional.used != count - 1
+        || invocation_verdict(head.fault) != Some(outcomes[0]) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < head.additional.used
+        decreases head.additional.used - i
+    {
+        if invocation_verdict(payment_fault(&head.additional, i)) != Some(outcomes[i + 1]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn payment_count(head: &MeasuredCall) -> usize {
+    if head.additional.used <= 127 { 1 + head.additional.used } else { 0 }
 }

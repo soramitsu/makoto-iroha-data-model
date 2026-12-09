@@ -283,8 +283,8 @@ pub fn measured(
     let mut r = compact_record::reader(&proposal, fields.entries);
     let count = compact_record::count(&proposal, &mut r);
     match call {
-        Some(_) => {
-            if count != 1 {
+        Some(v) => {
+            if count != transfer_input::payment_count(&v) {
                 return false;
             }
         },

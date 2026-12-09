@@ -128,8 +128,34 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
 /// Consumers recheck the external source
 /// and signed payment. A registration retains its three billable instructions and
 /// has no unexecuted instructions. A call retains its authenticated gas limit.
+/// Additional independently signed invocations in proposal order. Hashes
+/// occupy 32 consecutive bytes per row. The first payment remains in
+/// MeasuredCall, and the peer's transaction scratch admits 128 entries.
+#[derive(Copy)]
+pub struct CallPayments {
+    used: usize,
+    sources: [u8; 4064],
+    codes: [u8; 4064],
+    gas: [u64; 127],
+    kinds: [Trap; 127],
+    details: [u8; 127],
+    positions: [FaultPosition; 127],
+    pcs: [u64; 127],
+}
+pub fn empty_payments() -> CallPayments;
+/// Zero denotes an invalid local count. Every usable payment fits the block scratch.
+pub fn payment_count(head: &MeasuredCall) -> usize
+    ensures result <= 128;
+/// A successful append retains one complete independently authenticated source.
+pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool
+    ensures !result || head.additional.used <= 127;
+/// Settlement must provide one matching outcome per measured source in order.
+pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool
+    ensures !result || (count > 0 && count <= 128 && count <= outcomes.len());
+
 #[derive(Copy)]
 pub struct MeasuredCall {
+    pub additional: CallPayments,
     pub source: [u8; 32],
     pub gas: u64,
     pub completion: Completion,
@@ -138,6 +164,8 @@ pub struct MeasuredCall {
 }
 /// With no measurement, preserve the native-only gate. Otherwise accept just the
 /// matching fully processed operation with authority payment and exact gas.
+/// A nonempty metadata map is eligible only for that source-bound call with
+/// a present argument record and four review entries checked by the worker.
 pub fn open_measured(
     data: &[u8],
     envelope: Span,
