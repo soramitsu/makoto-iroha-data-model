@@ -71,3 +71,168 @@ pub fn recover(
 pub fn typed_session(network: [u8; 32], id: [u8; 32], roster: [u8; 32]) -> [u8; 134];
 /// Check both distinct session-derived public bases and return the adaptive parameter digest.
 pub fn parameters(s: &[u8; 134], h: &[u8; 96], v: &[u8; 96]) -> Option<[u8; 32]>;
+
+#[derive(Copy)]
+struct Setup {
+    session: Span,
+    start: u64,
+    commitments_end: u64,
+    deliveries_end: u64,
+    acceptances_end: u64,
+    parameters: [u8; 32],
+    canonical: [u8; 134],
+}
+
+/// Global beacon ceremony rules (Core beacon.rs, beacon/dkg_local_seat,
+/// state/validator_committee.rs and irohad/beacon_bootstrap/seat_attempt).
+///
+/// Authority and timing
+///
+/// Freeze the exact ordered target validators, network, session and attempt IDs,
+/// authority generation, phase heights, committee size n=3f+1 and threshold
+/// t=f+1. The Global purpose byte is 1. Derive distinct H,V from the typed
+/// session. An epoch boundary alone does not start a fresh ceremony. Retention
+/// keeps the old binding. A candidate for rotation belongs to the live frozen
+/// preparation. Its session and attempt must match that transition, start after
+/// selection and finalize strictly before the incumbent's last height.
+///
+/// Core's bootstrap plan hashes the original network bytes after the NUL-ended
+/// domains iroha.global-beacon.genesis-session.v1 and
+/// iroha.global-beacon.genesis-attempt.v1 with Iroha Hash. Its logical windows
+/// start at 1, 2, 3 and 4. A later installation height does not change these
+/// nominal rounds. A retry cannot reroll a canonical genesis identity.
+///
+/// Public reducer
+///
+/// Heights of accepted messages never decrease. Windows are left inclusive
+/// and right exclusive. From start to commitments_end, register a BLS-signed
+/// hybrid recipient key at each one-based index, then a signed commitment
+/// for that dealer. Refuse reused validators or hybrid keys. Check the ordered
+/// roster on insertion of the last key. The dealer needs its own key first.
+/// A matching retry in phase succeeds and advances the observed height.
+/// Conflicting duplicates, malformed proofs and late arrivals leave state intact.
+///
+/// Until deliveries_end, require one dealer-signed encrypted edge per ordered
+/// pair, including self. Bind both public references and the actual delivery
+/// height. Until acceptances_end, require a recipient signature over that exact
+/// edge hash, dealer and actual acceptance height. A missing or invalid dealer
+/// cannot be bypassed by reducing the qualifying set to a quorum. At or after
+/// acceptances_end an incomplete graph aborts permanently. A fresh attempt
+/// needs a new authorized identity. A complete graph qualifies all dealers.
+/// Evaluate the sum of commitments at zero and every recipient index. Preserve
+/// canonical row order, qualified list and finalization height for the event
+/// hash, typed transcript, and independent lifecycle admission by validate.
+///
+/// Private seat obligations
+///
+/// Before producing outputs, exclusively claim this attempt against the
+/// authenticated plan, signer and original input history. Generate one hybrid
+/// X25519 and ML-KEM-768 recipient key and a degree t-1 Das-Ren polynomial of
+/// scalar triples. Draw nonzero random coefficients except for the two zero
+/// constant blinders. Publish coefficient commitments sG+rH+uV and the
+/// Fiat-Shamir proof of the constant discrete log. Authenticate the complete
+/// roster and dealer set before evaluating each recipient's private triple.
+/// Encapsulate for its hybrid key and seal with ChaCha20-Poly1305 using the
+/// exact signed-context edge AAD. Sign the resulting edge with the dealer key.
+/// Verify every public edge. Open only the local column, check canonical scalar
+/// encodings and the opening equation at this index before acknowledging.
+/// Sum the verified column componentwise modulo the scalar order and compare
+/// its opening to the authenticated public share before enabling custody.
+///
+/// The daemon claims one directory and tightens the retained deadline. Before
+/// generation, delivery signing or acceptance signing, persist that producer's
+/// immutable intent. For the latter two first authenticate and retain the exact
+/// preceding public input and certified ancestry. A consumed intent cannot
+/// authorize rerolling randomness. For each phase, seal and sync the private
+/// checkpoint, publish and sync the original signed output, then sync its
+/// bound phase head. Finish the file and containing-directory barriers before
+/// retiring the dealer after delivery. A partial write never permits reopening
+/// the preceding phase. Restore the original prefix and recheck its ancestry.
+///
+/// After authenticating the finalized graph, prepare the export and persist
+/// extraction intent. Sync the encrypted aggregate checkpoint and head before
+/// retiring its producer and publishing the seat credential. Resolve retries
+/// against the original export claim. Each seat owns only its own secrets.
+/// An external rollback-resistant head is required to detect deletion of a
+/// complete suffix even with authenticated checkpoints. Local sealing alone
+/// cannot provide that qualification.
+///
+/// Installation and retirement
+///
+/// FinalizeGlobalBeaconKey needs incumbent quorum authorization for the exact
+/// execution height and unactivated record. Only generation-zero bootstrap
+/// with no incumbent activates at the next height. Otherwise keep the prepared
+/// session pending. An authenticated Activate decision atomically retires the
+/// incumbent and activates the successor at outcome.first_height. Preserve the
+/// retired public record for historical verification. RetainAndCancel cancels
+/// the exact attempt and keeps the incumbent. Retain requires no pending
+/// attempt. Select private custody by the resulting authenticated binding.
+/// Never sign from a pending or retired credential outside its active interval.
+///
+/// This API handles public arrival and derivation for four-seat attempts.
+/// The caller retains originals for transcript construction. Private production,
+/// decryption, protected checkpoints and candidate rotation remain separate.
+pub enum Contribution {
+    RecipientKey,
+    DealerCommitment,
+    Delivery,
+    Acceptance,
+}
+
+/// Keep the authenticated ready roster and session fixed for this attempt.
+/// The caller supplies the original session beside each message. Only verified
+/// public keys, coefficients and signed message commitments survive a call.
+#[derive(Copy)]
+pub struct Ceremony {
+    setup: Setup,
+    identity: [u8; 32],
+    expected_roster: [u8; 32],
+    roster: [u8; 432],
+    keys: [u8; 192],
+    fingerprints: [u8; 128],
+    coefficients: [u8; 768],
+    hashes: [u8; 1280],
+    occupied: u64,
+    last: u64,
+    closed: bool,
+}
+
+/// Supply the independently authorized network, target roster digest,
+/// session, attempt and generation. For rotation these come from the frozen
+/// preparation. The current vote roster can still belong to the incumbent.
+/// The caller also enforces the authorized window before lifecycle admission.
+#[derive(Copy)]
+pub struct ExpectedAttempt {
+    pub network: [u8; 32],
+    pub id: [u8; 32],
+    pub attempt: [u8; 32],
+    pub generation: u64,
+    pub roster: [u8; 32],
+}
+
+pub fn begin(
+    data: &[u8],
+    session: Span,
+    h: [u8; 96],
+    v: [u8; 96],
+    expected: ExpectedAttempt,
+) -> Option<Ceremony>;
+
+pub fn receive(
+    state: &mut Ceremony,
+    height: u64,
+    kind: Contribution,
+    data: &[u8],
+    session: Span,
+    row: Span,
+) -> bool;
+
+/// The five compressed G2 points are the group public key followed by public
+/// shares 1 through 4. Lifecycle installation additionally needs the exact
+/// retained event graph, public transcript and quorum certificate.
+pub fn finalize(state: &mut Ceremony, height: u64) -> Option<[u8; 480]>;
+
+/// Resolve a validator by its BLS key only after checking the complete ordered
+/// target roster. A preparing participant can occupy a different position in
+/// the incumbent vote roster. This lookup alone grants no signing authority.
+pub fn participant_index(state: &Ceremony, key: [u8; 48]) -> Option<u16>;

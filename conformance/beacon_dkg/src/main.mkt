@@ -1,3 +1,5 @@
+use beacon_dkg::Contribution;
+use beacon_dkg::ExpectedAttempt;
 fn read(out: &mut [u8], n: usize)
     uses io
 {
@@ -62,6 +64,10 @@ fn main() -> u8
         }
     };
     let n = word() as usize;
+    if n == 0 {
+        let status = trace(network, identity, &current);
+        return status;
+    }
     let mut data = [0u8; 65535];
     read(&mut data, n);
     let framed = word();
@@ -114,5 +120,149 @@ fn main() -> u8
         0
     } else {
         1
+    }
+}
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 255;
+        }
+    }
+}
+fn trace(network: [u8; 32], id: [u8; 32], epoch: &epoch_boundary::InitialEpoch) -> u8
+    uses io
+{
+    let target = digest();
+    let attempt = digest();
+    let generation = word();
+    let roster = digest();
+    if generation == 0 && (roster != epoch.beacon_roster || id != target) {
+        return 7;
+    }
+    if generation == 1 && roster == epoch.beacon_roster {
+        return 8;
+    }
+    let mut expected = ExpectedAttempt {
+        network: network,
+        id: target,
+        attempt: attempt,
+        generation: generation,
+        roster: roster,
+    };
+    let mut data = [0u8; 4096];
+    let n = word() as usize;
+    read(&mut data, n);
+    let session = payload::Span { start: 0, end: n };
+    let mut h = [0u8; 96];
+    let mut v = h;
+    read(&mut h, 96);
+    read(&mut v, 96);
+    expected.generation = generation + 1;
+    if beacon_dkg::begin(&data, session, h, v, expected) != None {
+        return 9;
+    }
+    expected.generation = generation;
+    if generation == 1 {
+        expected.roster = epoch.beacon_roster;
+        if beacon_dkg::begin(&data, session, h, v, expected) != None {
+            return 12;
+        }
+        expected.roster = roster;
+    }
+    let mut state = match beacon_dkg::begin(&data, session, h, v, expected) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let mut incumbent = [0u8; 48];
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        incumbent[i] = epoch.keys[6 + i];
+        i += 1;
+    }
+    if beacon_dkg::participant_index(&state, incumbent) != None {
+        return 10;
+    }
+    let mut remaining: usize = 512;
+    while remaining > 0
+        decreases remaining
+    {
+        remaining -= 1;
+        let kind = byte();
+        if kind == 0 {
+            let expected_index = if generation == 0 { 1u16 } else { 4u16 };
+            if beacon_dkg::participant_index(&state, incumbent) != Some(expected_index) {
+                return 11;
+            }
+            return 0;
+        }
+        let height = word();
+        if kind == 5 {
+            let final_key = beacon_dkg::finalize(&mut state, height);
+            let ok = byte();
+            if ok == 1 {
+                let mut expected = [0u8; 480];
+                read(&mut expected, 480);
+                match final_key {
+                    Some(points) => {
+                        if points != expected {
+                            return 4;
+                        }
+                        print_points(&points);
+                    },
+                    None => {
+                        return 4;
+                    },
+                }
+            } else if final_key != None {
+                return 5;
+            }
+        } else {
+            let size = word() as usize;
+            let mut i: usize = 0;
+            while i < size
+                decreases size - i
+            {
+                data[n + i] = byte();
+                i += 1;
+            }
+            let row = payload::Span { start: n, end: n + size };
+            let event = if kind == 1 {
+                Contribution::RecipientKey
+            } else if kind == 2 {
+                Contribution::DealerCommitment
+            } else if kind == 3 {
+                Contribution::Delivery
+            } else {
+                Contribution::Acceptance
+            };
+            let accepted = beacon_dkg::receive(&mut state, height, event, &data, session, row);
+            let expected = byte();
+            if accepted != (expected == 1) {
+                return 6;
+            }
+        }
+    }
+    7
+}
+
+fn print_points(points: &[u8; 480])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < points.len()
+        decreases points.len() - i
+    {
+        print_uint(points[i] as u64);
+        println();
+        i += 1;
     }
 }

@@ -1,15 +1,15 @@
--- @goal beacon_dkg::activation_height#s3.overflow.1 sha256:668476be653c4e0f20467e8ca1e77a9544450bba852628be8632cae29b40c5a4
+-- @goal beacon_dkg::activation_height#s3.overflow.1 sha256:69b5066761108809347ee9b015b32fe954c2f42d6e34039e160df585cec8901b
 intro height test bounds condition inactive
 rw [condition] at inactive
 simp at inactive
 omega
 
--- @goal beacon_dkg::activation_height#s4.postcondition.1 sha256:502613b2785aaccf2cf66dfbdc708d3964a9b6525b797c1b9de48abd5170f036
+-- @goal beacon_dkg::activation_height#s4.postcondition.1 sha256:1ea9dc9478108ad05231625c9aae0cc8ea9f3f22291e4a995522461c0df61e93
 intro height
 intros
 by_cases last : height = 18446744073709551615 <;> simp_all <;> omega
 
--- @goal beacon_dkg::activation_height#s4.postcondition.2 sha256:c9cdcad901ca792e258115bcb98fb725c207e1371ecb3a2478c92c4e6c0733cb
+-- @goal beacon_dkg::activation_height#s4.postcondition.2 sha256:ed7a99ee606b2e20a709c8a9de7f7b2135ebd3e17a90cbab554588a141f65971
 intro height
 intros
 by_cases last : height = 18446744073709551615 <;> simp_all <;> omega
