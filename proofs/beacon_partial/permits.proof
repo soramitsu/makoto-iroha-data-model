@@ -1,0 +1,42 @@
+-- @goal beacon_partial::permits#s9.postcondition.1 sha256:38cdc4d25371058091a2b51e2cabc24c31d4cf109682e5667c90630ecd28592a
+intros
+simp_all <;> omega
+
+-- @goal beacon_partial::permits#s9.postcondition.2 sha256:2d62ea127dc1b3072f8c9f8519457f5d00ea06b676063c00b428445344fdc195
+intro prior installed height proposed
+-- Both journal stages represent the same cut. A path of accepted installs
+-- or releases preserves its first digest whenever it ends at that height.
+have history : ∀ (h : Nat → Int) (d : Nat → List Int) (n : Nat),
+    (∀ i < n, h i < h (i+1) ∨ (h i = h (i+1) ∧ d i = d (i+1))) →
+    h 0 ≤ h n ∧ (h 0 = h n → d 0 = d n) := by
+  intro h d n
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    intro steps
+    obtain ⟨lower, stable⟩ := ih (fun i hi => steps i (by omega))
+    rcases steps n (by omega) with advance | ⟨same, keep⟩
+    · constructor
+      · omega
+      · intro impossible
+        omega
+    · exact ⟨by omega, fun equal => (stable (by omega)).trans keep⟩
+intros
+have step : prior < height ∨ (prior = height ∧ installed = proposed) := by
+  simp_all <;> omega
+have path := history (fun i => if i = 0 then prior else height)
+                     (fun i => if i = 0 then installed else proposed) 1
+have one := path (by
+  intro i hi
+  have : i = 0 := by omega
+  subst i
+  exact step)
+exact one.2 (by change prior = height; simp_all)
+
+-- @goal beacon_partial::permits#s9.postcondition.3 sha256:df671d8f044885accc243fc038b55fec6c806093a2713e2ef5aee4bddc056cad
+intros
+simp_all <;> omega
+
+-- @goal beacon_partial::permits#s9.postcondition.4 sha256:9edef416fb63c9bf25accb051cc2da03a5c8ffe78fc45d8851eaadb2fd87e134
+intros
+simp_all <;> omega

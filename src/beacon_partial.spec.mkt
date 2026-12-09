@@ -12,6 +12,7 @@ pub struct Reducer {
     h0: [u8; 48],
     h1: [u8; 48],
     slots: [u8; 704],
+    participants: [u8; 200],
 }
 
 /// The caller binds the complete previously validated record, active pointer,
@@ -38,3 +39,42 @@ pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool>;
 /// the group public key, and encode the ordinary signed pulse. Fewer than
 /// two distinct shares cannot produce a control.
 pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize>;
+
+/// The certified installation joins each signed recipient key to the indexed
+/// participant. A retained session must match the ordered roster hash. Resolve
+/// the local validator by key in that frozen order, independently of vote seat.
+/// Bytes concatenate transcript and parameter digests, expected G2 point,
+/// H0, H1, big-endian u16 index, participant digest, h, v, session identity
+/// and SHA256 of the complete Global signing message, without length prefixes.
+#[derive(Copy)]
+pub struct Statement {
+    pub index: u8,
+    pub identity: [u8; 32],
+    pub transcript: [u8; 32],
+    pub bytes: [u8; 546],
+}
+
+pub fn statement(state: &Reducer, validator: &[u8; 48]) -> Option<Statement>;
+
+/// Both reserved and completed cuts impose the same rule. Every accepted
+/// installation moves forward or preserves the exact height and statement
+/// digest. Inductively, a later release at that height has the same digest.
+/// Any authenticated larger height can supersede either stage, even if
+/// another quorum filled the previous pulse while this signer was offline.
+pub fn permits(prior: u64, installed: [u8; 32], height: u64, proposed: [u8; 32]) -> bool
+    ensures result ==> prior <= height
+    ensures result && prior == height ==> installed == proposed
+    ensures prior < height ==> result
+    ensures prior == height && installed == proposed ==> result;
+
+/// Encode the canonical complete frame and recheck both representation
+/// equations against the retained commitment before returning its size.
+pub fn encode_share(
+    state: &Reducer,
+    index: u8,
+    public: &[u8; 288],
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Revalidate a stored frame for precisely this original seat and pulse.
+pub fn verifies_for(state: &Reducer, index: u8, frame: &[u8], used: usize) -> bool;

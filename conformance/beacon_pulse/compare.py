@@ -1,6 +1,7 @@
 """Compare both pre-boundary pulses with stock input, including the elected successor seed."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import struct
 import subprocess
@@ -58,7 +59,32 @@ def check(exe, stock, height, partials):
                + anchor + struct.pack("<Q", len(data)) + data + id_and_seed + frozen_seed
                + struct.pack("<QQQ", length, boundary, len(expected)) + expected)
         if accepted and partials:
-            buf += bytes([1])
+            voters = (current / "voters.nrt").read_bytes()[40:]
+            peers = [fields(row)[0] for row in fields(voters[8:])]
+
+            def ordered_hash():
+                encoded = voters[:8] + b"".join(bytes([len(peer)]) + peer for peer in peers)
+                result = bytearray(hashlib.blake2b(encoded, digest_size=32).digest())
+                result[-1] |= 1
+                return result
+
+            assert ordered_hash() == session[3]
+            peers[0], peers[1] = peers[1], peers[0]
+            buf += bytes([1]) + ordered_hash()
+            other = (current / "partial-3.nrt").read_bytes()
+            buf += struct.pack("<Q", len(other)) + other
+            _, _, sigma, proof = fields(other[40:])
+            x, y, *responses = fields(proof)
+            buf += sigma + x + y + b"".join(responses)
+
+            # Check the same six invalid commitments as the Rust aggregator
+            # and independent affine vectors. The peer frames each proof itself.
+            outside_g1 = bytes([128]) + bytes(46) + bytes([4])
+            outside_g2 = bytes([128]) + bytes(46) + bytes([1]) + bytes(47) + bytes([1])
+            for invalid in (bytes([192]) + bytes(47), outside_g1, bytes([255])*48):
+                buf += sigma + x + invalid + b"".join(responses)
+            for invalid in (bytes([192]) + bytes(95), outside_g2, bytes([255])*96):
+                buf += sigma + invalid + y + b"".join(responses)
             for name in ("partial-3", "partial-3", "wrong-index", "wrong-response", "partial-1"):
                 frame = (current / f"{name}.nrt").read_bytes()
                 buf += struct.pack("<Q", len(frame)) + frame
@@ -94,7 +120,7 @@ def main():
     for height in (9,19):
         check(HERE / "target/debug/verify_beacon_pulse", a.stock, height, a.partials)
     if a.partials:
-        print("Both reducers preserved the original share after duplicate, wrong signer and changed response, then recovered quorum.")
+        print("Both reducers rejected invalid points, reordered rosters and same-height changed parents, preserved the original share after duplicate, wrong signer and changed response, then recovered quorum.")
     print("Both native Rust pulses, successor seeds and complete retained epoch contexts matched. Twenty-four substituted inputs were refused.")
 
 
