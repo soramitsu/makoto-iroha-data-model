@@ -108,6 +108,7 @@ pub fn value(
         let mut at = start;
         let mut i: usize = 0;
         while i < fields
+            invariant i <= fields && fields <= t.len()
             decreases fields - i
         {
             let f = match next(&data, at, end) {
@@ -138,6 +139,7 @@ pub fn value(
         }
         let mut i: usize = 0;
         while i < variants
+            invariant i <= variants && variants <= t.len()
             decreases variants - i
         {
             let base = ty + 2 + 3 * i;
@@ -543,7 +545,8 @@ pub fn order(t: &[u32], ty: usize, data: &[u8], a: Span, b: Span, depth: u32) ->
         || a.start > a.end
         || a.end > data.len()
         || b.start > b.end
-        || b.end > data.len() {
+        || b.end > data.len()
+        || ty >= t.len() {
         return 2;
     }
     let kind = word(&t, ty);
@@ -555,6 +558,7 @@ pub fn order(t: &[u32], ty: usize, data: &[u8], a: Span, b: Span, depth: u32) ->
         let signed = word(&t, ty + 2) == 1;
         let mut i = width;
         while i > 0
+            invariant i <= width
             decreases i
         {
             i -= 1;
@@ -604,6 +608,7 @@ pub fn order(t: &[u32], ty: usize, data: &[u8], a: Span, b: Span, depth: u32) ->
         let mut y = b.start;
         let mut i: usize = 0;
         while i < fields
+            invariant i <= fields && fields <= t.len()
             decreases fields - i
         {
             let fx = match next(&data, x, a.end) {
@@ -650,6 +655,7 @@ pub fn order(t: &[u32], ty: usize, data: &[u8], a: Span, b: Span, depth: u32) ->
         }
         let mut i: usize = 0;
         while i < variants
+            invariant i <= variants && variants <= t.len()
             decreases variants - i
         {
             let base = ty + 2 + 3 * i;
