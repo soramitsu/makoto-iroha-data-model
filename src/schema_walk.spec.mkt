@@ -32,7 +32,10 @@ use payload::Span;
 //                                keys strictly ascending (Metadata)
 //  22 CHECKED id n f1..fn       a RECORD n f1..fn, then the semantic rule `id` of
 //                                payload_leaf::check on the whole value
-//                                (EntrypointValueTypeV1)
+//                                (EntrypointValueTypeV1, Action, ActionC10V1)
+//  23 TAIL id r n f1..fn        a RECORD whose fields after the first r are Options
+//                                that may be absent; when any is present the last
+//                                present one is Some. Then rule `id` (ProofAttachment)
 //
 // A directory entry is six words: wire-ID offset and length in `s`, root node,
 // archived alignment, offset of the 16-byte frame schema hash in `s`, and 1 when

@@ -85,6 +85,48 @@ pub fn check(id: usize, data: &[u8], start: usize, end: usize, depth: u32) -> bo
     if id == 13 {
         return contract_leaf::alias(&data, start, end);
     }
+    if id == 14 {
+        return codec_leaf::kaigi_scalar(&data, start, end);
+    }
+    if id == 15 {
+        return codec_leaf::goldilocks48(&data, start, end);
+    }
+    if id == 16 {
+        return codec_leaf::proof_magic(&data, start, end);
+    }
+    if id == 17 {
+        return codec_leaf::exact12_commitment(&data, start, end);
+    }
+    if id == 18 {
+        return codec_leaf::manifest_root_cid(&data, start, end);
+    }
+    if id == 19 {
+        return codec_leaf::chain_id(&data, start, end);
+    }
+    if id == 20 {
+        return codec_leaf::trigger_action(&data, start, end);
+    }
+    if id == 21 {
+        return codec_leaf::proof_attachment(&data, start, end);
+    }
+    if id == 22 {
+        return codec_leaf::hash_wire32(&data, start, end);
+    }
+    if id == 23 {
+        return codec_leaf::multisig_policy(&data, start, end);
+    }
+    if id == 24 {
+        return codec_leaf::multisig_member(&data, start, end);
+    }
+    if id == 25 {
+        return codec_leaf::sccp_bytes(&data, start, end, 4096);
+    }
+    if id == 26 {
+        return codec_leaf::sccp_bytes(&data, start, end, 1048576);
+    }
+    if id == 27 {
+        return codec_leaf::sccp_bytes(&data, start, end, 8388608);
+    }
     false
 }
 
@@ -183,8 +225,15 @@ fn public_key(data: &[u8], start: usize, end: usize) -> bool {
     };
     // Ed25519 (algorithm 0) needs a canonical prime-order point and BLS-normal
     // (algorithm 2) a canonical nonidentity compressed G1 point of the prime-order
-    // subgroup. Other algorithms Rust accepts are refused by this release.
-    if n == 49 && data[start + 9] == 2 {
+    // subgroup. key_leaf checks every other algorithm.
+    if n == 0 {
+        return false;
+    }
+    let algorithm = data[start + 9];
+    if algorithm != 0 && algorithm != 2 {
+        return other_key(&data, start, n - 1, algorithm);
+    }
+    if n == 49 && algorithm == 2 {
         let mut bls = [0u8; 48];
         let mut j: usize = 0;
         while j < 48
@@ -207,6 +256,24 @@ fn public_key(data: &[u8], start: usize, end: usize) -> bool {
         i += 1;
     }
     edwards::is_prime_order_key(&key)
+}
+
+// Rust decodes the key into a scratch of MAX_PUBLIC_KEY_PAYLOAD_BYTES + 1 bytes
+// (the algorithm byte and 2 + 65535 / 8 + 65 payload bytes), so a longer key is
+// refused before any algorithm check.
+fn other_key(data: &[u8], start: usize, used: usize, algorithm: u8) -> bool {
+    if used > 8258 {
+        return false;
+    }
+    let mut key = [0u8; 8258];
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        key[i] = data[start + 11 + 2 * i];
+        i += 1;
+    }
+    key_leaf::valid(algorithm, &key, used)
 }
 
 fn signature(data: &[u8], start: usize, end: usize) -> bool {

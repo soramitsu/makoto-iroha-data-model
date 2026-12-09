@@ -1,0 +1,24 @@
+// GOST R 34.10-2012 curve constants for public-key decoding, generated from the
+// pinned Rust signature/gost/parameters.rs by tools/typed_payload/gost_curves.py
+// (`--check` confirms the module matches). Every curve has a = p - 3; the
+// generator point confirms b when the file is generated.
+//
+// - tag 5: `Gost3410_2012_256ParamSetA`, 32-byte coordinates
+// - tag 6: `Gost3410_2012_256ParamSetB`, 32-byte coordinates
+// - tag 7: `Gost3410_2012_256ParamSetC`, 32-byte coordinates
+// - tag 8: `Gost3410_2012_512ParamSetA`, 64-byte coordinates
+// - tag 9: `Gost3410_2012_512ParamSetB`, 64-byte coordinates
+
+/// One curve in little-endian base-2^32 limbs: the prime p, the coefficient b,
+/// R^2 mod p for R = 2^(32 limbs), and -p^-1 mod 2^32.
+#[derive(Copy)]
+pub struct Curve {
+    pub p: [u64; 16],
+    pub b: [u64; 16],
+    pub r2: [u64; 16],
+    pub inverse: u64,
+    pub limbs: usize,
+}
+
+/// The curve of a GOST algorithm tag (5..=9), or None for any other tag.
+pub fn curve(algorithm: u8) -> Option<Curve>;
