@@ -1,4 +1,4 @@
--- @goal beacon_partial::extract#s13.overflow.1 sha256:5eab279a9fe2f8c0330519ef89316766d4a8f7956e46a9fa7f45363c39b44685
+-- @goal beacon_partial::extract#s13.overflow.1 sha256:d2db557c86e870f4db3ec5606d0a177f8756d5c9375ae5c46908dde17c8bd67e
 intros
 expose_names
 rw [h17] at h18

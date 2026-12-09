@@ -1,0 +1,31 @@
+-- @goal beacon_partial::statement#s16.overflow.1 sha256:79ccf059c899ef2a70a4e8169f5e1f202e7ea750746d9290c0f137e65f28f8df
+intros
+expose_names
+rw [h3] at h4
+rw [h5] at h6
+simp at h4 h6
+omega
+
+-- @goal beacon_partial::statement#s17.overflow.1 sha256:cbe55fbb75bc68a9d850e8bd07e8871616c97a164a90e09dd9bc30693fce1200
+intros
+expose_names
+rw [h3] at h4
+rw [h5] at h6
+simp at h4 h6
+omega
+
+-- @goal beacon_partial::statement#s18.overflow.1 sha256:4c826d7c228eff36d3a94b563d2d50f87e2e595f72e4e1368f57be8aa9470517
+intros
+expose_names
+rw [h3] at h4
+rw [h5] at h6
+simp at h4 h6
+omega
+
+-- @goal beacon_partial::statement#s19.overflow.1 sha256:f834571e2542b9bdee05995b5ce55826547030854c7c858316bbfca7bd2b0f96
+intros
+expose_names
+rw [h3] at h4
+rw [h5] at h6
+simp at h4 h6
+omega

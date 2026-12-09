@@ -1,3 +1,4 @@
+use payload::Layout;
 use compact_record::Reader;
 use compact_record::reader;
 use compact_record::field;
@@ -228,6 +229,45 @@ fn challenge(
 }
 
 pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool> {
+    let mut sigma = [0u8; 48];
+    let read = checked(&state, &frame, used, 0, &mut sigma);
+    let offset = match read {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut prior = [0u8; 48];
+    let got_prior = copy(&state.slots, offset, &mut prior, 0, 48);
+    if !got_prior {
+        return None;
+    }
+    if prior == sigma {
+        return Some(false);
+    }
+    if prior != [0u8; 48] {
+        return None;
+    }
+    let saved = copy(&sigma, 0, &mut state.slots, offset, 48);
+    if saved { Some(true) } else { None }
+}
+
+pub fn verifies_for(state: &Reducer, index: u8, frame: &[u8], used: usize) -> bool {
+    if index == 0 || index > 4 {
+        return false;
+    }
+    let mut sigma = [0u8; 48];
+    let read = checked(&state, &frame, used, index, &mut sigma);
+    read != None
+}
+
+fn checked(
+    state: &Reducer,
+    frame: &[u8],
+    used: usize,
+    expected: u8,
+    accepted: &mut [u8; 48],
+) -> Option<usize> {
     if used > frame.len() {
         return None;
     }
@@ -255,7 +295,13 @@ pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool> {
             return None;
         }
     };
-    if seat == 0 || seat > 4 {
+    if seat == 0 {
+        return None;
+    }
+    if seat > 4 {
+        return None;
+    }
+    if expected != 0 && seat != expected as u64 {
         return None;
     }
     let offset = (seat as usize - 1) * 176;
@@ -275,11 +321,9 @@ pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool> {
     }
     let mut party = [0u8; 32];
     let mut key = [0u8; 96];
-    let mut prior = [0u8; 48];
     let i = copy(&state.slots, offset, &mut party, 0, 32);
     let j = copy(&state.slots, offset + 32, &mut key, 0, 96);
-    let k = copy(&state.slots, offset + 128, &mut prior, 0, 48);
-    if !i || !j || !k {
+    if !i || !j {
         return None;
     }
     let scalar = match challenge(&state, seat as u8, &party, &key, &sigma, &x, &y) {
@@ -292,14 +336,8 @@ pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool> {
         || !bls_min_pk::verify_two_base_g1(&state.h0, &state.h1, &sigma, &y, &scalar, &s, &z) {
         return None;
     }
-    if prior == sigma {
-        return Some(false);
-    }
-    if prior != [0u8; 48] {
-        return None;
-    }
-    let saved = copy(&sigma, 0, &mut state.slots, offset + 128, 48);
-    if saved { Some(true) } else { None }
+    let kept = copy(&sigma, 0, &mut accepted, 0, 48);
+    if kept { Some(offset + 128) } else { None }
 }
 
 pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize> {
@@ -336,4 +374,112 @@ pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+pub fn statement(state: &Reducer, index: u8) -> Option<Statement> {
+    if index == 0 {
+        return None;
+    }
+    if index > 4 {
+        return None;
+    }
+    let msg = match beacon_pulse::signing_message(&state.session, state.current, &state.parent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut key = [0u8; 96];
+    let offset = (index as usize - 1) * 176;
+    let got_key = copy(&state.slots, offset + 32, &mut key, 0, 96);
+    let mut party = [0u8; 32];
+    let got_party = copy(&state.slots, offset, &mut party, 0, 32);
+    if !got_key || !got_party {
+        return None;
+    }
+    Some(Statement {
+        index: index,
+        party: party,
+        identity: state.session.identity,
+        transcript: state.session.transcript,
+        message: sha2::digest(&msg),
+        key: key,
+        h: state.h,
+        v: state.v,
+        h0: state.h0,
+        h1: state.h1,
+    })
+}
+
+pub fn signing_challenge(
+    state: &Reducer,
+    index: u8,
+    opening: &[u8; 144],
+    masks: &[u8; 144],
+) -> Option<[u8; 32]> {
+    let seat = match statement(&state, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut key = [0u8; 96];
+    let mut sigma = [0u8; 48];
+    let mut x = [0u8; 96];
+    let mut y = [0u8; 48];
+    let got_key = copy(&opening, 0, &mut key, 0, 96);
+    let got_sigma = copy(&opening, 96, &mut sigma, 0, 48);
+    let got_x = copy(&masks, 0, &mut x, 0, 96);
+    let got_y = copy(&masks, 96, &mut y, 0, 48);
+    if !got_key || key != seat.key || !got_sigma || !got_x || !got_y {
+        return None;
+    }
+    challenge(&state, index, &seat.party, &key, &sigma, &x, &y)
+}
+
+pub fn encode_share(
+    state: &Reducer,
+    index: u8,
+    opening: &[u8; 144],
+    masks: &[u8; 144],
+    responses: &[u8; 96],
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut sigma = [0u8; 48];
+    let mut x = [0u8; 96];
+    let mut y = [0u8; 48];
+    let mut s = [0u8; 32];
+    let mut r = s;
+    let mut u = s;
+    let got_sigma = copy(&opening, 96, &mut sigma, 0, 48);
+    let got_x = copy(&masks, 0, &mut x, 0, 96);
+    let got_y = copy(&masks, 96, &mut y, 0, 48);
+    let got_s = copy(&responses, 0, &mut s, 0, 32);
+    let got_r = copy(&responses, 32, &mut r, 0, 32);
+    let got_u = copy(&responses, 64, &mut u, 0, 32);
+    if !got_sigma || !got_x || !got_y || !got_s || !got_r || !got_u {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let seat = [index, 0u8];
+    encoder::write_field(&mut w, &mut out, &state.session.identity);
+    encoder::write_field(&mut w, &mut out, &seat);
+    encoder::write_field(&mut w, &mut out, &sigma);
+    let part = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &x);
+    encoder::write_field(&mut w, &mut out, &y);
+    encoder::write_field(&mut w, &mut out, &s);
+    encoder::write_field(&mut w, &mut out, &r);
+    encoder::write_field(&mut w, &mut out, &u);
+    encoder::finish_field(&mut w, &mut out, part);
+    let name = b"iroha_data_model::consensus::GlobalThresholdBeaconPartialSignatureV1";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    let used = match sealed {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if verifies_for(&state, index, &out, used) { Some(used) } else { None }
 }

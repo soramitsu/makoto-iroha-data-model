@@ -38,3 +38,45 @@ pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool>;
 /// the group public key, and encode the ordinary signed pulse. Fewer than
 /// two distinct shares cannot produce a control.
 pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize>;
+
+/// Public inputs for one one-based frozen DKG seat. The installed share must
+/// open key under (G2,h,v). h0 and h1 bind the exact authenticated parent.
+#[derive(Copy)]
+pub struct Statement {
+    pub index: u8,
+    party: [u8; 32],
+    pub identity: [u8; 32],
+    pub transcript: [u8; 32],
+    pub message: [u8; 32],
+    pub key: [u8; 96],
+    pub h: [u8; 96],
+    pub v: [u8; 96],
+    pub h0: [u8; 48],
+    pub h1: [u8; 48],
+}
+
+pub fn statement(state: &Reducer, index: u8) -> Option<Statement>;
+
+/// The checked host evaluates both linear maps on the private triple and
+/// fresh masks. Only their public sums enter this transcript. Reuse exactly
+/// the verifier's challenge, including the one-based seat and participant.
+pub fn signing_challenge(
+    state: &Reducer,
+    index: u8,
+    opening: &[u8; 144],
+    masks: &[u8; 144],
+) -> Option<[u8; 32]>;
+
+/// Encode the canonical complete frame and recheck both representation
+/// equations against the retained commitment before returning its size.
+pub fn encode_share(
+    state: &Reducer,
+    index: u8,
+    opening: &[u8; 144],
+    masks: &[u8; 144],
+    responses: &[u8; 96],
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Revalidate a stored frame for precisely this original seat and pulse.
+pub fn verifies_for(state: &Reducer, index: u8, frame: &[u8], used: usize) -> bool;

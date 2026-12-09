@@ -1,0 +1,51 @@
+-- @goal beacon_partial::checked#s61.overflow.1 sha256:3b7b27d779ef80c131c259e7319595559aa9cf86b50f258d0206c15daef0c4d0
+intros
+omega
+
+-- @goal beacon_partial::checked#s68.overflow.1 sha256:e57d13b4b833936a2c52e94a773efce3f3d1257eecef5ce20dca767bc617f7a1
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s69.overflow.1 sha256:19c0a3f348a5999043ccfa77c1b1e2c080371635daef8f685d9d1c3f9946c600
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s70.overflow.1 sha256:e96cc4b99def2c06a52d6d47813014eae55496e22f67394e26629f4a5f42ee9f
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s117.overflow.1 sha256:d2168673d1ec8f0def65d1b221178e1a67c5b50778a29786385943115b3beb4a
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s128.overflow.1 sha256:a0fe5c63a6bef9f475bcb8642ace666428beb721a7d01bbea44ff31bf801aede
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s148.overflow.1 sha256:53d308bf208d431fd9ef24d7154baf10662eb61e9a517ad404c80b0c7193821d
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
