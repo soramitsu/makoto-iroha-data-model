@@ -6,8 +6,10 @@ use quantity::Quantity;
 pub struct Batch {
     pub authority: [u8; 32],
     pub count: usize,
-    /// For a measured invocation count is zero and this carries its locally measured charge.
+    /// For a completed call or deployment this carries its locally measured charge.
     pub contract_gas: u64,
+    /// The exact alias text for a fully authenticated missing-grant outcome.
+    pub denied_alias: Span,
     /// Original bare TransactionPayload length plus its 40-byte canonical frame.
     pub payload_bytes: u64,
     pub remaining: usize,
@@ -70,19 +72,58 @@ pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>;
 /// Decode a single previously extracted transfer InstructionBox.
 pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>;
 
-/// The execution owner supplies this only after the signed deployed invocation
-/// returned successfully with no ledger mutations. Each consumer rechecks the
-/// external entry identity and the signed upper limit before using its charge.
+/// The execution owner supplies this only after authenticating a read-only call or
+/// executing a complete direct registration, including rollback.
+/// Consumers recheck the external source
+/// and signed payment. A registration retains its three billable instructions and
+/// has no unexecuted instructions. A call retains its authenticated gas limit.
 #[derive(Copy)]
 pub struct MeasuredCall {
     pub source: [u8; 32],
     pub gas: u64,
+    pub completion: Completion,
+    pub events: DeploymentEvents,
 }
 /// With no measurement, preserve the native-only gate. Otherwise accept just the
-/// matching deployed call with authority payment, zero instructions and exact gas.
+/// matching fully processed operation with authority payment and exact gas.
 pub fn open_measured(
     data: &[u8],
     envelope: Span,
     network: [u8; 32],
     measured: Option<MeasuredCall>,
 ) -> Option<Batch>;
+
+/// Exact ordered first registration. Coordinates are in the authenticated transaction.
+/// The executor must also establish alias authority, address derivation, manifest
+/// provenance, instruction policy, and predecessor absence before approving it.
+#[derive(Copy)]
+pub struct Deployment {
+    pub artifact: Span,
+    pub code: Span,
+    pub manifest: Span,
+    pub address: Span,
+    pub hash: Span,
+    pub alias: Span,
+}
+pub fn deployment(data: &[u8], batch: Batch) -> Option<Deployment>;
+
+/// Locally derived EventBox leaves in emission order. Never received from the proposal.
+#[derive(Copy)]
+pub struct DeploymentEvents {
+    pub code: [u8; 32],
+    pub account: [u8; 32],
+    pub activation: [u8; 32],
+    pub nonce: [u8; 32],
+}
+/// The two custom operations cost 128 each and registration of the manifest costs 320.
+pub fn deployment_gas() -> u64
+    ensures result == 576u64;
+
+/// A successful read-only invocation emits no lifecycle events.
+pub fn measured_read(source: [u8; 32], gas: u64) -> MeasuredCall;
+
+pub enum Completion {
+    Read,
+    Deployed,
+    AliasDenied,
+}

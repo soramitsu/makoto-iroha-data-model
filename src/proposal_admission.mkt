@@ -111,7 +111,11 @@ fn admission_hash(
     match call {
         Some(meter) => {
             match transfer_input::open_measured(&data, envelope, network, Some(meter)) {
-                Some(_) => {},
+                Some(batch) => {
+                    if batch.count as u64 > maximum.instructions {
+                        return None;
+                    }
+                },
                 None => {
                     return None;
                 }

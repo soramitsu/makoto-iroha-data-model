@@ -1,0 +1,11 @@
+-- @goal transfer_input::deployment_gas#s0.overflow.1 sha256:90a63aa380ab146232b05e7ef188df0c7e9ea999e437ad17fbe373254aa1383a
+intros
+omega
+
+-- @goal transfer_input::deployment_gas#s1.overflow.1 sha256:3d84c24e5667ed3bbe7f769ff966b078acd261e25d5f9e4e1afddaa36708671c
+intros
+omega
+
+-- @goal transfer_input::deployment_gas#s2.postcondition.1 sha256:87eee4136eca3ba49a9c061171aa5a411915f5eecc3fe93d77c40111eb8cb6f9
+intros
+omega
