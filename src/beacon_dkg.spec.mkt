@@ -89,12 +89,22 @@ struct Setup {
 /// Authority and timing
 ///
 /// Freeze the exact ordered target validators, network, session and attempt IDs,
-/// authority generation, phase heights, committee size n=3f+1 and threshold
-/// t=f+1. The Global purpose byte is 1. Derive distinct H,V from the typed
-/// session. An epoch boundary alone does not start a fresh ceremony. Retention
-/// keeps the old binding. A candidate for rotation belongs to the live frozen
-/// preparation. Its session and attempt must match that transition, start after
-/// selection and finalize strictly before the incumbent's last height.
+/// authority generation, phase heights, committee size n=3f+1 (4 to 31) and
+/// threshold t=f+1. The Global purpose byte is 1. Derive distinct H,V from the
+/// typed session. Every boundary that ends epoch E and selects at least four
+/// eligible candidates freezes the preparation of epoch E+2 (Core
+/// epoch_election/plan.rs). That preparation is the next rotation attempt, and
+/// the incumbent's quorum finality of the boundary authorizes its DKG only, never
+/// its activation. The attempt ID is Iroha Hash of
+/// iroha:validator-committee-preparation:v1 followed by the encoded preparation;
+/// the session ID hashes iroha:validator-committee-beacon-session:v1 followed by
+/// the attempt ID, both domains without NUL (nexus/committee.rs). The seat starts
+/// at the authenticated observed tip, strictly after selection. Phases end at
+/// start+1, +2 and +3, and acceptances_end must be below first_height-1
+/// (dkg_local_seat/checkpoint_authority.rs). Retain and RetainAndCancel keep the
+/// old binding. A candidate for rotation belongs to the live frozen preparation.
+/// Its session and attempt must match that transition, start after selection and
+/// finalize strictly before the incumbent's last height.
 ///
 /// Core's bootstrap plan hashes the original network bytes after the NUL-ended
 /// domains iroha.global-beacon.genesis-session.v1 and
@@ -107,8 +117,12 @@ struct Setup {
 /// Heights of accepted messages never decrease. Windows are left inclusive
 /// and right exclusive. From start to commitments_end, register a BLS-signed
 /// hybrid recipient key at each one-based index, then a signed commitment
-/// for that dealer. Refuse reused validators or hybrid keys. Check the ordered
-/// roster on insertion of the last key. The dealer needs its own key first.
+/// for that dealer. Refuse a reused validator or a reused complete X25519 and
+/// ML-KEM pair; one shared half is admitted, as in Rust. Check the ordered
+/// roster only on insertion of the last key: a validly self-signed key of a
+/// non-member is admitted at an unfilled index and the attempt can then never
+/// complete. Callers must pass recipient keys only of the authenticated target
+/// roster. The dealer needs its own key first.
 /// A matching retry in phase succeeds and advances the observed height.
 /// Conflicting duplicates, malformed proofs and late arrivals leave state intact.
 ///
@@ -167,7 +181,42 @@ struct Setup {
 /// retired public record for historical verification. RetainAndCancel cancels
 /// the exact attempt and keeps the incumbent. Retain requires no pending
 /// attempt. Select private custody by the resulting authenticated binding.
-/// Never sign from a pending or retired credential outside its active interval.
+/// Never sign a pulse with a pending or retired credential. A pending share signs
+/// only its seat readiness proof (beacon/seat_readiness.rs). Erase a retired share
+/// only after the active pointer has moved and the committed height exceeds its
+/// retired_at_height (beacon.rs retire_session).
+///
+/// What one validator must do around boundary B ending epoch E, and what this
+/// Makoto node does today. Steps 2, 3 (private part), 5, 6 and 7 are not
+/// implemented here; this node can only sign pulses with the retained session.
+///
+/// 1. At B, verify the incumbent pulse at B-1 and the frozen preparation of
+///    E+2. Done: pulse verification and share signing for the active session
+///    (beacon_pulse, beacon_partial, pulse_journal). Not done: the election.
+/// 2. During E+1, if in the target roster: claim the attempt and persist intent,
+///    generate the hybrid key and dealing, publish the recipient key and the
+///    commitment before commitments_end and all n signed edges before
+///    deliveries_end, each only after certified finality of the phase end.
+///    Not done.
+/// 3. Verify every public message as it arrives, then open only the local
+///    column of every edge, check each opening and sign acceptances for all n
+///    dealers or for none before acceptances_end. Done: public verification
+///    (begin, receive). Not done: decryption, opening checks, acceptances.
+/// 4. A silent or invalid dealer has no complaint round. The incomplete graph
+///    aborts at acceptances_end and the boundary decides RetainAndCancel.
+///    Done: the reducer aborts as Rust does. Not done: the decision.
+/// 5. After finalization: sum the verified column, compare its opening with the
+///    public share, seal the aggregate checkpoint and export the credential; the
+///    target owner submits PrepareCredentials and every seat owner AdmitSeat with
+///    a readiness proof before the preparing epoch's last height
+///    (state/validator_committee.rs). Done: group key and public shares
+///    (finalize). Not done: the private share, its storage and both submissions.
+/// 6. At the boundary before E+2, Activate only with credentials, readiness of
+///    every seat, XOR custody through the target interval and an unconsumed
+///    session; it retires the incumbent and activates the successor at
+///    first_height. Otherwise RetainAndCancel. Not done.
+/// 7. Install the new share as a fresh pulse_journal record bound to the new
+///    session, retire and later erase the old share. Not done.
 ///
 /// This API handles public arrival and derivation for four-seat attempts.
 /// The caller retains originals for transcript construction. Private production,
