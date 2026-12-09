@@ -6,6 +6,8 @@ use quantity::Quantity;
 pub struct Batch {
     pub authority: [u8; 32],
     pub count: usize,
+    /// For a measured invocation count is zero and this carries its locally measured charge.
+    pub contract_gas: u64,
     /// Original bare TransactionPayload length plus its 40-byte canonical frame.
     pub payload_bytes: u64,
     pub remaining: usize,
@@ -67,3 +69,20 @@ pub struct Bucket {
 pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>;
 /// Decode a single previously extracted transfer InstructionBox.
 pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>;
+
+/// The execution owner supplies this only after the signed deployed invocation
+/// returned successfully with no ledger mutations. Each consumer rechecks the
+/// external entry identity and the signed upper limit before using its charge.
+#[derive(Copy)]
+pub struct MeasuredCall {
+    pub source: [u8; 32],
+    pub gas: u64,
+}
+/// With no measurement, preserve the native-only gate. Otherwise accept just the
+/// matching deployed call with authority payment, zero instructions and exact gas.
+pub fn open_measured(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+    measured: Option<MeasuredCall>,
+) -> Option<Batch>;

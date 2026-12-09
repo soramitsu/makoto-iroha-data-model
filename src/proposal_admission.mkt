@@ -83,6 +83,7 @@ fn admission_hash(
     network: [u8; 32],
     block: u64,
     maximum: Limits,
+    call: Option<transfer_input::MeasuredCall>,
 ) -> Option<[u8; 32]> {
     let envelope = match transfer_input::envelope(&data, entry) {
         Some(s) => s,
@@ -107,16 +108,28 @@ fn admission_hash(
     let authority = compact_record::field(&data, &mut fields);
     let creation = compact_record::field(&data, &mut fields);
     let executable = compact_record::field(&data, &mut fields);
-    let instructions = match compact_record::variant(&data, executable, 0) {
-        Some(v) => v,
-        None => {
-            return None;
+    match call {
+        Some(meter) => {
+            match transfer_input::open_measured(&data, envelope, network, Some(meter)) {
+                Some(_) => {},
+                None => {
+                    return None;
+                }
+            }
         }
-    };
-    let mut items = compact_record::reader(&data, instructions);
-    let n = compact_record::count(&data, &mut items);
-    if !fields.ok || !items.ok || n == 0 || n as u64 > maximum.instructions {
-        return None;
+        None => {
+            let instructions = match compact_record::variant(&data, executable, 0) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut items = compact_record::reader(&data, instructions);
+            let n = compact_record::count(&data, &mut items);
+            if !fields.ok || !items.ok || n == 0 || n as u64 > maximum.instructions {
+                return None;
+            }
+        }
     }
     let timing = match transaction::timing_at(&data, body, Layout::Compact) {
         Some(t) => t,
@@ -228,6 +241,29 @@ pub fn ordinary(
     hashes: &mut [u8],
     routed: bool,
 ) -> bool {
+    measured(
+        &proposal,
+        used,
+        network,
+        block_time_ms,
+        &parameters,
+        params_size,
+        &mut hashes,
+        routed,
+        None,
+    )
+}
+pub fn measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+    call: Option<transfer_input::MeasuredCall>,
+) -> bool {
     let maximum = match limits(&parameters, params_size) {
         Some(n) => n,
         None => {
@@ -242,6 +278,14 @@ pub fn ordinary(
     };
     let mut r = compact_record::reader(&proposal, fields.entries);
     let count = compact_record::count(&proposal, &mut r);
+    match call {
+        Some(_) => {
+            if count != 1 {
+                return false;
+            }
+        },
+        None => {}
+    }
     let present = fields.routes.start != fields.routes.end;
     if routed && !present {
         return false;
@@ -261,7 +305,7 @@ pub fn ordinary(
         decreases count - i
     {
         let entry = compact_record::field(&proposal, &mut r);
-        let digest = match admission_hash(&proposal, entry, network, block_time_ms, maximum) {
+        let digest = match admission_hash(&proposal, entry, network, block_time_ms, maximum, call) {
             Some(v) => v,
             None => {
                 return false;

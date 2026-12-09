@@ -93,6 +93,10 @@ struct Limit {
 }
 
 fn fee(data: &[u8], s: Span) -> Option<Limit> {
+    measured_fee(&data, s, None)
+}
+
+fn measured_fee(data: &[u8], s: Span, consumed: Option<u64>) -> Option<Limit> {
     let authority = match variant(&data, s, 0) {
         Some(v) => v,
         None => {
@@ -103,8 +107,35 @@ fn fee(data: &[u8], s: Span) -> Option<Limit> {
     let limits = field(&data, &mut r);
     let gas = field(&data, &mut r);
     let absent = [0u8; 1];
-    if !done(&r) || !equal(&data, gas, &absent) {
+    if !done(&r) {
         return None;
+    }
+    match consumed {
+        None => {
+            if !equal(&data, gas, &absent) {
+                return None;
+            }
+        }
+        Some(used) => {
+            let cap = match payload::read_option(&data, gas.start, gas.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if cap.tag != 1 || cap.end != gas.end {
+                return None;
+            }
+            let limit = match word(&data, Span { start: cap.start, end: cap.end }, 8) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if limit == 0 || used > limit {
+                return None;
+            }
+        }
     }
     let mut sequence = reader(&data, limits);
     let n = count(&data, &mut sequence);
@@ -145,6 +176,14 @@ pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
 }
 
 pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+    open_measured(&data, envelope, network, None)
+}
+pub fn open_measured(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+    measured: Option<MeasuredCall>,
+) -> Option<Batch> {
     let body = match transaction::authenticated_payload(&data, envelope, network) {
         Some(v) => v,
         None => {
@@ -169,7 +208,17 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
-    let payer = match fee(&data, intent) {
+    let paid = match measured {
+        None => None,
+        Some(call) => {
+            if transaction::external_hash(&data, body) != Some(call.source)
+                || variant(&data, exec, 1) == None {
+                return None;
+            }
+            Some(call.gas)
+        }
+    };
+    let payer = match measured_fee(&data, intent, paid) {
         Some(v) => v,
         None => {
             return None;
@@ -181,6 +230,21 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
             return None;
         }
     };
+    match paid {
+        Some(gas) => {
+            return Some(Batch {
+                authority: key,
+                count: 0,
+                contract_gas: gas,
+                payload_bytes: (body.end - body.start) as u64 + 40,
+                remaining: 0,
+                fee_asset: payer.id,
+                fee_limit: payer.max,
+                cursor: Span { start: exec.end, end: exec.end },
+            });
+        }
+        None => {}
+    }
     let seq = match variant(&data, exec, 0) {
         Some(v) => v,
         None => {
@@ -193,6 +257,7 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
         return None;
     }
     Some(Batch {
+        contract_gas: 0,
         authority: key,
         count: n,
         payload_bytes: (body.end - body.start) as u64 + 40,
@@ -626,6 +691,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     assert decoded_bytes == None;
     let limit = Span { start: 0, end: bytes.len() };
     let mut batch = Batch {
+        contract_gas: 0,
         authority: [0u8; 32],
         count: 1,
         payload_bytes: 560,

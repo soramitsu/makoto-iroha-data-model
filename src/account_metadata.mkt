@@ -233,3 +233,32 @@ fn native_account_metadata_box_uses_the_original_json_size() {
     let short = decode(&wire, Span { start: 0, end: wire.len() - 1 });
     assert priced == 65 && !op.native && short == None && op.content.end - op.content.start == 1;
 }
+pub fn retained_entry(data: &[u8], key: Span, json: Span) -> bool {
+    let native = match key_kind(&data, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let original = match value(&data, json) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    !native
+        || (original.start < original.end
+            && data[original.start] >= 48
+            && data[original.start] <= 57)
+}
+#[test]
+fn retained_deployment_nonce_remains_reserved() {
+    let data = b"\x15contract_deploy_nonce\x02\x011\x03\x02-1";
+    let key = Span { start: 0, end: 22 };
+    let good = Span { start: 22, end: 25 };
+    let bad = Span { start: 25, end: 29 };
+    let read = retained_entry(&data, key, good);
+    let ordinary = ordinary_entry(&data, key, good);
+    let negative = retained_entry(&data, key, bad);
+    assert read && !ordinary && !negative;
+}

@@ -20,3 +20,6 @@ pub fn gas(change: Change) -> u64
 pub fn ordinary_name(data: &[u8], key: Span) -> bool;
 /// Validate the complete key and scalar originals while opening a persisted AccountValue.
 pub fn ordinary_entry(data: &[u8], key: Span, json: Span) -> bool;
+/// Open ordinary metadata and the reserved contract deployment nonce. The nonce
+/// is a canonical unsigned JSON integer. Only the lifecycle path may update it.
+pub fn retained_entry(data: &[u8], key: Span, json: Span) -> bool;
