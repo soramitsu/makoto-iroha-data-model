@@ -45,3 +45,19 @@ pub fn retained_session(
     active: [u8; 32],
     epoch: &epoch_boundary::InitialEpoch,
 ) -> Option<Session>;
+
+/// Derive the exact domain-separated public signing statement for this certified parent.
+pub fn signing_message(
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+) -> Option<[u8; 538]>;
+/// Verify the unique group signature, derive its seed and identity and encode the
+/// canonical framed control. The caller authenticates the session and schedule.
+pub fn form(
+    session: &Session,
+    current: sumeragi::Context,
+    parent: &Parent,
+    signature: [u8; 48],
+    out: &mut [u8],
+) -> Option<usize>;

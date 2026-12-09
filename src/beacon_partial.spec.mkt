@@ -1,0 +1,40 @@
+/// Public four-seat, threshold-two Global pulse reducer for one exact parent.
+/// Each slot holds the participant digest, public G2 point and accepted G1 share.
+/// The identity cannot encode a share. No private signing material is needed.
+#[derive(Copy)]
+pub struct Reducer {
+    session: beacon_pulse::Session,
+    current: sumeragi::Context,
+    parent: beacon_pulse::Parent,
+    parameters: [u8; 32],
+    h: [u8; 96],
+    v: [u8; 96],
+    h0: [u8; 48],
+    h1: [u8; 48],
+    slots: [u8; 704],
+}
+
+/// The caller binds the complete previously validated record, active pointer,
+/// epoch and parent to the authenticated cut. This cannot authorize a new key.
+pub fn open(
+    data: &[u8],
+    used: usize,
+    network: [u8; 32],
+    active: [u8; 32],
+    epoch: &epoch_boundary::InitialEpoch,
+    parent: &beacon_pulse::Parent,
+) -> Option<Reducer>;
+
+/// Admit one complete canonical GlobalThresholdBeaconPartialSignatureV1.
+/// Check both public Das–Ren proof equations before counting the signer.
+/// H0 hashes the typed signing message under the beacon signature domain.
+/// H1 hashes byte 1 followed by that entire message under the partial H1 domain.
+/// The role byte inside the typed session remains part of both statements.
+/// Return Some(true) for a new share, Some(false) for a verified retry of the
+/// same share with any valid proof randomness, or None without modifying state.
+pub fn accept(state: &mut Reducer, frame: &[u8], used: usize) -> Option<bool>;
+
+/// Interpolate the two lowest occupied one-based slots, final-verify against
+/// the group public key, and encode the ordinary signed pulse. Fewer than
+/// two distinct shares cannot produce a control.
+pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize>;

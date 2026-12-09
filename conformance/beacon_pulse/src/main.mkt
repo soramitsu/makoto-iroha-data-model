@@ -155,5 +155,55 @@ fn main() -> u8
         }
         i += 1;
     }
-    0
+    let mode = read_byte();
+    if mode == None {
+        return 0;
+    }
+    if mode != Some(1u8) {
+        return 1;
+    }
+    let mut reducer = match beacon_partial::open(
+        &retained,
+        size,
+        network,
+        identity,
+        &current,
+        &parent,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let first = next_share(&mut reducer);
+    let prior = reducer;
+    let duplicate = next_share(&mut reducer);
+    let wrong_index = next_share(&mut reducer);
+    let altered = next_share(&mut reducer);
+    let mut encoded = [0u8; 1024];
+    let short = beacon_partial::finish(&reducer, &mut encoded);
+    if first != Some(true)
+        || duplicate != Some(false)
+        || wrong_index != None
+        || altered != None
+        || short != None
+        || reducer != prior {
+        return 1;
+    }
+    let second = next_share(&mut reducer);
+    let formed = beacon_partial::finish(&reducer, &mut encoded);
+    if second != Some(true) || formed != Some(n) {
+        return 1;
+    }
+    let admitted = beacon_pulse::verify(&encoded, n, &session, ctx, &parent);
+    if admitted == Some(v) { 0 } else { 1 }
+}
+
+fn next_share(reducer: &mut beacon_partial::Reducer) -> Option<bool>
+    uses io
+{
+    let mut data = [0u8; 1024];
+    let used = word() as usize;
+    read(&mut data, used);
+    beacon_partial::accept(&mut reducer, &data, used)
 }

@@ -66,3 +66,8 @@ pub fn recover(
     out: &mut [u8],
     identity: &mut [u8; 32],
 ) -> usize;
+
+/// Canonical version-one Global session prefix for four participants and threshold two.
+pub fn typed_session(network: [u8; 32], id: [u8; 32], roster: [u8; 32]) -> [u8; 134];
+/// Check both distinct session-derived public bases and return the adaptive parameter digest.
+pub fn parameters(s: &[u8; 134], h: &[u8; 96], v: &[u8; 96]) -> Option<[u8; 32]>;

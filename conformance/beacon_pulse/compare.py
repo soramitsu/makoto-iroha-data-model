@@ -27,7 +27,7 @@ def fields(data):
     return result
 
 
-def check(exe, stock, height):
+def check(exe, stock, height, partials):
     current = stock / f"height-{height}"
     previous = stock / f"height-{height - 1}"
     new = stock / f"height-{height + 2}"
@@ -57,6 +57,11 @@ def check(exe, stock, height):
                + struct.pack("<Q",len(retained)) + retained + parent + parent_r
                + anchor + struct.pack("<Q", len(data)) + data + id_and_seed + frozen_seed
                + struct.pack("<QQQ", length, boundary, len(expected)) + expected)
+        if accepted and partials:
+            buf += bytes([1])
+            for name in ("partial-3", "partial-3", "wrong-index", "wrong-response", "partial-1"):
+                frame = (current / f"{name}.nrt").read_bytes()
+                buf += struct.pack("<Q", len(frame)) + frame
         actual = subprocess.run([exe], input=buf).returncode
         assert actual == int(not accepted), (height, actual, accepted)
 
@@ -83,10 +88,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--kamotsu",type=Path,required=True)
     p.add_argument("stock", type=Path, help="makoto_epoch_execution output")
+    p.add_argument("--partials", action="store_true", help="check retry, rejection and recovery against Rust")
     a = p.parse_args()
     subprocess.run([a.kamotsu.resolve(),"--package",HERE,"build"],check=True)
     for height in (9,19):
-        check(HERE / "target/debug/verify_beacon_pulse", a.stock, height)
+        check(HERE / "target/debug/verify_beacon_pulse", a.stock, height, a.partials)
+    if a.partials:
+        print("Both reducers preserved the original share after duplicate, wrong signer and changed response, then recovered quorum.")
     print("Both native Rust pulses, successor seeds and complete retained epoch contexts matched. Twenty-four substituted inputs were refused.")
 
 

@@ -1,0 +1,3 @@
+-- @goal beacon_partial::open#s38.bounds.1 sha256:c804a768077c441b03244f67dbec1650ec3cbed181c46bf8e6279a4d40522485
+intros
+omega
