@@ -1,8 +1,8 @@
--- @goal transfer_input::invocation_verdict#s10.postcondition.1 sha256:489c434ac023bc5e2d3f1425f18bc62c1935127d8334c67750c0f8cc3654f238
+-- @goal transfer_input::invocation_verdict#s10.postcondition.1 sha256:fd5a9901909cefe6310078ce79bdb3ba09bb4c58bc38235d957a215b56e84c61
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::invocation_verdict#s25.postcondition.1 sha256:19bde7c012c6780a7adc6c5ffc2a5476b6fbab71e5f7d86bef1e26177ae5d185
+-- @goal transfer_input::invocation_verdict#s25.postcondition.1 sha256:a7a97c1fcbbbe079ecfc90119b2f3479fdac1bb1ee5f4ce55684df5edee3c0a8
 intros
 expose_names
 rcases h29 with e | e
@@ -13,7 +13,7 @@ rcases h29 with e | e
   subst t15_2
   exact True.intro
 
--- @goal transfer_input::invocation_verdict#s40.postcondition.1 sha256:3691894a109e31a63e1cca0921ca076d32eed94156d5d842bd36a5c2de4ad66f
+-- @goal transfer_input::invocation_verdict#s40.postcondition.1 sha256:e5c8bbd75ab46c9ac013a2abc6388bce80aa4d395ca9f097b9ee6036980d7a55
 intros
 expose_names
 rcases h33 with e | e
@@ -24,11 +24,11 @@ rcases h33 with e | e
   subst t24_2
   exact True.intro
 
--- @goal transfer_input::invocation_verdict#s45.postcondition.1 sha256:776121b4364f7e49bc6894d569d605d04b347fcd25b75e01ed18db06e9f4bf7d
+-- @goal transfer_input::invocation_verdict#s45.postcondition.1 sha256:6e0fe71c3ce87f5ee3efaf18be4f94e4a5d1c3ab023cd78775aa7f81da68709f
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::invocation_verdict#s55.postcondition.1 sha256:45ae8457aa29743341da204a91c633e2b24d5c9b2d899f9423db13e91eb787fb
+-- @goal transfer_input::invocation_verdict#s55.postcondition.1 sha256:789501464135bbf3a2a66cbf6df19afbde6ff9fbbcbb0e93d90677a766cf3611
 intros
 expose_names
 rcases h33 with e | e
@@ -39,14 +39,14 @@ rcases h33 with e | e
   subst t33_2
   exact True.intro
 
--- @goal transfer_input::invocation_verdict#s61.postcondition.1 sha256:7a3fc877e0dd447186631e4c7a19bb49e99ab2ede670cd86bcff78d5964484a2
+-- @goal transfer_input::invocation_verdict#s61.postcondition.1 sha256:e4c8626eedc4052880fe2311192df0ab3ba5a91fa31fff5b59b883a9879a8646
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::invocation_verdict#s67.postcondition.1 sha256:f0bd8208b152ca9dd953084488dd2f3f8bdeebab56dedb26c0d9b950b755cc35
+-- @goal transfer_input::invocation_verdict#s67.postcondition.1 sha256:898e64f8ffd06c82e1969d9063b568a56b5269f9b3be63674a920d402dd15810
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::invocation_verdict#s69.postcondition.1 sha256:d446afc47b120f6d4500369243ada8cf071c2b3ca3f710202a1fc240a3ffa7f0
+-- @goal transfer_input::invocation_verdict#s69.postcondition.1 sha256:154d83556a57fe0f4987344217cd1c91f7a281f2c036e0e4122f45b5657c2b27
 intros
 first | omega | (subst_vars; simp_all <;> omega)

@@ -1,22 +1,11 @@
--- @goal beacon_partial::copy#s5.overflow.1 sha256:e6fff5fecdd0ef40687f931efc6ab975afe294b34e7e560e3977087e2ad7a9ff
+-- @goal beacon_partial::copy#s5.overflow.1 sha256:24b08f0dedc47223734e85bf73232c7d9d51f10356fb455750302656b47ae448
 intros
 expose_names
 rw [h8] at h9
 simp at h9
 omega
 
--- @goal beacon_partial::copy#s14.overflow.1 sha256:00b70aa271b1e4de5c593fdfa21af2715c0d1a0c186ef214b2dd1306405bb7be
-intros
-expose_names
-rw [h8] at h9
-simp at h9
-rw [h14] at h15
-simp at h15
-rw [h18] at h19
-simp at h19
-omega
-
--- @goal beacon_partial::copy#s19.termination.1 sha256:535a7389746adb42b00319a0a7d13435fd46a6a3fc95082b559a74934ee38135
+-- @goal beacon_partial::copy#s14.overflow.1 sha256:03176551cbb84d570a1c7090571dc808dd70eb9a2e62372fea18242d791d479e
 intros
 expose_names
 rw [h8] at h9
@@ -25,13 +14,9 @@ rw [h14] at h15
 simp at h15
 rw [h18] at h19
 simp at h19
-rw [h24] at h25
-simp at h25
-rw [h31] at h32
-simp at h32
 omega
 
--- @goal beacon_partial::copy#s21.overflow.1 sha256:637dc1476551f8aad0b4df568b92b77b741dd9fa8bdfb990cd10280e70cab46b
+-- @goal beacon_partial::copy#s19.termination.1 sha256:0dfa5c71b859114c214c3d12502f1a9413d8dbe72b1675d1a660e34d4bba4872
 intros
 expose_names
 rw [h8] at h9
@@ -46,7 +31,7 @@ rw [h31] at h32
 simp at h32
 omega
 
--- @goal beacon_partial::copy#s22.bounds.1 sha256:0a6b0877865175385c447e91cc7724afc6613acf409292bc9c6f428d168cebbd
+-- @goal beacon_partial::copy#s21.overflow.1 sha256:2fd8554aa4270a461b4ba91a5821ec2975b4be582ab19cd2d1fafe05d3e695eb
 intros
 expose_names
 rw [h8] at h9
@@ -61,11 +46,7 @@ rw [h31] at h32
 simp at h32
 omega
 
--- @goal beacon_partial::copy#s23.overflow.1 sha256:8afc0bb99fb21e7c357e20df78873b2328cdfda86a5baca0d9a91b862be132ba
-intros
-omega
-
--- @goal beacon_partial::copy#s24.bounds.1 sha256:26148fdacc2124b54435c84dee97ed6f65eb1757b1fc6123a6152978ba8312b7
+-- @goal beacon_partial::copy#s22.bounds.1 sha256:ceae0bfec64ff128265027311e469b54c6aa00cbd4a48c6a326f9ea6176af4a7
 intros
 expose_names
 rw [h8] at h9
@@ -80,6 +61,25 @@ rw [h31] at h32
 simp at h32
 omega
 
--- @goal beacon_partial::copy#s28.overflow.1 sha256:56981c1de51cec8fd515236bb6b0b2cc29c8b691193a5f0e2588dae6a356c93d
+-- @goal beacon_partial::copy#s23.overflow.1 sha256:6862eb5d4baced856ac6d10ce79fb97a3bda060a4b4df6b43320453710b3e45f
+intros
+omega
+
+-- @goal beacon_partial::copy#s24.bounds.1 sha256:47bca8466859de84ba7401d4a4db30446187a7143dc2301bfeff1c17516ac1a3
+intros
+expose_names
+rw [h8] at h9
+simp at h9
+rw [h14] at h15
+simp at h15
+rw [h18] at h19
+simp at h19
+rw [h24] at h25
+simp at h25
+rw [h31] at h32
+simp at h32
+omega
+
+-- @goal beacon_partial::copy#s28.overflow.1 sha256:046d69e99df5f728a4d3ed67e74a7c6797a208117c67611d97d0369332baea61
 intros
 omega

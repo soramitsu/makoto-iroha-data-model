@@ -1,18 +1,18 @@
--- @goal transfer_input::measured_verdict#s4.postcondition.1 sha256:5387fc128bcebd3d315a254927e7d93985e8949d76bf14a0a355916e5c2d31a3
+-- @goal transfer_input::measured_verdict#s4.postcondition.1 sha256:b22d0896dd496866f8ff5eb653eafb02058660001276a753c38fd0bf932cc122
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::measured_verdict#s10.postcondition.1 sha256:1500738b372c94dca679d855be19536bbcb1e501213e86bc3ff5a0c18941afa5
+-- @goal transfer_input::measured_verdict#s10.postcondition.1 sha256:80b0fe5d2b4729be50f41e0427cac00c8118cacaba14a3ea5d344e27267daafd
 intros
 expose_names
 subst t6_0
 cases cr9 <;> simp at h13 ⊢ <;> omega
 
--- @goal transfer_input::measured_verdict#s27.postcondition.1 sha256:0fd742e95ca6954a835e62fe687d8d2ac9d055a3b673cfeca12e58ebb713ce2b
+-- @goal transfer_input::measured_verdict#s27.postcondition.1 sha256:2fee9ce0e4730c67b20d0af93eb34e9ece109ef99dae3fd4e354bce3d1063c7d
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal transfer_input::measured_verdict#s34.postcondition.1 sha256:baea495f7883517cf7c3037110e00d80285d8e4a47d4e06d0a0eaa2974b8c5c5
+-- @goal transfer_input::measured_verdict#s34.postcondition.1 sha256:86f3d374a6a9ecdd81aed9e125abba66ee82526a8c9b435d49f1427e293f539d
 intros
 expose_names
 rcases h38 with e | e

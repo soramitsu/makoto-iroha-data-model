@@ -1,79 +1,79 @@
--- @goal pulse_journal::replacement#d.spec_wf.1 sha256:ec3a39d563cc894e70790714609d9b6e19d0f7a92fe896bfa414d315a9e2ffe0
+-- @goal pulse_journal::replacement#d.spec_wf.1 sha256:0ff5060141e4b818f08c649ca1b1824e481a3f417f6536b71c652d1a7892cc3e
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#d.spec_wf.2 sha256:17681e5c1c54014d589e3d7d85162eb8992968278ea5782b588bcd762cb0a98a
+-- @goal pulse_journal::replacement#d.spec_wf.2 sha256:a246c06be6561c70ea695ff9a6753b5fdf9d6da7f3652587680d89b14aa00d95
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#d.spec_wf.3 sha256:3020d638092abb880f02c324fc20b603a05a0928390ff4808eff3d45668d3904
+-- @goal pulse_journal::replacement#d.spec_wf.3 sha256:9b41aafb1256050711a211d3b6a99303b6b0f31c7e458c2f43b1b7c1ac252fd4
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#d.spec_wf.4 sha256:b19d0d7b5c440a1923deaf8175385b8e5b024981d0662f33210c6c8b88acd2a1
+-- @goal pulse_journal::replacement#d.spec_wf.4 sha256:71510e2d50ecc919ed25faa2f92594fd2bdfe66f51bb2ef6dc3001bb139531cc
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s2.precondition.1 sha256:b009cc9831617d1f7fe4db50efb02f20d543fd2852b29c823a8fc2ddf9a00e71
+-- @goal pulse_journal::replacement#s2.precondition.1 sha256:53dff54dbc9c525a80df0588e029d481935d44ba9efbf615ba87b77afdf9d161
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s2.precondition.2 sha256:bbd4ba818ba013cf6aee1049721669eca7ca1b1a45a5cce0ccb47f7999d655d0
+-- @goal pulse_journal::replacement#s2.precondition.2 sha256:a6548dc016e63106ea868c16beb191b155c4479b32671393a0579ba5d4c90f6d
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s2.precondition.3 sha256:f77e48153d313facea85614fa4de2014eb9d95eaf7c5a899ab85a654afbc3b50
+-- @goal pulse_journal::replacement#s2.precondition.3 sha256:977bdb98d86d2131610e9b782513845e97edcf81386aabfcbc909d3937f119ee
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s2.precondition.4 sha256:42d7e9f07cd8b875a3c3c9a200d7846d6e866732228e6eee12b60119e03124d1
+-- @goal pulse_journal::replacement#s2.precondition.4 sha256:53521039e96db0af72117e0746b673b059a202e8c72d056338e5b6d1b83d5d23
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s3.precondition.1 sha256:104ee8a2effcd5df26e93564045b73c31b43509811dc6907b3d99dd5bf27822d
+-- @goal pulse_journal::replacement#s3.precondition.1 sha256:723a5c417c5e7b0621bba9812f8f76f65d3e2d5b9aea56b8431155dffa029805
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s3.precondition.2 sha256:85e9eada659a738f3403e9a08d6bdea6a93678e3957db12286e536e91dfaff89
+-- @goal pulse_journal::replacement#s3.precondition.2 sha256:ffcc891a1dd00fe43413266ce3ad953691f3269596ffeeab8b8d5efddf6e4584
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s3.precondition.3 sha256:9865c17a3b520c47e0c4078ae4e4b16224d1ad2ad03e7c399994902e30d109ce
+-- @goal pulse_journal::replacement#s3.precondition.3 sha256:77ac6c49c35a449ab0bbc219242a1f557b968233a3f36dcdd14be5a412cd6d8a
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s3.precondition.4 sha256:3989b6dcc790470103732ec4a12509e8d711db154384fe88e12d847ee28c0460
+-- @goal pulse_journal::replacement#s3.precondition.4 sha256:0a701eff217c5c45610d6643b861797d4a0dd3b6ffc13ae4031e601ed5c10e77
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s6.precondition.1 sha256:aa08970ac64319522c0f4ff44738d3b58479125266478ec66902c18645148f68
+-- @goal pulse_journal::replacement#s6.precondition.1 sha256:c248b753878bc498212bc506dc3866cd27950339c0afc164ce9a06e9a0f07066
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s6.precondition.2 sha256:fea0ea6e233562022d9c33cb0fe39e174b2a2e33f7cbe3cfcd68fdf43847054b
+-- @goal pulse_journal::replacement#s6.precondition.2 sha256:4299992fcd10823e70a44b7137ce65a3b7f337db9714081ac992b70d72d2bb78
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::replacement#s6.precondition.3 sha256:1ad77facea92d53cc03ccfe39966c75c6550fe17ae30e6c4ac013a7062211d1f
+-- @goal pulse_journal::replacement#s6.precondition.3 sha256:b8579c48ca71d140effc36e933cac9cc547d9dfabf086cff6f2ad9716d8e0220
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s6.precondition.4 sha256:b40cd36b3db94dc0d27e074aefc0d19e65ef1e5bbb8f807ccdfe668580c4ac43
+-- @goal pulse_journal::replacement#s6.precondition.4 sha256:3c43c9924859aece49ca51096d0713258dba208c4b5944c2e73fbd640b59e6dd
 intros
 first | omega | (simp_all <;> grind)
 
--- @goal pulse_journal::replacement#s7.postcondition.1 sha256:ca870521877cffef15b056509e92d2c063250195df7890d62c69db4e8a036875
+-- @goal pulse_journal::replacement#s7.postcondition.1 sha256:825a92d40ff5697c07a550f5ad5a4d1c43802039ffd0a0340ea73120eb3c3fbf
 intros
 simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind
 
--- @goal pulse_journal::replacement#s7.postcondition.2 sha256:5719d24d5093b988a69040544b4c92cb3a5bd2cc9c159e2b11f98379992e436b
+-- @goal pulse_journal::replacement#s7.postcondition.2 sha256:b8209ffff8e3a5229f1b757f6b819c688398ac1aa555e2057fbef0f516e08939
 intros
 simp_all [MakotoPkg.m_pulse_journal.sf_height, MakotoPkg.m_pulse_journal.sf_binds] <;> grind
 
--- @goal pulse_journal::replacement#s7.postcondition.3 sha256:69f7306d65fa25b63689ee84902816251769960f39a72a859d26d72c5bbb4f8c
+-- @goal pulse_journal::replacement#s7.postcondition.3 sha256:c073efa8a1178a3fe08355f09fde5d58d5a93b94c9959722ec9ab94ef98dc577
 intros
 simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind
 
--- @goal pulse_journal::replacement#s7.postcondition.4 sha256:b8216b65d634c2c66888216923d039841e36c0d9eee6c0a55b4f5711c67713b6
+-- @goal pulse_journal::replacement#s7.postcondition.4 sha256:e353c593fd17da856a8b9a409f0b9b55ea62d9f636f9aa5659238470330c2d77
 intros
 simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind
