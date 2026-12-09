@@ -79,22 +79,45 @@ pub enum Trap {
     Clear,
     OutOfGas,
     PermissionDenied,
+    DecodeError,
+    NoritoInvalid,
+    AbiTypeNotAllowed,
+    Numeric,
+    Pointer,
+    CycleLimit,
+    Assertion,
+}
+
+pub enum FaultPosition {
+    Initialization,
+    Execute,
+    ReturnValidation,
 }
 
 #[derive(Copy)]
 pub struct CallFault {
     pub kind: Trap,
+    pub position: FaultPosition,
+    /// Exact nested ABI discriminant for Numeric and Pointer. Zero otherwise.
+    pub detail: u8,
     pub code: [u8; 32],
     pub pc: u64,
 }
 
 pub fn no_fault() -> CallFault;
+/// The peer uses one local decision for additional typed VM failures. The
+/// complete fault, including nested numeric or pointer detail, goes on wire.
+pub fn invocation_verdict(fault: CallFault) -> Option<u8>
+    ensures match result {
+        Some(v) => v == 1 || v == 180 || v == 182 || v == 183,
+        None => true,
+    };
 
 /// A fully measured operation has one verdict shared by settlement and result encoding.
 /// Native instruction streams still need their ordinary execution.
 pub fn measured_verdict(batch: Batch) -> Option<u8>
     ensures match result {
-        Some(v) => v == 1 || v == 180 || v == 181 || v == 182,
+        Some(v) => v == 1 || v == 180 || v == 181 || v == 182 || v == 183,
         None => true,
     };
 

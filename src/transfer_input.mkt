@@ -1013,7 +1013,38 @@ pub fn deployment(data: &[u8], batch: Batch) -> Option<Deployment> {
 }
 
 pub fn no_fault() -> CallFault {
-    CallFault { kind: Trap::Clear, code: [0u8; 32], pc: 0 }
+    CallFault {
+        kind: Trap::Clear,
+        position: FaultPosition::Initialization,
+        detail: 0,
+        code: [0u8; 32],
+        pc: 0,
+    }
+}
+
+pub fn invocation_verdict(fault: CallFault) -> Option<u8> {
+    if fault.position != FaultPosition::Execute && fault.pc != 0 {
+        return None;
+    }
+    if fault.kind == Trap::Numeric {
+        return if fault.detail >= 1 && fault.detail <= 13 { Some(183u8) } else { None };
+    }
+    if fault.kind == Trap::Pointer {
+        return if fault.detail >= 1 && fault.detail <= 11 { Some(183u8) } else { None };
+    }
+    if fault.detail != 0 {
+        return None;
+    }
+    if fault.kind == Trap::Clear {
+        return if fault == no_fault() { Some(1u8) } else { None };
+    }
+    if fault.kind == Trap::OutOfGas {
+        return Some(180u8);
+    }
+    if fault.kind == Trap::PermissionDenied {
+        return Some(182u8);
+    }
+    Some(183u8)
 }
 
 pub fn measured_verdict(batch: Batch) -> Option<u8> {
@@ -1021,11 +1052,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
         return None;
     }
     if batch.count == 0 {
-        return match batch.fault.kind {
-            Trap::Clear => Some(1u8),
-            Trap::OutOfGas => Some(180u8),
-            Trap::PermissionDenied => Some(182u8),
-        };
+        return invocation_verdict(batch.fault);
     }
     if batch.count != 3
         || batch.contract_gas != deployment_gas()
