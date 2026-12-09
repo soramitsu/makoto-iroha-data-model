@@ -1,0 +1,23 @@
+// The public-key payload checks Rust applies while decoding a PublicKey
+// (iroha_crypto public_key_decode::validate), for the algorithms other than
+// Ed25519 (0) and BLS-normal (2), which payload_leaf checks itself. `key[..used]`
+// is the payload after the algorithm byte.
+//
+//   1  Secp256k1     33 bytes, SEC1 compressed (02 or 03), x below p and on the
+//                    curve (signature/secp256k1/public_key.rs parse).
+//   3  BlsSmall      96 bytes, a compressed nonidentity G2 point of the prime-order
+//                    subgroup (bls canonical::public_key).
+//   4  MlDsa         1952 bytes, not all zero (signature/mldsa.rs).
+//   5-9 GOST         two little-endian coordinates of 32 (5, 6, 7) or 64 (8, 9) bytes,
+//                    not all zero, each below p, with y^2 = x^3 - 3x + b
+//                    (gost/constant_time/verification.rs parse_point).
+//   10 Sm2           a big-endian u16 identity length L <= 8191, L bytes of UTF-8,
+//                    then 04 || x || y below p on the SM2 curve
+//                    (sm/verification.rs parse_public_payload).
+//   11 MlDsa87       2592 bytes, not all zero.
+//   12 AigisSig2Sm3  1312 bytes; bytes 32.. are each at most 236 and not all zero
+//                    (iroha_aigis valid_public_key).
+// Every other tag is refused, as Algorithm::try_from refuses it.
+
+/// Whether `key[..used]` is a public key payload Rust decodes for `algorithm`.
+pub fn valid(algorithm: u8, key: &[u8], used: usize) -> bool;

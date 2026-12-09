@@ -1,0 +1,64 @@
+// Hand-written Rust decoders with fixed-width or constant rules, and the rule
+// ActionCandidate::validate applies to trigger actions. Each function receives the
+// payload of its field, data[start..end] (the bytes inside the field frame).
+//
+//   kaigi_scalar        KaigiAuthorizationScalarV1 (kaigi/scalar.rs): 32 raw bytes whose
+//                       little-endian value is below the Pasta Fp modulus
+//                       0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001.
+//   goldilocks48        GoldilocksDigest384V1 and its ZK-ACE wrappers (privacy.rs) and
+//                       BfvGoldilocksDigest384V1 (iroha_crypto fhe_bfv.rs): 48 raw bytes,
+//                       six little-endian u64 words, each below 0xffffffff00000001.
+//   proof_magic         PrivacyProofWireMagicV1: exactly b"IRHZK1\xA5\x5A".
+//   exact12_commitment  PrivacyExact12CatalogCommitmentV1: exactly the pinned 32 bytes.
+//   manifest_root_cid   ManifestRootCid (sorafs/pin_registry.rs): the generic [u8; 36], 36
+//                       element frames [01][b]; bytes 0..4 are 01 71 1f 20 and the 32-byte
+//                       digest is not all zero.
+//   chain_id            ChainId (iroha_model_base chain.rs): [len a][len n][n bytes] with
+//                       each frame exact, 1 <= n <= 128, first and last byte ASCII
+//                       alphanumeric, every byte ASCII alphanumeric or one of . _ : -.
+//   trigger_action      Action and ActionC10V1 after their derived structure decodes: the
+//                       filter (field 3, a u32 tag and framed payload) is not
+//                       TriggerCompleted (4); a Some retry policy (field 4) needs filter
+//                       Time (2) with ExecutionTime::Schedule (1); an ExecuteTrigger (3)
+//                       filter's authority is Some and equals field 2 byte for byte (Rust
+//                       fills a None with the action's authority and then refuses the value
+//                       as non-canonical).
+//   hash_wire32         The 16 governance hash newtypes of define_hash32_newtype
+//                       (governance/types.rs: ContractCodeHash, ContractAbiHash, AgendaItemId,
+//                       DraftId, ProposalContentId, GovernanceAttemptId, BodyInstanceId,
+//                       BodyElectionAttemptId, AssignmentId, SortitionRequestId,
+//                       BallotAttemptId, BeaconSessionId, BeaconPulseId, TleSessionId,
+//                       TleKeySessionId, GovernanceCertificateId). The schema says
+//                       tuple([u8; 32]) but the codec is HashWire32 {version: u16,
+//                       declared_len: u16, bytes: [u8; 32]}, and try_into_bytes needs
+//                       version 1 and declared_len 32: exactly 02 01 00 02 20 00 20 and 32
+//                       raw bytes.
+//   multisig_policy     MultisigPolicy after its derived decode (account/controller.rs
+//                       validate_policy, from_serialized): version 1, threshold >= 1,
+//                       1..=65535 members strictly ascending by (algorithm name, key bytes),
+//                       threshold <= the sum of the member weights.
+//   multisig_member     MultisigMember after its derived decode: weight is not zero.
+//   sccp_bytes          impl_sccp_bounded_bytes (sccp/bounded_bytes.rs): {bytes: Vec<u8>}
+//                       with 1..=limit bytes: 4096 for SccpForgedMintPayloadV1, 1 MiB for
+//                       SccpLcAdvanceBytesV1 and SccpLcEvidenceBytesV1, 8 MiB for
+//                       SccpSourceProofBytesV1.
+
+pub fn kaigi_scalar(data: &[u8], start: usize, end: usize) -> bool;
+pub fn goldilocks48(data: &[u8], start: usize, end: usize) -> bool;
+pub fn proof_magic(data: &[u8], start: usize, end: usize) -> bool;
+pub fn exact12_commitment(data: &[u8], start: usize, end: usize) -> bool;
+pub fn manifest_root_cid(data: &[u8], start: usize, end: usize) -> bool;
+pub fn chain_id(data: &[u8], start: usize, end: usize) -> bool;
+pub fn trigger_action(data: &[u8], start: usize, end: usize) -> bool;
+pub fn hash_wire32(data: &[u8], start: usize, end: usize) -> bool;
+pub fn multisig_policy(data: &[u8], start: usize, end: usize) -> bool;
+pub fn multisig_member(data: &[u8], start: usize, end: usize) -> bool;
+pub fn sccp_bytes(data: &[u8], start: usize, end: usize, limit: u64) -> bool;
+
+/// ProofAttachment::structural_error (proof.rs) on the whole value after the table's
+/// TAIL node has decoded it: proof and verifying-key backends equal the attachment's;
+/// backend and key name are portable circuit ids (zk.rs); the proof bytes are
+/// nonempty; a Some commitment is nonzero; a Some envelope hash is nonzero and equals
+/// Hash::new(proof bytes), Blake2b-256 with the low bit set; a Some lane-privacy proof
+/// has 1..=255 present siblings and leaf_index < 2^len when len < 32.
+pub fn proof_attachment(data: &[u8], start: usize, end: usize) -> bool;

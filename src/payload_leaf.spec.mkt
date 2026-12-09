@@ -25,9 +25,9 @@
 //   7 PublicKey          [u64 n] n framed bytes: algorithm byte then key. Ed25519 (0)
 //                        needs a canonical prime-order point; BLS-normal (2) a
 //                        canonical nonidentity compressed G1 point of the prime-order
-//                        subgroup (iroha_crypto bls/canonical.rs). Other algorithms
-//                        Rust accepts (secp256k1, BLS-small, ML-DSA, SM2, GOST,
-//                        Aigis) are refused here.
+//                        subgroup (iroha_crypto bls/canonical.rs). key_leaf::valid
+//                        checks the other algorithms; a payload over 8258 bytes
+//                        (MAX_PUBLIC_KEY_PAYLOAD_BYTES) refuses.
 //   8 Quantity           Numeric with a nonnegative mantissa
 //   9 Signature          [u64 n] n framed bytes, n >= 1, not all zero
 //  10 XorQuantity        Quantity with scale <= 9
@@ -35,6 +35,13 @@
 //  12 EntrypointValueTypeV1  contract_leaf::entrypoint_type, applied by the table's
 //                        CHECKED node after the derived structure has decoded
 //  13 ContractAlias      contract_leaf::alias
+//  14-21               codec_leaf: kaigi_scalar, goldilocks48, proof_magic,
+//                        exact12_commitment, manifest_root_cid, chain_id and (CHECKED on
+//                        Action and ActionC10V1) trigger_action, (TAIL on ProofAttachment)
+//                        proof_attachment
+//  22                  codec_leaf::hash_wire32 (the governance hash newtypes)
+//  23-27               CHECKED: codec_leaf::multisig_policy, multisig_member and
+//                        sccp_bytes with limits 4096, 1 MiB and 8 MiB
 
 /// Check data[start..end] as one value of leaf `id`. `depth` is the remaining
 /// decode-nesting budget at the value. Unknown identifiers refuse.
