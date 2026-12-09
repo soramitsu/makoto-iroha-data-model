@@ -1,15 +1,15 @@
--- @goal beacon_partial::challenge#s4.termination.1 sha256:2bebe13ae2b35c8ed0e24b07830a36eb00b5ac759203c555ae7aff0c55ef657b
+-- @goal beacon_partial::challenge#s4.termination.1 sha256:06b9575ea9829fcb9417b0ac74e78c94322fae6b037e3be896081833a38baca5
 intros
 expose_names
 rw [h17] at h18
 simp at h18
 omega
 
--- @goal beacon_partial::challenge#s6.shift.1 sha256:ec42f223b366c7d4a24590b109d4a9e5619b2223f4107f63f73acb412b44e581
+-- @goal beacon_partial::challenge#s6.shift.1 sha256:f0d40c562f6122d85063756529706d1fcfdb1581fa67f5ac3359096e0e5250d5
 intros
 omega
 
--- @goal beacon_partial::challenge#s32.overflow.1 sha256:43393db56b25e36330a22c4d6d13d3f0cca62a73bc891acd41cb2612c3e566a2
+-- @goal beacon_partial::challenge#s32.overflow.1 sha256:56a0d0b260fe6a47f9ca3f589169053c45a4d1f003edf88dbc8dbaeb055a0ac9
 intros
 expose_names
 rw [h17] at h18

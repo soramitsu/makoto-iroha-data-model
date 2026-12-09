@@ -1,9 +1,9 @@
--- @goal fastpq_capacity::remaining#s2.div_zero.1 sha256:40cb876e1947cf314aae1d2bb26607140dd66a06b9bd32dc936f6616c25ba324
+-- @goal fastpq_capacity::remaining#s2.div_zero.1 sha256:1497529a697774b12185bb23311d6e9e27f4dad7106175aa8e253fecf0b957b6
 intros
 subst_vars
 simp_all
 
--- @goal fastpq_capacity::remaining#s8.postcondition.1 sha256:1e8165daf036e74ddea435ae613029d8a84b41476255ca71fa56c8a85131c792
+-- @goal fastpq_capacity::remaining#s8.postcondition.1 sha256:3584b59d0dc44a8566f53540278185b8049a820729b7821a9407e5e6664d9a0e
 intro room cost units t0 t2 t3 t1 t11 t12 t4 hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
 by_cases hz : cost = 0
 · simp_all
@@ -13,7 +13,7 @@ by_cases hz : cost = 0
   subst t4
   simpa [Int.mul_comm] using (Int.ediv_lt_iff_lt_mul hp).mp hlt
 
--- @goal fastpq_capacity::remaining#s9.overflow.1 sha256:eb7729b5aca89093a449e432b7c572ddaddb34003626e42bbf61c65ec8e64deb
+-- @goal fastpq_capacity::remaining#s9.overflow.1 sha256:b10cd73126b3e6ac00de00989edba0f296e13005fb10db126205384dce64bc62
 intro room cost units t0 t2 t3 t1 t11 t12 hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13
 by_cases hz : cost = 0
 · simp [hz]
@@ -23,7 +23,7 @@ by_cases hz : cost = 0
   have paid : cost * units ≤ room := by simpa [Int.mul_comm] using (Int.le_ediv_iff_mul_le hp).mp hle
   exact ⟨Int.mul_nonneg hc.1 hu.1, Int.le_trans paid hr.2⟩
 
--- @goal fastpq_capacity::remaining#s10.overflow.1 sha256:1dcd2af2c297cc51d5585d12e90b9ac72a4c2f65cfc05d398c3bb283f2615ecd
+-- @goal fastpq_capacity::remaining#s10.overflow.1 sha256:982911c31f9a9cdd8f532b903b7642860edd3b39cfd1453369f4b8a5c1712d89
 intro room cost units t0 t2 t3 t1 t11 t12 prod hr hc hu h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
 by_cases hz : cost = 0
 · simpa [h14, hz] using hr
@@ -33,7 +33,7 @@ by_cases hz : cost = 0
   have paid : prod ≤ room := by simpa [h14, Int.mul_comm] using (Int.le_ediv_iff_mul_le hp).mp hle
   omega
 
--- @goal fastpq_capacity::remaining#s12.postcondition.1 sha256:dde820fadf53941b1d87e7ca7479d455b2089c6d9955039e9ab71bed9f8ae505
+-- @goal fastpq_capacity::remaining#s12.postcondition.1 sha256:6e8db61e743a83051dcaadb0066dade1b276069ab09c8f51226a1305211c387e
 intros
 subst_vars
 simp

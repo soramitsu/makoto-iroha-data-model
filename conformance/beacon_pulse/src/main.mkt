@@ -175,6 +175,67 @@ fn main() -> u8
             return 1;
         }
     };
+    let mut reordered = current;
+    reordered.beacon_roster = digest();
+    if beacon_partial::open(&retained, size, network, identity, &reordered, &parent) != None {
+        return 1;
+    }
+    let mut fork = parent;
+    fork.result_hash[0] ^= 1;
+    let mut other = match beacon_partial::open(
+        &retained,
+        size,
+        network,
+        identity,
+        &current,
+        &fork,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let rejected = next_share(&mut other);
+    let absent = [0u8; 48];
+    if rejected != None || beacon_partial::statement(&reducer, &absent) != None {
+        return 1;
+    }
+    let mut j: usize = 0;
+    while j < 4
+        decreases 4 - j
+    {
+        let mut validator = [0u8; 48];
+        let mut k: usize = 0;
+        while k < 48
+            decreases 48 - k
+        {
+            validator[k] = current.keys[6 + 50 * j + k];
+            k += 1;
+        }
+        let seat = match beacon_partial::statement(&reducer, &validator) {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        if seat.index != (j + 1) as u8 || seat.bytes[257] != seat.index {
+            return 1;
+        }
+        j += 1;
+    }
+    let mut point_case: usize = 0;
+    while point_case < 7
+        decreases 7 - point_case
+    {
+        let mut public = [0u8; 288];
+        read(&mut public, 288);
+        let mut frame = [0u8; 372];
+        let used = beacon_partial::encode_share(&reducer, 3, &public, &mut frame);
+        if (point_case == 0 && used != Some(372usize)) || (point_case != 0 && used != None) {
+            return 1;
+        }
+        point_case += 1;
+    }
     let first = next_share(&mut reducer);
     let prior = reducer;
     let duplicate = next_share(&mut reducer);

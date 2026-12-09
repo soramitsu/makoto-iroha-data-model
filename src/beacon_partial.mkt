@@ -134,6 +134,14 @@ pub fn open(
     }
     let mut h = [0u8; 96];
     let mut v = h;
+    // epoch_boundary validated the ordered PeerId vector and derived its
+    // beacon_roster from those exact bytes. retained_session matched that
+    // digest and metadata verifies every typed participant and wire index.
+    let mut participants = [0u8; 200];
+    let copied_keys = copy(&epoch.keys, 4, &mut participants, 0, 200);
+    if epoch.key_bytes != 204 || !copied_keys {
+        return None;
+    }
     let mut slots = [0u8; 704];
     let info = metadata(&data, used, &session, &mut h, &mut v, &mut slots);
     let parameters = match info {
@@ -184,6 +192,7 @@ pub fn open(
         h0: h0,
         h1: h1,
         slots: slots,
+        participants: participants,
     })
 }
 
@@ -376,11 +385,30 @@ pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize> {
     None
 }
 
-pub fn statement(state: &Reducer, index: u8) -> Option<Statement> {
-    if index == 0 {
-        return None;
+pub fn permits(prior: u64, installed: [u8; 32], height: u64, proposed: [u8; 32]) -> bool {
+    prior < height || (prior == height && installed == proposed)
+}
+
+pub fn statement(state: &Reducer, validator: &[u8; 48]) -> Option<Statement> {
+    let mut index = 0u8;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let mut key = [0u8; 48];
+        let copied = copy(&state.participants, 50 * i + 2, &mut key, 0, 48);
+        if !copied {
+            return None;
+        }
+        if key == validator {
+            if index != 0 {
+                return None;
+            }
+            index = (i + 1) as u8;
+        }
+        i += 1;
     }
-    if index > 4 {
+    if index == 0 {
         return None;
     }
     let msg = match beacon_pulse::signing_message(&state.session, state.current, &state.parent) {
@@ -389,60 +417,44 @@ pub fn statement(state: &Reducer, index: u8) -> Option<Statement> {
             return None;
         }
     };
-    let mut key = [0u8; 96];
     let offset = (index as usize - 1) * 176;
-    let got_key = copy(&state.slots, offset + 32, &mut key, 0, 96);
-    let mut party = [0u8; 32];
-    let got_party = copy(&state.slots, offset, &mut party, 0, 32);
-    if !got_key || !got_party {
+    let digest = sha2::digest(&msg);
+    let mut bytes = [0u8; 546];
+    bytes[257] = index;
+    let wrote_transcript = copy(&state.session.transcript, 0, &mut bytes, 0, 32);
+    let wrote_parameters = copy(&state.parameters, 0, &mut bytes, 32, 32);
+    let wrote_opening = copy(&state.slots, offset + 32, &mut bytes, 64, 96);
+    let wrote_h0 = copy(&state.h0, 0, &mut bytes, 160, 48);
+    let wrote_h1 = copy(&state.h1, 0, &mut bytes, 208, 48);
+    let wrote_party = copy(&state.slots, offset, &mut bytes, 258, 32);
+    let wrote_h = copy(&state.h, 0, &mut bytes, 290, 96);
+    let wrote_v = copy(&state.v, 0, &mut bytes, 386, 96);
+    let wrote_session = copy(&state.session.identity, 0, &mut bytes, 482, 32);
+    let wrote_message = copy(&digest, 0, &mut bytes, 514, 32);
+    if !wrote_transcript
+        || !wrote_parameters
+        || !wrote_opening
+        || !wrote_h0
+        || !wrote_h1
+        || !wrote_party
+        || !wrote_h
+        || !wrote_v
+        || !wrote_session
+        || !wrote_message {
         return None;
     }
     Some(Statement {
         index: index,
-        party: party,
         identity: state.session.identity,
         transcript: state.session.transcript,
-        message: sha2::digest(&msg),
-        key: key,
-        h: state.h,
-        v: state.v,
-        h0: state.h0,
-        h1: state.h1,
+        bytes: bytes,
     })
-}
-
-pub fn signing_challenge(
-    state: &Reducer,
-    index: u8,
-    opening: &[u8; 144],
-    masks: &[u8; 144],
-) -> Option<[u8; 32]> {
-    let seat = match statement(&state, index) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut key = [0u8; 96];
-    let mut sigma = [0u8; 48];
-    let mut x = [0u8; 96];
-    let mut y = [0u8; 48];
-    let got_key = copy(&opening, 0, &mut key, 0, 96);
-    let got_sigma = copy(&opening, 96, &mut sigma, 0, 48);
-    let got_x = copy(&masks, 0, &mut x, 0, 96);
-    let got_y = copy(&masks, 96, &mut y, 0, 48);
-    if !got_key || key != seat.key || !got_sigma || !got_x || !got_y {
-        return None;
-    }
-    challenge(&state, index, &seat.party, &key, &sigma, &x, &y)
 }
 
 pub fn encode_share(
     state: &Reducer,
     index: u8,
-    opening: &[u8; 144],
-    masks: &[u8; 144],
-    responses: &[u8; 96],
+    public: &[u8; 288],
     out: &mut [u8],
 ) -> Option<usize> {
     let mut sigma = [0u8; 48];
@@ -451,12 +463,12 @@ pub fn encode_share(
     let mut s = [0u8; 32];
     let mut r = s;
     let mut u = s;
-    let got_sigma = copy(&opening, 96, &mut sigma, 0, 48);
-    let got_x = copy(&masks, 0, &mut x, 0, 96);
-    let got_y = copy(&masks, 96, &mut y, 0, 48);
-    let got_s = copy(&responses, 0, &mut s, 0, 32);
-    let got_r = copy(&responses, 32, &mut r, 0, 32);
-    let got_u = copy(&responses, 64, &mut u, 0, 32);
+    let got_sigma = copy(&public, 0, &mut sigma, 0, 48);
+    let got_x = copy(&public, 48, &mut x, 0, 96);
+    let got_y = copy(&public, 144, &mut y, 0, 48);
+    let got_s = copy(&public, 192, &mut s, 0, 32);
+    let got_r = copy(&public, 224, &mut r, 0, 32);
+    let got_u = copy(&public, 256, &mut u, 0, 32);
     if !got_sigma || !got_x || !got_y || !got_s || !got_r || !got_u {
         return None;
     }
