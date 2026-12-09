@@ -164,6 +164,11 @@ pub struct MeasuredCall {
 }
 /// With no measurement, preserve the native-only gate. Otherwise accept just the
 /// matching fully processed operation with authority payment and exact gas.
+/// A measured invocation is a ContractCall or a signed atomic Batch of
+/// ContractCall items; Rust gives each call of a Batch the full governed
+/// output ceilings and shares only the signed gas limit, and the measured gas
+/// of the Batch is the sum over the calls it ran (iroha_core executor,
+/// execute_resolved_contract_invocation and the Batch arm of the live executor).
 /// A nonempty metadata map is eligible only for that source-bound call with
 /// a present argument record and four review entries checked by the worker.
 pub fn open_measured(

@@ -175,6 +175,13 @@ pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
     variant(&data, entry, 0)
 }
 
+// A measured invocation is a ContractCall executable or a signed atomic
+// Batch of ContractCall items. Rust settles both with no native instruction
+// count and the total gas of the calls it ran.
+fn invoked(data: &[u8], exec: Span) -> bool {
+    variant(&data, exec, 1) != None || variant(&data, exec, 4) != None
+}
+
 pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
     open_measured(&data, envelope, network, None)
 }
@@ -224,7 +231,7 @@ pub fn open_measured(
                         return None;
                     }
                 };
-                if call.completion != Completion::Invocation || variant(&data, exec, 1) == None {
+                if call.completion != Completion::Invocation || !invoked(&data, exec) {
                     return None;
                 }
                 fault = payment_fault(&call.additional, i);
@@ -235,7 +242,7 @@ pub fn open_measured(
                 }
                 None
             } else {
-                if variant(&data, exec, 1) == None {
+                if !invoked(&data, exec) {
                     return None;
                 }
                 fault = call.fault;
@@ -737,6 +744,20 @@ fn offsets_tags_and_complete_readers() {
     let reversed = reader(&input, Span { start: 7, end: 5 });
     let reverse_ok = done(&reversed);
     assert !reverse_ok;
+}
+
+#[test]
+fn contract_calls_and_their_batches_are_measured_invocations() {
+    let call = [1u8, 0, 0, 0, 1, 7];
+    let batch = [4u8, 0, 0, 0, 1, 7];
+    let native = [0u8, 0, 0, 0, 1, 7];
+    let image = [2u8, 0, 0, 0, 1, 7];
+    let whole = Span { start: 0, end: 6 };
+    let a = invoked(&call, whole);
+    let b = invoked(&batch, whole);
+    let c = invoked(&native, whole);
+    let d = invoked(&image, whole);
+    assert a && b && !c && !d;
 }
 
 #[test]

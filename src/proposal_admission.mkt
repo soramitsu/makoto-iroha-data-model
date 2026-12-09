@@ -71,6 +71,20 @@ fn limits(data: &[u8], used: usize) -> Option<Limits> {
     if compact_record::done(&r) { Some(maximum) } else { None }
 }
 
+// Rust accepts a signed Batch only with one to the governed instruction count
+// of items, before any item runs. Other executables are not batches.
+fn batch_within(data: &[u8], executable: Span, maximum: u64) -> bool {
+    let items = match compact_record::variant(&data, executable, 4) {
+        Some(v) => v,
+        None => {
+            return true;
+        }
+    };
+    let mut r = compact_record::reader(&data, items);
+    let n = compact_record::count(&data, &mut r);
+    r.ok && n != 0 && n as u64 <= maximum
+}
+
 pub fn in_window(created: u64, lifetime: u64, maximum: u64, block: u64) -> bool {
     // Rust Duration can represent the sum of two full u64 millisecond values.
     // Comparing elapsed milliseconds preserves that range without forming the sum.
@@ -112,7 +126,8 @@ fn admission_hash(
         Some(meter) => {
             match transfer_input::open_measured(&data, envelope, network, Some(meter)) {
                 Some(batch) => {
-                    if batch.count as u64 > maximum.instructions {
+                    if batch.count as u64 > maximum.instructions
+                        || !batch_within(&data, executable, maximum.instructions) {
                         return None;
                     }
                 },
@@ -340,6 +355,18 @@ pub fn measured(
     }
     let distinct = order_unique(&mut hashes, count);
     distinct
+}
+
+#[test]
+fn a_signed_batch_carries_one_to_the_governed_instruction_count_of_items() {
+    let two = [4u8, 0, 0, 0, 12, 2, 0, 0, 0, 0, 0, 0, 0, 1, 7, 1, 8];
+    let empty = [4u8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let call = [1u8, 0, 0, 0, 1, 7];
+    let within = batch_within(&two, Span { start: 0, end: 17 }, 2);
+    let above = batch_within(&two, Span { start: 0, end: 17 }, 1);
+    let none = batch_within(&empty, Span { start: 0, end: 13 }, 5);
+    let single = batch_within(&call, Span { start: 0, end: 6 }, 1);
+    assert within && !above && !none && single;
 }
 
 #[test]
