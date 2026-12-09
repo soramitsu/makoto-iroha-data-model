@@ -389,6 +389,17 @@ fn header(data: &[u8], start: usize, end: usize, k: usize) -> u8 {
     data[start + k]
 }
 
+// start + k when k fits in data[start..end], else end.
+fn advance(start: usize, end: usize, k: usize) -> usize {
+    if start > end {
+        return end;
+    }
+    if k > end - start {
+        return end;
+    }
+    start + k
+}
+
 // Check the 40-byte Norito header, padding, length and checksum of the frame in
 // data[start..end] and return where its payload starts.
 fn frame_payload(
@@ -456,17 +467,17 @@ fn frame_payload(
         }
         p += 1;
     }
-    let body = start + offset;
-    let length = match payload::read_word(&data, start + 23, end, 8) {
+    let body = advance(start, end, offset);
+    let length = match payload::read_word(&data, advance(start, end, 23), end, 8) {
         Some(w) => w.value,
         None => {
             return None;
         }
     };
-    if length != (end - body) as u64 {
+    if length != (end - start - offset) as u64 {
         return None;
     }
-    let declared = match payload::read_word(&data, start + 31, end, 8) {
+    let declared = match payload::read_word(&data, advance(start, end, 31), end, 8) {
         Some(w) => w.value,
         None => {
             return None;
