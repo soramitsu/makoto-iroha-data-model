@@ -1,0 +1,159 @@
+fn copy(data: &[u8], start: usize, out: &mut [u8], at: usize, n: usize)
+    requires start <= data.len()
+    requires n <= data.len() - start
+    requires at <= out.len()
+    requires n <= out.len() - at
+    ensures forall |i in 0..n| out[at + i] == data[start + i]
+    ensures forall |i in 0..out.len()| i < at || at + n <= i ==> out[i] == old(out)[i]
+{
+    let mut j: usize = 0;
+    while j < n
+        invariant j <= n
+        invariant forall |i in 0..j| out[at + i] == data[start + i]
+        invariant forall |i in 0..out.len()| i < at || at + j <= i ==> out[i] == old(out)[i]
+        decreases n - j
+    {
+        out[at + j] = data[start + j];
+        j += 1;
+    }
+}
+
+fn read_height(bytes: [u8; 476]) -> u64
+    ensures result as int == height(bytes)
+{
+    (bytes[0] as u64) * 1u64
+        + (bytes[1] as u64) * 256u64
+        + (bytes[2] as u64) * 65536u64
+        + (bytes[3] as u64) * 16777216u64
+        + (bytes[4] as u64) * 4294967296u64
+        + (bytes[5] as u64) * 1099511627776u64
+        + (bytes[6] as u64) * 281474976710656u64
+        + (bytes[7] as u64) * 72057594037927936u64
+}
+
+fn write_height(bytes: &mut [u8; 476], target: u64)
+    ensures height(bytes) == target as int
+    ensures forall |i in 8..476| bytes[i] == old(bytes)[i]
+{
+    bytes[0] = ((target / 1u64) % 256u64) as u8;
+    bytes[1] = ((target / 256u64) % 256u64) as u8;
+    bytes[2] = ((target / 65536u64) % 256u64) as u8;
+    bytes[3] = ((target / 16777216u64) % 256u64) as u8;
+    bytes[4] = ((target / 4294967296u64) % 256u64) as u8;
+    bytes[5] = ((target / 1099511627776u64) % 256u64) as u8;
+    bytes[6] = ((target / 281474976710656u64) % 256u64) as u8;
+    bytes[7] = ((target / 72057594037927936u64) % 256u64) as u8;
+}
+
+fn checksum(bytes: &[u8; 476]) -> [u8; 32] {
+    let mut body = [0u8; 444];
+    copy(&bytes, 0, &mut body, 0, 444);
+    sha2::digest(&body)
+}
+
+pub fn decode(bytes: [u8; 476], used: usize, owner: [u8; 32]) -> Option<Stored> {
+    let mut found = [0u8; 32];
+    let mut sum = found;
+    copy(&bytes, 40, &mut found, 0, 32);
+    copy(&bytes, 444, &mut sum, 0, 32);
+    if used != 476 || found != owner || sum != checksum(&bytes) {
+        return None;
+    }
+    Some(Stored { bytes: bytes })
+}
+
+fn matches(bytes: [u8; 476], digest: [u8; 32]) -> bool
+    ensures result == binds(bytes, digest)
+{
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        invariant forall |k in 0..i| bytes[8 + k] == digest[k]
+        decreases 32 - i
+    {
+        if bytes[8 + i] != digest[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn replacement(prior: [u8; 476], target: u64, digest: [u8; 32], signed: [u8; 372]) -> [u8; 476]
+    ensures height(result) == target as int
+    ensures binds(result, digest)
+    ensures forall |i in 40..72| result[i] == prior[i]
+    ensures forall |i in 0..372| result[72 + i] == signed[i]
+{
+    let mut bytes = prior;
+    write_height(&mut bytes, target);
+    copy(&digest, 0, &mut bytes, 8, 32);
+    copy(&signed, 0, &mut bytes, 72, 372);
+    let sum = checksum(&bytes);
+    copy(&sum, 0, &mut bytes, 444, 32);
+    bytes
+}
+
+pub fn transition(
+    record: Stored,
+    target: u64,
+    digest: [u8; 32],
+    candidate: Option<[u8; 372]>,
+) -> Decision {
+    let bytes = record.bytes;
+    let prior = read_height(bytes);
+    if prior >= target {
+        let action = if prior == target && target != 0 && matches(bytes, digest) {
+            Action::Replay
+        } else {
+            Action::Refuse
+        };
+        return Decision { action: action, bytes: bytes };
+    }
+    match candidate {
+        None => Decision { action: Action::Sign, bytes: bytes },
+        Some(signed) => Decision {
+            action: Action::Install,
+            bytes: replacement(bytes, target, digest, signed),
+        },
+    }
+}
+
+pub fn frame(decision: &Decision) -> [u8; 372] {
+    let mut value = [0u8; 372];
+    copy(&decision.bytes, 72, &mut value, 0, 372);
+    value
+}
+
+#[test]
+fn completed_bytes_survive_reopen_and_skip_missed_heights() {
+    let prior = Stored { bytes: [0u8; 476] };
+    let owner = [0u8; 32];
+    let digest = [9u8; 32];
+    let signed = [7u8; 372];
+    let first = transition(prior, 9, digest, Some(signed));
+    assert first.action == Action::Install;
+    let recovered = match decode(first.bytes, 476, owner) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let replay = transition(recovered, 9, digest, Some([8u8; 372]));
+    let replayed = frame(&replay);
+    assert replay.action == Action::Replay && replay.bytes == first.bytes && replayed == signed;
+    let other = transition(recovered, 9, [1u8; 32], None);
+    assert other.action == Action::Refuse && other.bytes == first.bytes;
+    let newer = transition(recovered, u64::MAX, [1u8; 32], Some(signed));
+    assert newer.action == Action::Install;
+    let last = match decode(newer.bytes, 476, owner) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let older = transition(last, 19, digest, None);
+    assert older.action == Action::Refuse && older.bytes == newer.bytes;
+}

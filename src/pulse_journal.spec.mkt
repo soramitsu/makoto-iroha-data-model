@@ -1,0 +1,82 @@
+/// One fixed 476-byte record per installed Global share. The first eight
+/// bytes encode little-endian height, followed by the 32-byte statement
+/// digest, 32-byte owner, 372-byte public frame and SHA-256 of this prefix.
+/// Provision height zero, zero digest and empty (all zero) frame. A missed
+/// pulse leaves the prior record installed. There is no pending stage.
+///
+/// The operator must keep one rollback-protected copy and serialize every
+/// read, decision and durable replacement under the same exclusive lock.
+/// Checksums detect damage. They cannot detect restoring an earlier valid file.
+/// The caller authenticates the target and verifies the returned frame, then
+/// releases only after the directory and file barriers for the selected bytes.
+#[derive(Copy)]
+pub struct Stored {
+    bytes: [u8; 476],
+}
+
+pub spec fn height(bytes: [u8; 476]) -> int {
+    (bytes[0] as int) * 1
+        + (bytes[1] as int) * 256
+        + (bytes[2] as int) * 65536
+        + (bytes[3] as int) * 16777216
+        + (bytes[4] as int) * 4294967296
+        + (bytes[5] as int) * 1099511627776
+        + (bytes[6] as int) * 281474976710656
+        + (bytes[7] as int) * 72057594037927936
+}
+
+pub spec fn binds(bytes: [u8; 476], digest: [u8; 32]) -> bool {
+    forall |i in 0..32| bytes[8 + i] == digest[i]
+}
+
+/// Admission checks length, owner and checksum independently of the target.
+/// Every admitted record retains exactly the input bytes.
+pub fn decode(bytes: [u8; 476], used: usize, owner: [u8; 32]) -> Option<Stored>
+    ensures match result {
+        Some(record) => record.bytes == bytes,
+        None => true,
+    };
+
+pub enum Action {
+    Refuse,
+    Sign,
+    Replay,
+    Install,
+}
+
+pub struct Decision {
+    pub action: Action,
+    pub bytes: [u8; 476],
+}
+
+/// Probe with None. Sign requests a verified candidate for a strictly newer
+/// target. Supply it to the same transition to obtain the single installation.
+/// Replay returns the exact durable bytes and requires no signing material.
+pub fn transition(
+    record: Stored,
+    target: u64,
+    digest: [u8; 32],
+    candidate: Option<[u8; 372]>,
+) -> Decision
+    ensures height(record.bytes) <= height(result.bytes)
+    ensures result.action != Action::Install ==> result.bytes == record.bytes
+    ensures result.action == Action::Install ==> height(record.bytes) < target as int
+    ensures result.action == Action::Install || result.action == Action::Replay
+        ==> height(result.bytes) == target as int && binds(result.bytes, digest)
+    ensures height(record.bytes) < target as int && candidate == None
+        ==> result.action == Action::Sign
+    ensures height(record.bytes) < target as int && candidate != None
+        ==> result.action == Action::Install
+    ensures height(record.bytes) == target as int && !binds(record.bytes, digest)
+        ==> result.action == Action::Refuse
+    ensures target as int < height(record.bytes) ==> result.action == Action::Refuse
+    ensures height(record.bytes) == target as int && target != 0 && binds(record.bytes, digest)
+        ==> result.action == Action::Replay
+    ensures result.action == Action::Install
+        ==> match candidate {
+            None => false,
+            Some(signed) => forall |i in 0..372| result.bytes[72 + i] == signed[i],
+        };
+
+pub fn frame(decision: &Decision) -> [u8; 372]
+    ensures forall |i in 0..372| result[i] == decision.bytes[72 + i];

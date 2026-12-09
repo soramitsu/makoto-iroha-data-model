@@ -385,10 +385,6 @@ pub fn finish(state: &Reducer, out: &mut [u8]) -> Option<usize> {
     None
 }
 
-pub fn permits(prior: u64, installed: [u8; 32], height: u64, proposed: [u8; 32]) -> bool {
-    prior < height || (prior == height && installed == proposed)
-}
-
 pub fn statement(state: &Reducer, validator: &[u8; 48]) -> Option<Statement> {
     let mut index = 0u8;
     let mut i: usize = 0;

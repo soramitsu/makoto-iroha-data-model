@@ -1,0 +1,15 @@
+-- @goal pulse_journal::checksum#s1.precondition.1 sha256:9556d3cc144030e74a20b28d26585629e22321192560a12a769f60f1fc59afee
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::checksum#s1.precondition.2 sha256:d0c21c3ebddda2127abbbd78524fcad889bc8ecd6e05b0d8b15d258fdf527340
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::checksum#s1.precondition.3 sha256:aa4b1b7e18ef880db11f288c854ed36fce59b0669b75a89375d5af6bbcbc3e0f
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::checksum#s1.precondition.4 sha256:e2ef77546aabac66d5e79a36c16ae9ebb607771870ce3050cd458acd8c812328
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)

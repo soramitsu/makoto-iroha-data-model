@@ -56,17 +56,6 @@ pub struct Statement {
 
 pub fn statement(state: &Reducer, validator: &[u8; 48]) -> Option<Statement>;
 
-/// Both reserved and completed cuts impose the same rule. Every accepted
-/// installation moves forward or preserves the exact height and statement
-/// digest. Inductively, a later release at that height has the same digest.
-/// Any authenticated larger height can supersede either stage, even if
-/// another quorum filled the previous pulse while this signer was offline.
-pub fn permits(prior: u64, installed: [u8; 32], height: u64, proposed: [u8; 32]) -> bool
-    ensures result ==> prior <= height
-    ensures result && prior == height ==> installed == proposed
-    ensures prior < height ==> result
-    ensures prior == height && installed == proposed ==> result;
-
 /// Encode the canonical complete frame and recheck both representation
 /// equations against the retained commitment before returning its size.
 pub fn encode_share(
