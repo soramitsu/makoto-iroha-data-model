@@ -197,6 +197,10 @@ pub fn open_measured(
             return None;
         }
     };
+    payload_batch(&data, body, measured)
+}
+
+pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) -> Option<Batch> {
     let mut r = reader(&data, body);
     let domain = field(&data, &mut r);
     let auth = field(&data, &mut r);

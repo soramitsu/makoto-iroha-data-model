@@ -219,6 +219,12 @@ pub fn open_measured(
     network: [u8; 32],
     measured: Option<MeasuredCall>,
 ) -> Option<Batch>;
+/// The second half of open_measured: read the batch of the payload body that
+/// transaction::authenticated_payload returned for the envelope. It does not
+/// check the signature or the typed payload again, so a caller passes only that
+/// authenticated span. Interpreter tests use it on Rust-certified originals,
+/// whose signature check exceeds the interpreter's step bound.
+pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) -> Option<Batch>;
 
 /// Exact ordered first registration. Coordinates are in the authenticated transaction.
 /// The executor must also establish alias authority, address derivation, manifest
