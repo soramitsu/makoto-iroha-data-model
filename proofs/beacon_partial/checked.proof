@@ -1,16 +1,8 @@
--- @goal beacon_partial::checked#s61.overflow.1 sha256:a6f4bef654fe098132693371e44c75814701e80d372888b33e1856f3407e2bb4
+-- @goal beacon_partial::checked#s61.overflow.1 sha256:90d3e011cb31b9a2c208d7bfdf6fe95dd336c32d565f48c9f67384253a6fdbf3
 intros
 omega
 
--- @goal beacon_partial::checked#s68.overflow.1 sha256:eeb0b354c8d91f8484f384b8d154c2bd5089e8368406d4d42b6775187de3929e
-intros
-expose_names
-rw [h94] at h95
-rw [h96] at h97
-simp at h95 h97
-omega
-
--- @goal beacon_partial::checked#s69.overflow.1 sha256:16b80b2983871c3da05a171a5ac3c87f67061780c3f58024284c18ac8fa18445
+-- @goal beacon_partial::checked#s68.overflow.1 sha256:ff2ce8293b94607a7f68cc7a514b0c0bd52a4d1d02e144a1d18aaddb1facbeed
 intros
 expose_names
 rw [h94] at h95
@@ -18,7 +10,7 @@ rw [h96] at h97
 simp at h95 h97
 omega
 
--- @goal beacon_partial::checked#s70.overflow.1 sha256:27a10f100c463047d5e565bf2f874cf34c1f08add78b2afa474cfdccfe19d253
+-- @goal beacon_partial::checked#s69.overflow.1 sha256:318d61176d8e5c72681ab64936d7d46cc9b25f8e9b48762265577b83a141c131
 intros
 expose_names
 rw [h94] at h95
@@ -26,7 +18,7 @@ rw [h96] at h97
 simp at h95 h97
 omega
 
--- @goal beacon_partial::checked#s117.overflow.1 sha256:c8aee40ebfa2ed25fc72d797178948e261994d9690e0a688379046d8c0f9f2a6
+-- @goal beacon_partial::checked#s70.overflow.1 sha256:72e49b61c3803aa4fe45a0a82ff0113ee544f8565c0aca2a69c535c9c1a09235
 intros
 expose_names
 rw [h94] at h95
@@ -34,7 +26,7 @@ rw [h96] at h97
 simp at h95 h97
 omega
 
--- @goal beacon_partial::checked#s128.overflow.1 sha256:4ca25e45ab17eb72464b0e5791c1e5384821182ed0947820f14675c2ce23c04a
+-- @goal beacon_partial::checked#s117.overflow.1 sha256:96c669b6d80da7fc7d765488b21327a19005cf9bf4ae8ef04c923afb9a2a788f
 intros
 expose_names
 rw [h94] at h95
@@ -42,7 +34,15 @@ rw [h96] at h97
 simp at h95 h97
 omega
 
--- @goal beacon_partial::checked#s148.overflow.1 sha256:6746d96616565d02a98f8231a931aab1e2068ec329e00f098f1e83df715fdf6c
+-- @goal beacon_partial::checked#s128.overflow.1 sha256:bc6bdff117488318a9be297897c3dbe77a4f68f253a200569461c12352954255
+intros
+expose_names
+rw [h94] at h95
+rw [h96] at h97
+simp at h95 h97
+omega
+
+-- @goal beacon_partial::checked#s148.overflow.1 sha256:cd10e21f9778d30afc88c07d396f79bafd87114289b3121a78f3ddf32ab28900
 intros
 expose_names
 rw [h94] at h95

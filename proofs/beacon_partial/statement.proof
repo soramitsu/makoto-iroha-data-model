@@ -1,43 +1,43 @@
--- @goal beacon_partial::statement#s2.termination.1 sha256:cfc829c259936b82c0330743e5c1f534bc23131b7511b2d80f482716b2d3d78d
+-- @goal beacon_partial::statement#s2.termination.1 sha256:8279252b7586be5ae63e93ab9eb758bddd6bb1a003294c6263983125184f58c7
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s5.overflow.1 sha256:f5578ea7c878b6c28abc6308ccdd1d8a8fbbce143686028588ede85f388ae1b4
+-- @goal beacon_partial::statement#s5.overflow.1 sha256:04386651384deb954ab41c2d36da8b72a5abc5b786173fa5323cb8dab7532868
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s6.overflow.1 sha256:f7093f882decf8ab8eb60de73f96cc666e8612e867f1001c46e0debffdb265cc
+-- @goal beacon_partial::statement#s6.overflow.1 sha256:8c7b17036a8abe4fcea7b1399dd32c603146b13118bca5ea8c6011d0d17428cc
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s19.overflow.1 sha256:0812ef16dd5465c346a9a0a482f151aef0176b75cd16b2b86fd8a937631a1d86
+-- @goal beacon_partial::statement#s19.overflow.1 sha256:e54392e8babd9f8a5ee7f0c3dd7f2483688c96457a245a74f2ac6224b56c319c
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s20.overflow.1 sha256:46623c57863862505e4c98a7758bc64f078831b06b9201f0f0333035a7ab78c1
+-- @goal beacon_partial::statement#s20.overflow.1 sha256:e112c0d12b028b7e895049979a368c3b6c6c730e7f0c424a434a47553950801c
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s23.overflow.1 sha256:ffe584b75637eae796bd9ddace07df35d3dbf4d23fca38f915bfabebec4d2572
+-- @goal beacon_partial::statement#s23.overflow.1 sha256:dbdacbbef415556a745b947f17e9330cf03d38edd393e0e3bfa5e804665216cf
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s36.overflow.1 sha256:544771e5ba042fc4a0ec8c94f443599e1d0da533dbbffc109685befb39150a96
+-- @goal beacon_partial::statement#s36.overflow.1 sha256:e9870125c7a833301f506ef4a83f5d35190dfe2172c507152d55641616ca20b3
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s37.overflow.1 sha256:1f95ec8bee3f27e781c277b80949877ffb9d592f323bb610c397998d05e8407d
+-- @goal beacon_partial::statement#s37.overflow.1 sha256:20a437aed7fdb802c52e19bd091b57f5ccbc38013f5dd98bde70da098d60f2c5
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s38.overflow.1 sha256:800208dbc55df958caa931efad634e808f670551776ad551e763245113a7b8d8
+-- @goal beacon_partial::statement#s38.overflow.1 sha256:9a759e87138c357e74e975bc38548a9b8a4907b89b20c08657e4652ca7382137
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s42.bounds.1 sha256:1aeba246e8d53837800cc17001d597a08718cf242128eccc4316532b4c88e741
+-- @goal beacon_partial::statement#s42.bounds.1 sha256:5d55b39d852bc2b4d275df77493c2967591a9640668c3d3281ab7f29793314f5
 intros
 first | omega | (simp_all <;> omega)
 
--- @goal beacon_partial::statement#s48.overflow.1 sha256:2ce935039d70ef6bf05395a15627ecec2e3121a86eaeffb16555eed0765d6c5a
+-- @goal beacon_partial::statement#s48.overflow.1 sha256:d0fe3757526345d9b858808d3d8a9785bf19f16897bdb3b0d9e593b025426ea6
 intros
 first | omega | (simp_all <;> omega)

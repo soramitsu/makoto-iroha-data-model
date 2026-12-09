@@ -1,27 +1,27 @@
--- @goal pulse_journal::frame#d.spec_wf.1 sha256:a0a89e0bd206f01161e88f94266cd8165df99a99879510beeef1e27a5927aeb6
+-- @goal pulse_journal::frame#d.spec_wf.1 sha256:b359ce536f53b2a8cf206926be68041f0986ec1b01f85c0b6017ac0b27a89e3b
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#d.spec_wf.2 sha256:fc23a2ad813728310453911c243bd7193d6af5fcccffb94b25244b335ea36aab
+-- @goal pulse_journal::frame#d.spec_wf.2 sha256:e669f06da27f99ae79374ecdfba71bf1cd0debe4daa434227504213695e7d93f
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#s1.precondition.1 sha256:c12fbb674cec010c7b6a60f2011fbc1712405ea621be8283da167e3061301752
+-- @goal pulse_journal::frame#s1.precondition.1 sha256:2cd9cb24330c9db33350bf317d82dc8d80f6bbc8a3b2d557a67635b547369aab
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#s1.precondition.2 sha256:dc03368708e86e842fe4d545738f6ba9ebddc90941084c2b5446ba8c81e9766c
+-- @goal pulse_journal::frame#s1.precondition.2 sha256:7313381b68fc546d0f5f3520b788ada02a8bbbed29ee1f81884baff4b5d31827
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#s1.precondition.3 sha256:48ada9d33b63a09f41566dfeacb6ac8487446220c984f0a6332bcaff0b9645b1
+-- @goal pulse_journal::frame#s1.precondition.3 sha256:1d7272d37f847a69eabe7ed57f9de51002bc697d898da334574a8c5cd84f9289
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#s1.precondition.4 sha256:ee648c772738a95d028809485dcae4e1d08a8d54d30379b91a62543f037e9986
+-- @goal pulse_journal::frame#s1.precondition.4 sha256:f6c603e72dd11b6dda5c50279a9abf7519f9ecd184d0a6df95170f57b96c0d92
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::frame#s2.postcondition.1 sha256:da6ec9bb2b864ca3558d18d21690fbde69bd987c2bfb218d931fb7f4a523b731
+-- @goal pulse_journal::frame#s2.postcondition.1 sha256:adf7e292e71d1a07b687cce63ad6e85f8c4de95b1f817a59312915e2ceea2ff9
 intros
 first | omega | (simp_all <;> grind)
