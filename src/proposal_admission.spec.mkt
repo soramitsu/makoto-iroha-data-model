@@ -41,7 +41,10 @@ pub fn order_unique(hashes: &mut [u8], count: usize) -> bool;
 /// For one completed contract operation, verify the exact signed source and
 /// payment. Count all three registration instructions toward the governed
 /// limit, including a rolled-back deployment. A deployed invocation has zero
-/// instructions and supplies a gas cap. Apply ordinary time, size and route checks.
+/// instructions and supplies a gas cap. A signed Batch of calls must carry one
+/// to the governed max_instructions items, as Rust's transaction acceptance
+/// requires (iroha_core tx.rs, the Executable::Batch transaction limit).
+/// Apply ordinary time, size and route checks.
 pub fn measured(
     proposal: &[u8],
     used: usize,

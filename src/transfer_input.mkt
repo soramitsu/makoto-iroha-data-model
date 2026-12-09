@@ -175,6 +175,13 @@ pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
     variant(&data, entry, 0)
 }
 
+// A measured invocation is a ContractCall executable or a signed atomic
+// Batch of ContractCall items. Rust settles both with no native instruction
+// count and the total gas of the calls it ran.
+fn invoked(data: &[u8], exec: Span) -> bool {
+    variant(&data, exec, 1) != None || variant(&data, exec, 4) != None
+}
+
 pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
     open_measured(&data, envelope, network, None)
 }
@@ -204,7 +211,6 @@ pub fn open_measured(
         || word(&data, time, 8) == None
         || !optional_word(&data, ttl, 8, true)
         || !optional_word(&data, nonce, 4, false)
-        || word(&data, metadata, 8) != Some(0)
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
@@ -212,16 +218,31 @@ pub fn open_measured(
     let paid: Option<u64> = match measured {
         None => None,
         Some(call) => {
-            if transaction::external_hash(&data, body) != Some(call.source) {
-                return None;
-            }
-            if call.completion != Completion::Invocation {
+            let source = match transaction::external_hash(&data, body) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if source != call.source {
+                let i = match payment_index(&call.additional, source) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if call.completion != Completion::Invocation || !invoked(&data, exec) {
+                    return None;
+                }
+                fault = payment_fault(&call.additional, i);
+                Some(call.additional.gas[i])
+            } else if call.completion != Completion::Invocation {
                 if call.fault.kind != Trap::Clear || call.gas != deployment_gas() {
                     return None;
                 }
                 None
             } else {
-                if variant(&data, exec, 1) == None {
+                if !invoked(&data, exec) {
                     return None;
                 }
                 fault = call.fault;
@@ -229,6 +250,38 @@ pub fn open_measured(
             }
         }
     };
+    if word(&data, metadata, 8) != Some(0) {
+        // A signed source-bound invocation has already checked the address,
+        // image hash, selector and argument review against its registered ABI.
+        let mut map = reader(&data, metadata);
+        let rows = count(&data, &mut map);
+        if paid == None || rows != 4 {
+            return None;
+        }
+        let external = match variant(&data, exec, 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut fields = reader(&data, external);
+        let address = field(&data, &mut fields);
+        let hash = field(&data, &mut fields);
+        let selector = field(&data, &mut fields);
+        let args = field(&data, &mut fields);
+        if !done(&fields) {
+            return None;
+        }
+        let checked = match payload::read_option(&data, args.start, args.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if checked.tag != 1 || checked.end != args.end {
+            return None;
+        }
+    }
     let payer = match measured_fee(&data, intent, paid) {
         Some(v) => v,
         None => {
@@ -249,6 +302,7 @@ pub fn open_measured(
                 contract_gas: gas,
                 fault: fault,
                 denied_alias: Span { start: 0, end: 0 },
+                refused: no_refusal(),
                 payload_bytes: (body.end - body.start) as u64 + 40,
                 remaining: 0,
                 fee_asset: payer.id,
@@ -273,6 +327,7 @@ pub fn open_measured(
         contract_gas: 0,
         fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
         authority: key,
         count: n,
         payload_bytes: (body.end - body.start) as u64 + 40,
@@ -308,6 +363,20 @@ pub fn open_measured(
                     return None;
                 }
                 batch.denied_alias = alias;
+            }
+            if call.completion == Completion::ArtifactRefused {
+                let entry = call.refusal.entry;
+                let hints = call.refusal.kind == RefusalKind::Hints;
+                if (hints
+                    && (entry.start >= entry.end
+                        || entry.end > data.len()
+                        || entry.end - entry.start > 63))
+                    || call.refusal.kind == RefusalKind::Clear
+                    || (call.refusal.kind == RefusalKind::CodeCap
+                        && call.refusal.size <= call.refusal.cap) {
+                    return None;
+                }
+                batch.refused = call.refusal;
             }
             batch.remaining = 0;
             batch.cursor.start = batch.cursor.end;
@@ -694,6 +763,20 @@ fn offsets_tags_and_complete_readers() {
 }
 
 #[test]
+fn contract_calls_and_their_batches_are_measured_invocations() {
+    let call = [1u8, 0, 0, 0, 1, 7];
+    let batch = [4u8, 0, 0, 0, 1, 7];
+    let native = [0u8, 0, 0, 0, 1, 7];
+    let image = [2u8, 0, 0, 0, 1, 7];
+    let whole = Span { start: 0, end: 6 };
+    let a = invoked(&call, whole);
+    let b = invoked(&batch, whole);
+    let c = invoked(&native, whole);
+    let d = invoked(&image, whole);
+    assert a && b && !c && !d;
+}
+
+#[test]
 fn quantities_and_fee_fields_are_exact() {
     let bytes = [5u8, 1, 0, 0, 0, 10, 4, 0, 0, 0, 0];
     let good = amount(&bytes, Span { start: 0, end: 11 });
@@ -743,6 +826,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
         contract_gas: 0,
         fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
         authority: [0u8; 32],
         count: 1,
         payload_bytes: 560,
@@ -1062,8 +1146,20 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     if batch.denied_alias.start < batch.denied_alias.end { Some(181u8) } else { Some(1u8) }
 }
 
+pub fn settled_verdict(batch: Batch) -> Option<u8> {
+    let verdict = measured_verdict(batch);
+    if verdict != Some(1u8) || batch.count != 3 || batch.refused.kind == RefusalKind::Clear {
+        verdict
+    } else if batch.refused.kind == RefusalKind::CodeCap {
+        Some(187u8)
+    } else {
+        Some(186u8)
+    }
+}
+
 pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> MeasuredCall {
     MeasuredCall {
+        additional: empty_payments(),
         source: source,
         gas: gas,
         completion: Completion::Invocation,
@@ -1074,5 +1170,120 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
             activation: [0u8; 32],
             nonce: [0u8; 32],
         },
+        refusal: no_refusal(),
     }
+}
+
+pub fn no_refusal() -> ArtifactRefusal {
+    ArtifactRefusal {
+        kind: RefusalKind::Clear,
+        entry: Span { start: 0, end: 0 },
+        syscall: 0,
+        write: false,
+        size: 0,
+        cap: 0,
+    }
+}
+
+pub fn empty_payments() -> CallPayments {
+    CallPayments {
+        used: 0,
+        sources: [0u8; 4064],
+        codes: [0u8; 4064],
+        gas: [0u64; 127],
+        kinds: [Trap::Clear; 127],
+        details: [0u8; 127],
+        positions: [FaultPosition::Execute; 127],
+        pcs: [0u64; 127],
+    }
+}
+
+fn payment_index(payments: &CallPayments, source: [u8; 32]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < payments.used && i < 127
+        decreases 127 - i
+    {
+        let mut key = [0u8; 32];
+        let mut j = 0usize;
+        while j < 32
+            decreases 32 - j
+        {
+            key[j] = payments.sources[32 * i + j];
+            j += 1;
+        }
+        if key == source {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn payment_fault(payments: &CallPayments, i: usize) -> CallFault {
+    let mut code = [0u8; 32];
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        code[j] = payments.codes[i * 32 + j];
+        j += 1;
+    }
+    CallFault {
+        kind: payments.kinds[i],
+        position: payments.positions[i],
+        detail: payments.details[i],
+        pc: payments.pcs[i],
+        code: code,
+    }
+}
+
+pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
+    let at = head.additional.used;
+    if head.completion != Completion::Invocation
+        || next.completion != Completion::Invocation
+        || at >= 127
+        || next.additional.used != 0
+        || head.source == next.source
+        || payment_index(&head.additional, next.source) != None {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        head.additional.sources[at * 32 + j] = next.source[j];
+        head.additional.codes[at * 32 + j] = next.fault.code[j];
+        j += 1;
+    }
+    head.additional.kinds[at] = next.fault.kind;
+    head.additional.positions[at] = next.fault.position;
+    head.additional.details[at] = next.fault.detail;
+    head.additional.pcs[at] = next.fault.pc;
+    head.additional.gas[at] = next.gas;
+    head.additional.used = at + 1;
+    true
+}
+
+pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool {
+    if count == 0
+        || count > 128
+        || count > outcomes.len()
+        || head.additional.used != count - 1
+        || invocation_verdict(head.fault) != Some(outcomes[0]) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < head.additional.used
+        decreases head.additional.used - i
+    {
+        if invocation_verdict(payment_fault(&head.additional, i)) != Some(outcomes[i + 1]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn payment_count(head: &MeasuredCall) -> usize {
+    if head.additional.used <= 127 { 1 + head.additional.used } else { 0 }
 }
