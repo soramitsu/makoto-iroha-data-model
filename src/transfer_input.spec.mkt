@@ -124,8 +124,9 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
         Some(v) => v == 1 || v == 180 || v == 181 || v == 182 || v == 183,
         None => true,
     };
-/// The measured verdict, except that a deployment Rust's artifact verifier
-/// refused (ArtifactRefusal) settles as 186 instead of a completed 1.
+/// The measured verdict, except that a deployment Rust refused when it
+/// registered the code (ArtifactRefusal) settles as 186, or 187 for CodeCap,
+/// instead of a completed 1.
 pub fn settled_verdict(batch: Batch) -> Option<u8>;
 
 /// The execution owner supplies this only after authenticating and running a call or
@@ -168,20 +169,38 @@ pub struct MeasuredCall {
     pub events: DeploymentEvents,
     pub refusal: ArtifactRefusal,
 }
-/// Rust's artifact verifier refuses a deployed image whose entry marks its
-/// access hints complete but leaves a reachable syscall uncovered, naming the
-/// lowest such syscall (ivm_artifact_admission policy,
-/// validate_entrypoint_access_claims). The deployment transaction is
-/// committed as rejected with InstructionExecutionError::InvalidParameter
-/// (InvalidParameterError::SmartContract) carrying that text, and pays the
-/// gas of all three deployment instructions. `entry` spans the signed entry
-/// name; it is empty when nothing was refused. `write` names a StateWrite
-/// syscall, otherwise a StateRead one.
+/// Why RegisterSmartContractBytes refused a deployed image (iroha_core
+/// world.rs, register_smart_contract_bytes), in Rust's order: CodeCap when the
+/// code is longer than the custom parameter max_contract_code_bytes (default
+/// 16 MiB), committed as InvariantViolation "code bytes exceed cap: {size} >
+/// {cap}" (verdict 187); then the artifact verifier, of which Hints is the
+/// only decided case (ivm_artifact_admission policy,
+/// validate_entrypoint_access_claims: an entry whose complete access hints
+/// leave a reachable syscall uncovered, naming the lowest one); then Cycles
+/// when the header's max_cycles exceeds the pipeline's
+/// ivm_max_cycles_upper_bound, 1,000,000 by default (validate_cycle_ceiling_for),
+/// committed as InvalidParameter(SmartContract) "`max_cycles` exceeds upper
+/// bound". Hints and Cycles settle as verdict 186. Every refusal pays the gas
+/// of all three deployment instructions.
+pub enum RefusalKind {
+    Clear,
+    Hints,
+    Cycles,
+    CodeCap,
+}
+
+/// A refused deployment. `entry` spans the signed entry name and `syscall`
+/// and `write` name the uncovered call (StateWrite when `write`, otherwise
+/// StateRead) for Hints; `size` and `cap` are the code length and the cap
+/// for CodeCap.
 #[derive(Copy)]
 pub struct ArtifactRefusal {
+    pub kind: RefusalKind,
     pub entry: Span,
     pub syscall: u32,
     pub write: bool,
+    pub size: u64,
+    pub cap: u64,
 }
 pub fn no_refusal() -> ArtifactRefusal;
 /// With no measurement, preserve the native-only gate. Otherwise accept just the

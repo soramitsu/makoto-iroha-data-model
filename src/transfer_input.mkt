@@ -366,9 +366,14 @@ pub fn open_measured(
             }
             if call.completion == Completion::ArtifactRefused {
                 let entry = call.refusal.entry;
-                if entry.start >= entry.end
-                    || entry.end > data.len()
-                    || entry.end - entry.start > 63 {
+                let hints = call.refusal.kind == RefusalKind::Hints;
+                if (hints
+                    && (entry.start >= entry.end
+                        || entry.end > data.len()
+                        || entry.end - entry.start > 63))
+                    || call.refusal.kind == RefusalKind::Clear
+                    || (call.refusal.kind == RefusalKind::CodeCap
+                        && call.refusal.size <= call.refusal.cap) {
                     return None;
                 }
                 batch.refused = call.refusal;
@@ -1143,12 +1148,12 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
 
 pub fn settled_verdict(batch: Batch) -> Option<u8> {
     let verdict = measured_verdict(batch);
-    if verdict == Some(1u8)
-        && batch.count == 3
-        && batch.refused.entry.start < batch.refused.entry.end {
-        Some(186u8)
-    } else {
+    if verdict != Some(1u8) || batch.count != 3 || batch.refused.kind == RefusalKind::Clear {
         verdict
+    } else if batch.refused.kind == RefusalKind::CodeCap {
+        Some(187u8)
+    } else {
+        Some(186u8)
     }
 }
 
@@ -1170,7 +1175,14 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
 }
 
 pub fn no_refusal() -> ArtifactRefusal {
-    ArtifactRefusal { entry: Span { start: 0, end: 0 }, syscall: 0, write: false }
+    ArtifactRefusal {
+        kind: RefusalKind::Clear,
+        entry: Span { start: 0, end: 0 },
+        syscall: 0,
+        write: false,
+        size: 0,
+        cap: 0,
+    }
 }
 
 pub fn empty_payments() -> CallPayments {
