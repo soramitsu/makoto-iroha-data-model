@@ -379,6 +379,10 @@ pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> 
     if span.end - body.end != 2 || envelope[body.end] != 1 || envelope[body.end + 1] != 0 {
         return None;
     }
+    // Typed-decode the whole payload as Rust's decoder does before the signature.
+    if !schema_table::payload(&envelope, body.start, body.end) {
+        return None;
+    }
     let mut signature = [0u8; 138];
     let mut i: usize = 0;
     while i < signature.len()

@@ -1,0 +1,996 @@
+use payload::Span;
+use payload::Layout;
+
+fn next(data: &[u8], at: usize, end: usize) -> Option<Span> {
+    payload::read_field(&data, at, end, Layout::Compact)
+}
+
+// The content of the single length-prefixed value filling data[start..end].
+fn text(data: &[u8], start: usize, end: usize) -> Option<Span> {
+    match next(&data, start, end) {
+        Some(f) => { if f.end == end { Some(f) } else { None } }
+        None => None,
+    }
+}
+
+pub fn check(id: usize, data: &[u8], start: usize, end: usize, depth: u32) -> bool {
+    if start > end || end > data.len() {
+        return false;
+    }
+    if id == 0 {
+        return asset_definition_id(&data, start, end);
+    }
+    if id == 1 {
+        return domain_id(&data, start, end);
+    }
+    if id == 2 {
+        return end - start == 32 && data[end - 1] & 1 == 1;
+    }
+    if id == 3 {
+        // Rust charges the JSON nesting against the shared decode budget after a
+        // derive-dependent number of enclosing levels (0 to 2 beyond this walk's
+        // own levels in the corpus). Admit only nesting that fits with two extra.
+        if depth < 2 {
+            return false;
+        }
+        let mut limit = depth as usize - 1;
+        if limit > 33 {
+            limit = 33;
+        }
+        let outer = match text(&data, start, end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return match text(&data, outer.start, outer.end) {
+            Some(inner) => canonical_json(&data, inner.start, inner.end, limit),
+            None => false,
+        };
+    }
+    if id == 4 {
+        return match text(&data, start, end) {
+            Some(name) => name.end - name.start <= 255
+                && state_path::valid(&data, name.start, name.end),
+            None => false,
+        };
+    }
+    if id == 5 || id == 8 || id == 10 {
+        return numeric(&data, start, end, id);
+    }
+    if id == 6 {
+        if end - start == 1 {
+            return data[start] == 0;
+        }
+        if end - start != 6 || data[start] != 1 || data[start + 1] != 4 {
+            return false;
+        }
+        return match payload::read_word(&data, start + 2, end, 4) {
+            Some(w) => w.value <= 28,
+            None => false,
+        };
+    }
+    if id == 7 {
+        return public_key(&data, start, end);
+    }
+    if id == 9 {
+        return signature(&data, start, end);
+    }
+    false
+}
+
+fn asset_definition_id(data: &[u8], start: usize, end: usize) -> bool {
+    if end - start != 32 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        if data[start + 2 * i] != 1 {
+            return false;
+        }
+        i += 1;
+    }
+    // UUID version 4 in byte 6 and the RFC 4122 variant in byte 8.
+    data[start + 13] >> 4 == 4 && data[start + 17] & 192 == 128
+}
+
+// One DomainId label: 1..=63 bytes of [a-z0-9_-], no hyphen at either end and
+// no hyphen pair at bytes 2..4. Rust also admits canonical punycode labels.
+fn label(data: &[u8], span: Span) -> bool {
+    let f = match text(&data, span.start, span.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let n = f.end - f.start;
+    if n < 1 || n > 63 {
+        return false;
+    }
+    let mut i = f.start;
+    while i < f.end
+        decreases f.end - i
+    {
+        let c = data[i];
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95) {
+            return false;
+        }
+        i += 1;
+    }
+    if data[f.start] == 45 || data[f.end - 1] == 45 {
+        return false;
+    }
+    !(n >= 4 && data[f.start + 2] == 45 && data[f.start + 3] == 45)
+}
+
+fn domain_id(data: &[u8], start: usize, end: usize) -> bool {
+    let a = match next(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let b = match next(&data, a.end, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    b.end == end && label(&data, a) && label(&data, b)
+}
+
+// [u64 count] count bytes each framed as `01 xx`; returns the count.
+fn framed_count(data: &[u8], start: usize, end: usize) -> Option<usize> {
+    let c = match payload::read_word(&data, start, end, 8) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    let n = end - c.next;
+    if n % 2 != 0 || c.value != (n / 2) as u64 {
+        return None;
+    }
+    let mut i = c.next;
+    while i < end
+        decreases end - i
+    {
+        if data[i] != 1 {
+            return None;
+        }
+        i += 2;
+    }
+    Some(n / 2)
+}
+
+fn public_key(data: &[u8], start: usize, end: usize) -> bool {
+    let n = match framed_count(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // Ed25519 only: algorithm byte 0 and a canonical prime-order point. Other
+    // algorithms Rust accepts are refused by this release.
+    if n != 33 || data[start + 9] != 0 {
+        return false;
+    }
+    let mut key = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = data[start + 11 + 2 * i];
+        i += 1;
+    }
+    edwards::is_prime_order_key(&key)
+}
+
+fn signature(data: &[u8], start: usize, end: usize) -> bool {
+    let n = match framed_count(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if n == 0 {
+        return false;
+    }
+    let mut i = start + 9;
+    while i < end
+        decreases end - i
+    {
+        if data[i] != 0 {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+// Numeric (5), Quantity (8) and XorQuantity (10): [len][u32 n][n bytes of minimal
+// two's complement] then [len][u32 scale].
+fn numeric(data: &[u8], start: usize, end: usize, id: usize) -> bool {
+    let m = match next(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let sc = match text(&data, m.end, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if sc.end - sc.start != 4 || m.end - m.start < 4 {
+        return false;
+    }
+    let n = match payload::read_word(&data, m.start, m.end, 4) {
+        Some(w) => w.value,
+        None => {
+            return false;
+        }
+    };
+    let bytes = m.end - m.start - 4;
+    if n != bytes as u64 || bytes > 64 {
+        return false;
+    }
+    let low = m.start + 4;
+    if bytes == 1 && data[low] == 0 {
+        return false;
+    }
+    if bytes >= 2 {
+        let last = data[m.end - 1];
+        let below = data[m.end - 2] & 128;
+        if (last == 0 && below == 0) || (last == 255 && below != 0) {
+            return false;
+        }
+    }
+    let negative = bytes > 0 && data[m.end - 1] & 128 != 0;
+    let scale = match payload::read_word(&data, sc.start, sc.end, 4) {
+        Some(w) => w.value,
+        None => {
+            return false;
+        }
+    };
+    if scale > 28 {
+        return false;
+    }
+    if scale > 0 {
+        if bytes == 0 {
+            return false;
+        }
+        // The unsigned reading U of n bytes is the value plus 2^(8n) when negative,
+        // and 2^(8n) is 6 modulo 10 for every n >= 1.
+        let mut r: u32 = 0;
+        let mut i = m.end;
+        while i > low
+            decreases i
+        {
+            i -= 1;
+            r = (r * 256 + data[i] as u32) % 10;
+        }
+        if negative {
+            r = (r + 4) % 10;
+        }
+        if r == 0 {
+            return false;
+        }
+    }
+    if id == 5 {
+        return true;
+    }
+    !negative && (id == 8 || scale <= 9)
+}
+
+// One JSON string at data[i] == '"' in Norito's canonical spelling: no raw
+// control character, escapes only \" \\ \n \r \t \b \f, and \u00xx with lowercase
+// hex for the other controls. Returns the index after the closing quote.
+fn json_string(data: &[u8], i: usize, end: usize) -> Option<usize> {
+    if i >= end || end > data.len() || data[i] != 34 {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < end
+        decreases end - j
+    {
+        match decoded(&data, j, end) {
+            Some(d) => {
+                if d.close {
+                    return Some(d.next);
+                }
+                j = d.next;
+            }
+            None => {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+// One decoded byte of a canonical JSON string at data[i], or its closing quote.
+#[derive(Copy)]
+struct Decoded {
+    byte: u8,
+    next: usize,
+    close: bool,
+}
+
+fn hex(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 {
+        Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        Some(c - 87)
+    } else {
+        None
+    }
+}
+
+fn decoded(data: &[u8], i: usize, end: usize) -> Option<Decoded> {
+    if i >= end || end > data.len() {
+        return None;
+    }
+    let c = data[i];
+    if c == 34 {
+        return Some(Decoded { byte: 0, next: i + 1, close: true });
+    }
+    if c < 32 {
+        return None;
+    }
+    if c != 92 {
+        return Some(Decoded { byte: c, next: i + 1, close: false });
+    }
+    if end - i < 2 {
+        return None;
+    }
+    let e = data[i + 1];
+    let short: u8 = if e == 34 {
+        34
+    } else if e == 92 {
+        92
+    } else if e == 110 {
+        10
+    } else if e == 114 {
+        13
+    } else if e == 116 {
+        9
+    } else if e == 98 {
+        8
+    } else if e == 102 {
+        12
+    } else {
+        0
+    };
+    if short != 0 {
+        return Some(Decoded { byte: short, next: i + 2, close: false });
+    }
+    if e != 117 || end - i < 6 || data[i + 2] != 48 || data[i + 3] != 48 {
+        return None;
+    }
+    let hi = match hex(data[i + 4]) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let lo = match hex(data[i + 5]) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if hi > 1 {
+        return None;
+    }
+    let v = hi * 16 + lo;
+    if v == 8 || v == 9 || v == 10 || v == 12 || v == 13 {
+        return None;
+    }
+    Some(Decoded { byte: v, next: i + 6, close: false })
+}
+
+pub fn compare_json_strings(data: &[u8], a: usize, a_end: usize, b: usize, b_end: usize) -> i32 {
+    if a >= a_end || b >= b_end || a_end > data.len() || b_end > data.len() {
+        return 0;
+    }
+    let mut i = a + 1;
+    let mut j = b + 1;
+    while i < a_end
+        decreases a_end - i
+    {
+        let x = match decoded(&data, i, a_end) {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        let y = match decoded(&data, j, b_end) {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        if x.close || y.close {
+            if x.close && y.close {
+                return 0;
+            }
+            return if x.close { -1 } else { 1 };
+        }
+        if x.byte != y.byte {
+            return if x.byte < y.byte { -1 } else { 1 };
+        }
+        i = x.next;
+        j = y.next;
+    }
+    0
+}
+
+fn digits_at_most(data: &[u8], start: usize, end: usize, bound: &[u8]) -> bool {
+    let n = end - start;
+    if n != bound.len() {
+        return n < bound.len();
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[start + i] != bound[i] {
+            return data[start + i] < bound[i];
+        }
+        i += 1;
+    }
+    true
+}
+
+// A canonical integer in [-2^63, 2^128). Non-integer numbers are refused.
+fn json_number(data: &[u8], i: usize, end: usize) -> Option<usize> {
+    if i >= end || end > data.len() {
+        return None;
+    }
+    let negative = data[i] == 45;
+    let first = if negative { i + 1 } else { i };
+    let mut j = first;
+    while j < end && data[j] >= 48 && data[j] <= 57
+        decreases end - j
+    {
+        j += 1;
+    }
+    if j == first || (j - first > 1 && data[first] == 48) {
+        return None;
+    }
+    if j < end && (data[j] == 46 || data[j] == 101 || data[j] == 69) {
+        return None;
+    }
+    if negative {
+        if j - first == 1 && data[first] == 48 {
+            return None;
+        }
+        let min = [57u8, 50, 50, 51, 51, 55, 50, 48, 51, 54, 56, 53, 52, 55, 55, 53, 56, 48, 56];
+        if !digits_at_most(&data, first, j, &min) {
+            return None;
+        }
+    } else {
+        // 2^128 - 1
+        let max = [
+            51u8,
+            52,
+            48,
+            50,
+            56,
+            50,
+            51,
+            54,
+            54,
+            57,
+            50,
+            48,
+            57,
+            51,
+            56,
+            52,
+            54,
+            51,
+            52,
+            54,
+            51,
+            51,
+            55,
+            52,
+            54,
+            48,
+            55,
+            52,
+            51,
+            49,
+            55,
+            54,
+            56,
+            50,
+            49,
+            49,
+            52,
+            53,
+            53,
+        ];
+        if !digits_at_most(&data, first, j, &max) {
+            return None;
+        }
+    }
+    Some(j)
+}
+
+fn literal(data: &[u8], i: usize, end: usize, word: &[u8]) -> Option<usize> {
+    if i > end || end > data.len() || end - i < word.len() {
+        return None;
+    }
+    let mut k: usize = 0;
+    while k < word.len()
+        decreases word.len() - k
+    {
+        if data[i + k] != word[k] {
+            return None;
+        }
+        k += 1;
+    }
+    Some(i + word.len())
+}
+
+fn byte_at(data: &[u8], i: usize, end: usize) -> u8 {
+    if i < end && end <= data.len() { data[i] } else { 0 }
+}
+
+// One canonical JSON value at data[i]; `budget` is the number of nesting levels
+// still allowed, counting this value. Returns the index after the value.
+fn json_value(data: &[u8], i: usize, end: usize, budget: usize) -> Option<usize>
+    decreases budget
+{
+    if budget == 0 || i >= end || end > data.len() {
+        return None;
+    }
+    let c = data[i];
+    if c == 123 {
+        let mut j = i + 1;
+        if byte_at(&data, j, end) == 125 {
+            return Some(j + 1);
+        }
+        let mut previous: usize = 0;
+        let mut previous_end: usize = 0;
+        let mut first = true;
+        while j < end
+            decreases end - j
+        {
+            let key_end = match json_string(&data, j, end) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if !first && compare_json_strings(&data, previous, previous_end, j, key_end) != -1 {
+                return None;
+            }
+            first = false;
+            previous = j;
+            previous_end = key_end;
+            if byte_at(&data, key_end, end) != 58 {
+                return None;
+            }
+            let after = match json_value(&data, key_end + 1, end, budget - 1) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let sep = byte_at(&data, after, end);
+            if sep == 125 {
+                return Some(after + 1);
+            }
+            if sep != 44 {
+                return None;
+            }
+            j = after + 1;
+        }
+        return None;
+    }
+    if c == 91 {
+        let mut j = i + 1;
+        if byte_at(&data, j, end) == 93 {
+            return Some(j + 1);
+        }
+        while j < end
+            decreases end - j
+        {
+            let after = match json_value(&data, j, end, budget - 1) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let sep = byte_at(&data, after, end);
+            if sep == 93 {
+                return Some(after + 1);
+            }
+            if sep != 44 {
+                return None;
+            }
+            j = after + 1;
+        }
+        return None;
+    }
+    if c == 34 {
+        return json_string(&data, i, end);
+    }
+    if c == 110 {
+        let w = [110u8, 117, 108, 108];
+        return literal(&data, i, end, &w);
+    }
+    if c == 116 {
+        let w = [116u8, 114, 117, 101];
+        return literal(&data, i, end, &w);
+    }
+    if c == 102 {
+        let w = [102u8, 97, 108, 115, 101];
+        return literal(&data, i, end, &w);
+    }
+    if c == 45 || (c >= 48 && c <= 57) {
+        return json_number(&data, i, end);
+    }
+    None
+}
+
+pub fn canonical_json(data: &[u8], start: usize, end: usize, limit: usize) -> bool {
+    if start > end || end > data.len() || end - start > 1048576 {
+        return false;
+    }
+    if !payload::valid_utf8(&data, start, end) {
+        return false;
+    }
+    match json_value(&data, start, end, limit) {
+        Some(n) => n == end,
+        None => false,
+    }
+}
+
+fn json(text: &[u8], limit: usize) -> bool {
+    canonical_json(&text, 0, text.len(), limit)
+}
+
+#[test]
+fn canonical_json_matches_the_norito_writer() {
+    let object = [
+        123u8,
+        34,
+        97,
+        34,
+        58,
+        49,
+        44,
+        34,
+        98,
+        34,
+        58,
+        91,
+        116,
+        114,
+        117,
+        101,
+        44,
+        110,
+        117,
+        108,
+        108,
+        44,
+        102,
+        97,
+        108,
+        115,
+        101,
+        44,
+        34,
+        120,
+        34,
+        93,
+        44,
+        34,
+        99,
+        34,
+        58,
+        123,
+        125,
+        125,
+    ];
+    let string = [34u8, 120, 34];
+    let min = [45u8, 57, 50, 50, 51, 51, 55, 50, 48, 51, 54, 56, 53, 52, 55, 55, 53, 56, 48, 56];
+    let max = [
+        51u8,
+        52,
+        48,
+        50,
+        56,
+        50,
+        51,
+        54,
+        54,
+        57,
+        50,
+        48,
+        57,
+        51,
+        56,
+        52,
+        54,
+        51,
+        52,
+        54,
+        51,
+        51,
+        55,
+        52,
+        54,
+        48,
+        55,
+        52,
+        51,
+        49,
+        55,
+        54,
+        56,
+        50,
+        49,
+        49,
+        52,
+        53,
+        53,
+    ];
+    let escapes = [
+        34u8,
+        92,
+        34,
+        92,
+        92,
+        92,
+        110,
+        92,
+        114,
+        92,
+        116,
+        92,
+        98,
+        92,
+        102,
+        92,
+        117,
+        48,
+        48,
+        48,
+        49,
+        92,
+        117,
+        48,
+        48,
+        49,
+        102,
+        34,
+    ];
+    let unicode = [34u8, 195, 169, 34];
+    let r27 = json(&object, 33);
+    let r28 = json(&string, 33);
+    let r29 = json(&min, 33);
+    let r30 = json(&max, 33);
+    assert r27 && r28 && r29 && r30;
+    let r31 = json(&escapes, 33);
+    let r32 = json(&unicode, 33);
+    assert r31 && r32;
+    let unsorted = [123u8, 34, 98, 34, 58, 49, 44, 34, 97, 34, 58, 50, 125];
+    let duplicate = [123u8, 34, 97, 34, 58, 49, 44, 34, 97, 34, 58, 49, 125];
+    let space = [32u8, 49];
+    let float = [49u8, 46, 53];
+    let negative_zero = [45u8, 48];
+    let leading_zero = [48u8, 49];
+    let escaped_letter = [34u8, 92, 117, 48, 48, 52, 49, 34];
+    let escaped_slash = [34u8, 92, 47, 34];
+    let upper_hex = [34u8, 92, 117, 48, 48, 49, 70, 34];
+    let short_as_u = [34u8, 92, 117, 48, 48, 48, 97, 34];
+    let too_big = [
+        51u8,
+        52,
+        48,
+        50,
+        56,
+        50,
+        51,
+        54,
+        54,
+        57,
+        50,
+        48,
+        57,
+        51,
+        56,
+        52,
+        54,
+        51,
+        52,
+        54,
+        51,
+        51,
+        55,
+        52,
+        54,
+        48,
+        55,
+        52,
+        51,
+        49,
+        55,
+        54,
+        56,
+        50,
+        49,
+        49,
+        52,
+        53,
+        54,
+    ];
+    let too_small = [
+        45u8,
+        57,
+        50,
+        50,
+        51,
+        51,
+        55,
+        50,
+        48,
+        51,
+        54,
+        56,
+        53,
+        52,
+        55,
+        55,
+        53,
+        56,
+        48,
+        57,
+    ];
+    let raw_control = [34u8, 1, 34];
+    let invalid_utf8 = [34u8, 255, 34];
+    let empty = [0u8; 0];
+    let trailing = [49u8, 32];
+    let r33 = json(&unsorted, 33);
+    let r34 = json(&duplicate, 33);
+    let r35 = json(&space, 33);
+    let r36 = json(&float, 33);
+    assert !r33 && !r34 && !r35 && !r36;
+    let r37 = json(&negative_zero, 33);
+    let r38 = json(&leading_zero, 33);
+    let r39 = json(&escaped_letter, 33);
+    assert !r37 && !r38 && !r39;
+    let r40 = json(&escaped_slash, 33);
+    let r41 = json(&upper_hex, 33);
+    let r42 = json(&short_as_u, 33);
+    assert !r40 && !r41 && !r42;
+    let r43 = json(&too_big, 33);
+    let r44 = json(&too_small, 33);
+    let r45 = json(&raw_control, 33);
+    assert !r43 && !r44 && !r45;
+    let r46 = json(&invalid_utf8, 33);
+    let r47 = json(&empty, 33);
+    let r48 = json(&trailing, 33);
+    assert !r46 && !r47 && !r48;
+}
+
+#[test]
+fn json_nesting_stops_at_the_limit() {
+    let three = [91u8, 91, 91, 93, 93, 93];
+    let r49 = json(&three, 3);
+    let r50 = json(&three, 2);
+    let r51 = json(&three, 0);
+    assert r49 && !r50 && !r51;
+    // Scalars count as a level too: the 1 below sits at level three.
+    let keys = [123u8, 34, 97, 34, 58, 123, 34, 98, 34, 58, 49, 125, 125];
+    let r52 = json(&keys, 3);
+    let r53 = json(&keys, 2);
+    assert r52 && !r53;
+}
+
+#[test]
+fn numeric_leaves_follow_the_rust_invariants() {
+    // [len][u32 n][n bytes] [len][u32 scale]
+    let five = [5u8, 1, 0, 0, 0, 5, 4, 0, 0, 0, 0];
+    let half = [5u8, 1, 0, 0, 0, 5, 4, 1, 0, 0, 0];
+    let ten_scaled = [5u8, 1, 0, 0, 0, 10, 4, 1, 0, 0, 0];
+    let zero = [4u8, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    let zero_byte = [5u8, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    let zero_scaled = [4u8, 0, 0, 0, 0, 4, 1, 0, 0, 0];
+    let minus_one = [5u8, 1, 0, 0, 0, 255, 4, 0, 0, 0, 0];
+    let minus_ten_scaled = [5u8, 1, 0, 0, 0, 246, 4, 1, 0, 0, 0];
+    let padded = [6u8, 2, 0, 0, 0, 5, 0, 4, 0, 0, 0, 0];
+    let scale_29 = [5u8, 1, 0, 0, 0, 3, 4, 29, 0, 0, 0];
+    let scale_10 = [5u8, 1, 0, 0, 0, 3, 4, 10, 0, 0, 0];
+    let r54 = check(5, &five, 0, five.len(), 32);
+    let r55 = check(8, &five, 0, five.len(), 32);
+    let r56 = check(10, &five, 0, five.len(), 32);
+    assert r54 && r55 && r56;
+    let r57 = check(5, &half, 0, half.len(), 32);
+    let r58 = check(5, &zero, 0, zero.len(), 32);
+    assert r57 && r58;
+    let r59 = check(5, &ten_scaled, 0, ten_scaled.len(), 32);
+    let r60 = check(5, &zero_byte, 0, zero_byte.len(), 32);
+    assert !r59 && !r60;
+    let r61 = check(5, &zero_scaled, 0, zero_scaled.len(), 32);
+    let r62 = check(5, &padded, 0, padded.len(), 32);
+    assert !r61 && !r62;
+    let r63 = check(5, &minus_one, 0, minus_one.len(), 32);
+    let r64 = check(8, &minus_one, 0, minus_one.len(), 32);
+    assert r63 && !r64;
+    let r65 = check(5, &minus_ten_scaled, 0, minus_ten_scaled.len(), 32);
+    let r66 = check(5, &scale_29, 0, scale_29.len(), 32);
+    assert !r65 && !r66;
+    let r67 = check(8, &scale_10, 0, scale_10.len(), 32);
+    let r68 = check(10, &scale_10, 0, scale_10.len(), 32);
+    assert r67 && !r68;
+}
+
+#[test]
+fn fixed_leaves_check_their_markers() {
+    let mut hash = [0u8; 32];
+    let r69 = check(2, &hash, 0, 32, 32);
+    assert !r69;
+    hash[31] = 1;
+    let r70 = check(2, &hash, 0, 32, 32);
+    let r71 = check(2, &hash, 0, 31, 32);
+    assert r70 && !r71;
+    let mut id = [1u8; 32];
+    id[13] = 64;
+    id[17] = 128;
+    let r72 = check(0, &id, 0, 32, 32);
+    assert r72;
+    id[17] = 192;
+    let r73 = check(0, &id, 0, 32, 32);
+    assert !r73;
+    let zero_signature = [2u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0];
+    let signature = [2u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 9];
+    let unframed = [2u8, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 9];
+    let r74 = check(9, &zero_signature, 0, zero_signature.len(), 32);
+    assert !r74;
+    let r75 = check(9, &signature, 0, signature.len(), 32);
+    let r76 = check(9, &unframed, 0, unframed.len(), 32);
+    assert r75 && !r76;
+    let none = [0u8];
+    let scale = [1u8, 4, 28, 0, 0, 0];
+    let wide = [1u8, 4, 29, 0, 0, 0];
+    let r77 = check(6, &none, 0, 1, 32);
+    let r78 = check(6, &scale, 0, 6, 32);
+    let r79 = check(6, &wide, 0, 6, 32);
+    assert r77 && r78 && !r79;
+    let r80 = check(11, &none, 0, 1, 32);
+    assert !r80;
+}
+
+#[test]
+fn names_and_domains_follow_their_profiles() {
+    let name = [5u8, 97, 108, 105, 99, 101];
+    let spaced = [3u8, 97, 32, 98];
+    let at = [3u8, 97, 64, 98];
+    let empty = [0u8];
+    let r81 = check(4, &name, 0, name.len(), 32);
+    let r82 = check(4, &spaced, 0, spaced.len(), 32);
+    assert r81 && !r82;
+    let r83 = check(4, &at, 0, at.len(), 32);
+    let r84 = check(4, &empty, 0, empty.len(), 32);
+    assert !r83 && !r84;
+    // DomainId: two framed labels, each [len][ASCII].
+    let domain = [5u8, 4, 119, 111, 110, 100, 10, 9, 117, 110, 105, 118, 101, 114, 115, 97, 108];
+    let upper = [5u8, 4, 87, 111, 110, 100, 10, 9, 117, 110, 105, 118, 101, 114, 115, 97, 108];
+    let hyphen = [5u8, 4, 45, 111, 110, 100, 10, 9, 117, 110, 105, 118, 101, 114, 115, 97, 108];
+    let r85 = check(1, &domain, 0, domain.len(), 32);
+    assert r85;
+    let r86 = check(1, &upper, 0, upper.len(), 32);
+    let r87 = check(1, &hyphen, 0, hyphen.len(), 32);
+    assert !r86 && !r87;
+}

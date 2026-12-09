@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["beacon_dkg", "beacon_pulse", "beacon_partial", "account_id", "account_registration", "account_metadata", "i105_account", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "asset_amount_isi", "compact_record", "proposal_admission", "fastpq_capacity", "transaction_history", "certified_outputs", "transfer_rejection", "asset_literal", "fee_receipt", "keyed_lookup", "keyed_schema", "genesis_consensus", "proof_input", "proof_attachment", "stream_block"]
+modules = ["beacon_dkg", "beacon_pulse", "beacon_partial", "account_id", "account_registration", "account_metadata", "i105_account", "signed_payload", "transaction", "block_header", "block_entries", "block_wire", "epoch_boundary", "transfer_input", "asset_amount_isi", "compact_record", "proposal_admission", "fastpq_capacity", "transaction_history", "certified_outputs", "transfer_rejection", "asset_literal", "fee_receipt", "keyed_lookup", "keyed_schema", "genesis_consensus", "proof_input", "proof_attachment", "stream_block", "payload_leaf", "schema_walk", "schema_table", "payload_corpus"]
 
 [dependencies]
 sm2 = { path = "../sm2" }
@@ -22,6 +22,7 @@ hex = { path = "../hex" }
 iroha_crypto = { path = "../iroha_crypto" }
 iroha_model_base = { path = "../iroha_model_base" }
 ed25519_dalek = { path = "../ed25519_dalek" }
+curve25519_dalek = { path = "../curve25519_dalek" }
 sha2 = { path = "../sha2" }
 sha3 = { path = "../sha3" }
 iroha_sumeragi = { path = "../iroha_sumeragi" }

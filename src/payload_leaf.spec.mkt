@@ -1,0 +1,41 @@
+// Semantic leaves of the typed TransactionPayload validator.
+//
+// Each leaf checks one value whose pinned Rust decoder enforces more than the
+// structural Norito rule: the exact value region data[start..end] is given, after
+// its enclosing field frame has been removed. Every rule was read from the Rust
+// decoder and is exercised by the differential corpus under tools/typed_payload.
+// Where a full port is not yet written, the leaf admits a strict subset of the
+// values Rust admits, so Makoto never admits a value Rust refuses.
+//
+// Leaf identifiers (the table's LEAF operand):
+//   0 AssetDefinitionId  16 individually framed bytes forming UUIDv4 bytes
+//   1 DomainId           two labels, each [len][ASCII], 1..=63 bytes of [a-z0-9_-],
+//                        no leading or trailing hyphen, no hyphen pair at bytes 3..4.
+//                        Rust also admits canonical punycode labels; refused here.
+//   2 Hash               32 raw bytes, least significant bit of the last byte set
+//   3 Json               [len][[len][text]]: one canonical Norito JSON document of at
+//                        most 1 MiB and at most min(33, depth) nested values. Rust
+//                        also admits canonical non-integer numbers; refused here.
+//   4 Name               [len][UTF-8] of 1..=255 bytes valid under the frozen
+//                        StatePath profile (NFC, no whitespace, controls, bidi, @#$)
+//   5 Numeric            mantissa field [u32 n][n bytes of minimal two's complement],
+//                        n <= 64, and scale field u32 <= 28; a nonzero scale needs a
+//                        nonzero mantissa not divisible by ten
+//   6 NumericSpec        Option<u32> scale with scale <= 28
+//   7 PublicKey          [u64 n] n framed bytes: algorithm byte then key. Ed25519
+//                        needs a canonical prime-order point, secp256k1 a valid
+//                        compressed SEC1 point. Other algorithms are refused here.
+//   8 Quantity           Numeric with a nonnegative mantissa
+//   9 Signature          [u64 n] n framed bytes, n >= 1, not all zero
+//  10 XorQuantity        Quantity with scale <= 9
+
+/// Check data[start..end] as one value of leaf `id`. `depth` is the remaining
+/// decode-nesting budget at the value. Unknown identifiers refuse.
+pub fn check(id: usize, data: &[u8], start: usize, end: usize, depth: u32) -> bool;
+
+/// One canonical Norito JSON text in data[start..end] with at most `limit` nested values.
+pub fn canonical_json(data: &[u8], start: usize, end: usize, limit: usize) -> bool;
+
+/// Compare two canonical JSON string literals (with quotes) by decoded text: -1, 0 or 1.
+pub fn compare_json_strings(data: &[u8], a: usize, a_end: usize, b: usize, b_end: usize) -> i32
+    ensures result == -1 || result == 0 || result == 1;
