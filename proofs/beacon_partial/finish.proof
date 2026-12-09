@@ -1,46 +1,46 @@
--- @goal beacon_partial::finish#s3.termination.1 sha256:604f33ee01d2fe2116e9ec0be9be2327f2b6e1ce64d122c23d95f73677ae36bc
+-- @goal beacon_partial::finish#s3.termination.1 sha256:5bcb0ca8c4cd46861478262f84d9d97a4f198fd48e04089e1134001bb919905b
 intros
 expose_names
 rw [h14] at h15
 simp at h15
 omega
 
--- @goal beacon_partial::finish#s6.overflow.1 sha256:5fe704e4f2841b91df4ad883c28a2e873def2931fc1196f5fff93af7534aab80
+-- @goal beacon_partial::finish#s6.overflow.1 sha256:44758a1918b9e6a5e8ee0f5c39a7d19e203fba9f494965ef3934284bb765ae12
 intros
 expose_names
 rw [h14] at h15
 simp at h15
 omega
 
--- @goal beacon_partial::finish#s7.overflow.1 sha256:8c47819704ad7ac14049cdef36b9c2396b85ac311a3bf8262e18d40b2fa1e372
+-- @goal beacon_partial::finish#s7.overflow.1 sha256:82fdc24c776c642080080b540168d1688658429cf98a8efa03b9fe92ee76b32a
 intros
 expose_names
 rw [h14] at h15
 simp at h15
 omega
 
--- @goal beacon_partial::finish#s19.overflow.1 sha256:52365765fc2ad064f02e96bb12d5da0bee869147caa0adcccf2140327ad0fc5a
+-- @goal beacon_partial::finish#s19.overflow.1 sha256:78c9d9321c32b0b076c375b95df386a71d0266bba8f71f05dedd943aefe68e4b
 intros
 omega
 
--- @goal beacon_partial::finish#s20.overflow.1 sha256:f0cc87c151435ea31f6af4506669eaa2296cee916003cff942598e131bf9ba30
-intros
-expose_names
-rw [h14] at h15
-simp at h15
-omega
-
--- @goal beacon_partial::finish#s30.overflow.1 sha256:6aa38f726ba488fb586b5a9d6db5b3828332d47a7d3bf4bdc25c2e6e0e744718
-intros
-omega
-
--- @goal beacon_partial::finish#s31.overflow.1 sha256:188600d411f38337fc64454054e1232c6688d90e4f084d622fa65e1e4bd83028
+-- @goal beacon_partial::finish#s20.overflow.1 sha256:f215d08dc58eb183ea686a85de5615f080508be43473d7cd3b97bd5df4a21e6b
 intros
 expose_names
 rw [h14] at h15
 simp at h15
 omega
 
--- @goal beacon_partial::finish#s35.overflow.1 sha256:da0381fd91b43b80345f7e4093151228a24195c97372b808bf8fdacef3fb236d
+-- @goal beacon_partial::finish#s30.overflow.1 sha256:ed4daa20205bce47a4251c23f2941f49ecc0fe860e38b15120d4bbd9a3ccc783
+intros
+omega
+
+-- @goal beacon_partial::finish#s31.overflow.1 sha256:a27f448fbd62f872a93f40a1049a27a823b6d5d816e0225f22e5186729af29f5
+intros
+expose_names
+rw [h14] at h15
+simp at h15
+omega
+
+-- @goal beacon_partial::finish#s35.overflow.1 sha256:2383acaa25e1df5398d955ff689d1798640ac961c5ef9a88d68fc94ef7457c37
 intros
 omega
