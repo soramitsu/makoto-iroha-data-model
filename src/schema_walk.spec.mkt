@@ -30,6 +30,9 @@ use payload::Span;
 //  19 BOUNDED_BYTES max          BYTES with at most `max` bytes
 //  21 ENTRIES k v                [u64 count] length-prefixed (key, value) pairs,
 //                                keys strictly ascending (Metadata)
+//  22 CHECKED id n f1..fn       a RECORD n f1..fn, then the semantic rule `id` of
+//                                payload_leaf::check on the whole value
+//                                (EntrypointValueTypeV1)
 //
 // A directory entry is six words: wire-ID offset and length in `s`, root node,
 // archived alignment, offset of the 16-byte frame schema hash in `s`, and 1 when
@@ -74,6 +77,21 @@ pub fn has_len(t: &[u32], ty: usize, data: &[u8], start: usize, end: usize) -> b
 /// A well-formed instruction wire ID: 1..=192 bytes of [A-Za-z0-9._:@/-].
 pub fn wire_id(data: &[u8], start: usize, end: usize) -> bool
     ensures result ==> start < end && end <= data.len() && end - start <= 192;
+
+/// Validate data[start..end] as a signed TransactionPayload with table `t`: the node in
+/// header word 3 with one level beyond max_depth, then transaction_rules.
+pub fn transaction(t: &[u32], s: &[u8], data: &[u8], start: usize, end: usize) -> bool
+    ensures result ==> start <= end && end <= data.len();
+
+/// Validate one TransactionPayload field value with the node in header word `which`
+/// (5 Executable, 6 FeePaymentIntent, 7 Metadata) at the depth of a payload field.
+pub fn field(t: &[u32], s: &[u8], which: usize, data: &[u8], start: usize, end: usize) -> bool
+    ensures result ==> start <= end && end <= data.len();
+
+/// Header and directory consistency of a table: t[0] is the length, the directory of
+/// t[2] six-word entries ends the table, t[4] == version, every wire ID and schema hash
+/// lies within `s`, and the wire IDs are strictly ascending by bytes.
+pub fn well_formed(t: &[u32], s: &[u8], version: u32) -> bool;
 
 /// Checks Rust applies to a decoded TransactionPayload before its signature
 /// (transaction/signed.rs FeePaymentIntent::validate and validate_metadata):

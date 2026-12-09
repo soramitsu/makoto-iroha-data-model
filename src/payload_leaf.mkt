@@ -76,6 +76,15 @@ pub fn check(id: usize, data: &[u8], start: usize, end: usize, depth: u32) -> bo
     if id == 9 {
         return signature(&data, start, end);
     }
+    if id == 11 {
+        return contract_leaf::address(&data, start, end);
+    }
+    if id == 12 {
+        return contract_leaf::entrypoint_type(&data, start, end);
+    }
+    if id == 13 {
+        return contract_leaf::alias(&data, start, end);
+    }
     false
 }
 
@@ -172,8 +181,20 @@ fn public_key(data: &[u8], start: usize, end: usize) -> bool {
             return false;
         }
     };
-    // Ed25519 only: algorithm byte 0 and a canonical prime-order point. Other
-    // algorithms Rust accepts are refused by this release.
+    // Ed25519 (algorithm 0) needs a canonical prime-order point and BLS-normal
+    // (algorithm 2) a canonical nonidentity compressed G1 point of the prime-order
+    // subgroup. Other algorithms Rust accepts are refused by this release.
+    if n == 49 && data[start + 9] == 2 {
+        let mut bls = [0u8; 48];
+        let mut j: usize = 0;
+        while j < 48
+            decreases 48 - j
+        {
+            bls[j] = data[start + 11 + 2 * j];
+            j += 1;
+        }
+        return bls_min_pk::valid_key(&bls);
+    }
     if n != 33 || data[start + 9] != 0 {
         return false;
     }

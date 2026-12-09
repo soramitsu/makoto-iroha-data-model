@@ -98,8 +98,10 @@ pub fn value(
         return c.value == (end - c.next) as u64
             && (kind == 6 || c.value <= word(&t, ty + 1) as u64);
     }
-    if kind == 7 {
-        let fields = word(&t, ty + 1);
+    if kind == 7 || kind == 22 {
+        // CHECKED (22) carries its semantic rule id, then the record's words.
+        let base = if kind == 22 { ty + 1 } else { ty };
+        let fields = word(&t, base + 1);
         if fields > t.len() {
             return false;
         }
@@ -114,13 +116,14 @@ pub fn value(
                     return false;
                 }
             };
-            if !value(&t, &s, word(&t, ty + 2 + i), &data, f.start, f.end, depth - 1) {
+            if !value(&t, &s, word(&t, base + 2 + i), &data, f.start, f.end, depth - 1) {
                 return false;
             }
             at = f.end;
             i += 1;
         }
-        return at == end;
+        return at == end
+            && (kind == 7 || payload_leaf::check(word(&t, ty + 1), &data, start, end, depth));
     }
     if kind == 8 {
         let found = match tag(&data, start, end) {
@@ -450,7 +453,7 @@ pub fn has_len(t: &[u32], ty: usize, data: &[u8], start: usize, end: usize) -> b
         return false;
     }
     let kind = word(&t, ty);
-    if kind == 5 || kind == 7 || kind == 10 || kind == 17 {
+    if kind == 5 || kind == 7 || kind == 10 || kind == 17 || kind == 22 {
         return true;
     }
     if kind == 15 {
@@ -728,6 +731,64 @@ pub fn registered(t: &[u32], s: &[u8], data: &[u8], name: Span) -> Option<usize>
         }
     }
     None
+}
+
+pub fn transaction(t: &[u32], s: &[u8], data: &[u8], start: usize, end: usize) -> bool {
+    value(&t, &s, word(&t, 3), &data, start, end, max_depth() + 1)
+        && transaction_rules(&data, start, end)
+}
+
+pub fn field(t: &[u32], s: &[u8], which: usize, data: &[u8], start: usize, end: usize) -> bool {
+    if which < 5 || which > 7 {
+        return false;
+    }
+    value(&t, &s, word(&t, which), &data, start, end, max_depth())
+}
+
+pub fn well_formed(t: &[u32], s: &[u8], version: u32) -> bool {
+    if t.len() < 8 || word(&t, 0) != t.len() || t[4] != version {
+        return false;
+    }
+    let directory = word(&t, 1);
+    let count = word(&t, 2);
+    if directory > t.len() || count > t.len() || (t.len() - directory) != 6 * count {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let e = directory + 6 * i;
+        let off = word(&t, e);
+        let len = word(&t, e + 1);
+        let hash = word(&t, e + 4);
+        if off > s.len() || s.len() - off < len || hash > s.len() || s.len() - hash < 16 {
+            return false;
+        }
+        if i > 0 {
+            let p = e - 6;
+            let poff = word(&t, p);
+            let plen = word(&t, p + 1);
+            if poff > s.len() || s.len() - poff < plen {
+                return false;
+            }
+            let mut k: usize = 0;
+            let mut c: i32 = 0;
+            while c == 0 && k < plen && k < len
+                decreases plen - k
+            {
+                if s[poff + k] != s[off + k] {
+                    c = if s[poff + k] < s[off + k] { -1 } else { 1 };
+                }
+                k += 1;
+            }
+            if c > 0 || (c == 0 && plen >= len) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 pub fn wire_id(data: &[u8], start: usize, end: usize) -> bool {
@@ -1046,4 +1107,19 @@ fn wire_ids_use_the_envelope_alphabet() {
     assert r25;
     let r26 = wire_id(&long, 0, 193);
     assert !r26;
+}
+
+#[test]
+fn well_formed_tables_have_sorted_directories() {
+    let s = [97u8, 98, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let t = [20u32, 8, 2, 0, 3, 0, 0, 0, 0, 1, 0, 8, 2, 0, 1, 1, 0, 8, 2, 0];
+    let swapped = [20u32, 8, 2, 0, 3, 0, 0, 0, 1, 1, 0, 8, 2, 0, 0, 1, 0, 8, 2, 0];
+    let duplicate = [20u32, 8, 2, 0, 3, 0, 0, 0, 0, 1, 0, 8, 2, 0, 0, 1, 0, 8, 2, 0];
+    let outside = [20u32, 8, 2, 0, 3, 0, 0, 0, 0, 1, 0, 8, 2, 0, 1, 1, 0, 8, 3, 0];
+    let a = well_formed(&t, &s, 3);
+    let b = well_formed(&swapped, &s, 3);
+    let c = well_formed(&duplicate, &s, 3);
+    let d = well_formed(&outside, &s, 3);
+    let e = well_formed(&t, &s, 2);
+    assert a && !b && !c && !d && !e;
 }

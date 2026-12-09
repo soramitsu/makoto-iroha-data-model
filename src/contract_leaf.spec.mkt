@@ -1,0 +1,42 @@
+// Semantic rules of the contract types a signed TransactionPayload carries.
+//
+// Each function receives the value region data[start..end] after its enclosing
+// field frame has been removed, as payload_leaf::check does. Rules read from the
+// pinned Rust decoders and exercised by the differential corpus under
+// tools/typed_payload:
+//
+// ContractAddress (smart_contract.rs decode_contract_address, bech32.rs decode_borrowed):
+//   [len][text] with text exactly `irohac1`, 47 payload digits and 6 checksum digits of
+//   the lowercase Bech32 alphabet. Rust accepts either the Bech32 or the Bech32m
+//   checksum constant, keeps the HRP spelling (so `IROHAC` and mixed case refuse),
+//   needs 29 payload bytes (the 3 pad bits are not inspected) and version byte 1.
+//
+// ContractAlias (smart_contract.rs ContractAlias::from_str):
+//   [len][text] split at its first `::` into a name and a right part; the right part
+//   holds at most one `.`, separating domain and dataspace. Every segment is nonempty,
+//   contains no `:` and is a canonical Name (state_path::valid, at most 255 bytes).
+//   Rust's trim, control-character, `::` and `@` checks are implied by those rules.
+//
+// EntrypointValueTypeV1 (smart_contract/entrypoint.rs analyze):
+//   Applied after the table has decoded the derived structure Vec<EntrypointValueTypeNodeV1>.
+//   1..=256 nodes in preorder form exactly one tree; a Struct names a canonical
+//   Kotodama struct and at most 256 distinct canonical identifier fields; a Tuple has
+//   arity >= 2; a List capacity is 1..=64. This release refuses the Error,
+//   StateCursor and Enum nodes and the eight reserved `kotodama::` nominal structs,
+//   whose descriptor and fixed-shape rules are not ported: Makoto refuses a subset of
+//   what Rust admits and never admits what Rust refuses.
+
+/// A V1 Bech32m contract address value.
+pub fn address(data: &[u8], start: usize, end: usize) -> bool;
+
+/// A canonical contract alias value.
+pub fn alias(data: &[u8], start: usize, end: usize) -> bool;
+
+/// The semantic rule of a structurally decoded EntrypointValueTypeV1 value.
+pub fn entrypoint_type(data: &[u8], start: usize, end: usize) -> bool;
+
+/// Rust is_canonical_kotodama_identifier on data[a..b].
+pub fn identifier(data: &[u8], a: usize, b: usize) -> bool;
+
+/// Rust is_canonical_kotodama_struct_name on data[a..b], refusing the reserved names.
+pub fn struct_name(data: &[u8], a: usize, b: usize) -> bool;

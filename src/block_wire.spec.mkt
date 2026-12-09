@@ -2,6 +2,7 @@ use signed_payload::Deployment;
 use block_header::Identity;
 use block_entries::Entries;
 use blake2::Stream;
+use payload::Span;
 
 /// Bounded V1 frame walk. Retains the proposal header and incremental commitment state.
 #[derive(Copy)]
@@ -17,6 +18,9 @@ pub struct Decoder {
     header: [u8; 512],
     header_len: usize,
     entries: Entries,
+    size: usize,
+    entries_start: usize,
+    entries_end: usize,
     bundle: Stream,
     in_bundle: bool,
     failed: bool,
@@ -36,3 +40,11 @@ pub fn push(d: &mut Decoder, byte: u8) -> bool;
 /// Verify single Ed25519 transaction signatures against the deployment. Block signatures,
 /// results, certificates and transaction semantics still require separate validation.
 pub fn finish(d: &Decoder) -> Option<Identity>;
+
+/// After finish succeeds, the transaction sequence's extent within the frame payload
+/// (offsets from the first byte pushed). None for an unfinished or failed decoder.
+pub fn entries(d: &Decoder) -> Option<Span>;
+
+/// finish, then typed-decode every transaction payload of the block as admission does
+/// (block_entries::typed). wire[base..] must hold exactly the bytes pushed, in order.
+pub fn finish_typed(d: &Decoder, wire: &[u8], base: usize) -> Option<Identity>;

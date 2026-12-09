@@ -38,3 +38,12 @@ pub fn push(entries: &mut Entries, byte: u8) -> bool;
 
 /// Require exact exhaustion and equality to the optional header commitment.
 pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool;
+
+/// The entry root of a completely consumed sequence, or None.
+pub fn root(entries: &Entries) -> Option<[u8; 32]>;
+
+/// Typed-decode the payload of every transaction in the in-memory sequence
+/// data[start..end] (the bytes push consumed) with schema_table::payload, the
+/// check transaction::authenticated_payload applies at admission. Refuses any
+/// sequence push would refuse for its framing.
+pub fn typed(data: &[u8], start: usize, end: usize) -> bool;

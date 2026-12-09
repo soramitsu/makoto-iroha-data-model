@@ -36,6 +36,9 @@ pub fn begin(prefix: &[u8], deployment: Deployment) -> Option<Decoder> {
         header: [0u8; 512],
         header_len: 0,
         entries: block_entries::start(deployment),
+        size: frame_header.size,
+        entries_start: 0,
+        entries_end: 0,
         bundle: blake2::start(),
         in_bundle: false,
         failed: false,
@@ -202,6 +205,12 @@ fn body_byte(d: &mut Decoder, byte: u8) -> bool {
         if !ok {
             return false;
         }
+        // Offset of this byte from the first payload byte; push already counted it.
+        let offset = if d.left < d.size { d.size - d.left - 1 } else { 0 };
+        if d.position == 0 {
+            d.entries_start = offset;
+        }
+        d.entries_end = offset + 1;
     }
     let index = direct_hash_field(d.field);
     if index != 0 {
@@ -248,8 +257,9 @@ pub fn finish(d: &Decoder) -> Option<Identity> {
     if d.failed || d.left != 0 || d.field != 12 || d.crc != d.expected_crc {
         return None;
     }
-    // TODO: decode typed transactions and results, verify signatures, availability
-    // and the commit certificate against independently authenticated state.
+    // Typed transaction payloads are checked by finish_typed, which needs the bytes.
+    // TODO: decode results, verify availability and the commit certificate against
+    // independently authenticated state.
     let identity = match block_header::decode(&d.header, d.header_len) {
         Some(h) => h,
         None => {
@@ -258,6 +268,35 @@ pub fn finish(d: &Decoder) -> Option<Identity> {
     };
     let expected = if identity.entry_root == [0u8; 32] { None } else { Some(identity.entry_root) };
     if !block_entries::matches_root(&d.entries, expected) {
+        return None;
+    }
+    Some(identity)
+}
+
+pub fn entries(d: &Decoder) -> Option<Span> {
+    if d.failed || d.left != 0 || d.field != 12 || d.entries_start > d.entries_end {
+        return None;
+    }
+    Some(Span { start: d.entries_start, end: d.entries_end })
+}
+
+pub fn finish_typed(d: &Decoder, wire: &[u8], base: usize) -> Option<Identity> {
+    let identity = match finish(&d) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let span = match entries(&d) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if base > wire.len() || wire.len() - base < span.end {
+        return None;
+    }
+    if !block_entries::typed(&wire, base + span.start, base + span.end) {
         return None;
     }
     Some(identity)
