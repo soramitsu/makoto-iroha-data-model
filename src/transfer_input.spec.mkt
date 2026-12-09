@@ -11,6 +11,8 @@ pub struct Batch {
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
     pub denied_alias: Span,
+    /// The uncovered State call of a deployment Rust's artifact verifier refused.
+    pub refused: ArtifactRefusal,
     /// Original bare TransactionPayload length plus its 40-byte canonical frame.
     pub payload_bytes: u64,
     pub remaining: usize,
@@ -122,6 +124,9 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
         Some(v) => v == 1 || v == 180 || v == 181 || v == 182 || v == 183,
         None => true,
     };
+/// The measured verdict, except that a deployment Rust's artifact verifier
+/// refused (ArtifactRefusal) settles as 186 instead of a completed 1.
+pub fn settled_verdict(batch: Batch) -> Option<u8>;
 
 /// The execution owner supplies this only after authenticating and running a call or
 /// executing a complete direct registration, including rollback.
@@ -161,7 +166,24 @@ pub struct MeasuredCall {
     pub completion: Completion,
     pub fault: CallFault,
     pub events: DeploymentEvents,
+    pub refusal: ArtifactRefusal,
 }
+/// Rust's artifact verifier refuses a deployed image whose entry marks its
+/// access hints complete but leaves a reachable syscall uncovered, naming the
+/// lowest such syscall (ivm_artifact_admission policy,
+/// validate_entrypoint_access_claims). The deployment transaction is
+/// committed as rejected with InstructionExecutionError::InvalidParameter
+/// (InvalidParameterError::SmartContract) carrying that text, and pays the
+/// gas of all three deployment instructions. `entry` spans the signed entry
+/// name; it is empty when nothing was refused. `write` names a StateWrite
+/// syscall, otherwise a StateRead one.
+#[derive(Copy)]
+pub struct ArtifactRefusal {
+    pub entry: Span,
+    pub syscall: u32,
+    pub write: bool,
+}
+pub fn no_refusal() -> ArtifactRefusal;
 /// With no measurement, preserve the native-only gate. Otherwise accept just the
 /// matching fully processed operation with authority payment and exact gas.
 /// A measured invocation is a ContractCall or a signed atomic Batch of
@@ -212,4 +234,5 @@ pub enum Completion {
     Invocation,
     Deployed,
     AliasDenied,
+    ArtifactRefused,
 }

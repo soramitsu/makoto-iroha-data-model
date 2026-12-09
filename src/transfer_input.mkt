@@ -302,6 +302,7 @@ pub fn open_measured(
                 contract_gas: gas,
                 fault: fault,
                 denied_alias: Span { start: 0, end: 0 },
+                refused: no_refusal(),
                 payload_bytes: (body.end - body.start) as u64 + 40,
                 remaining: 0,
                 fee_asset: payer.id,
@@ -326,6 +327,7 @@ pub fn open_measured(
         contract_gas: 0,
         fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
         authority: key,
         count: n,
         payload_bytes: (body.end - body.start) as u64 + 40,
@@ -361,6 +363,15 @@ pub fn open_measured(
                     return None;
                 }
                 batch.denied_alias = alias;
+            }
+            if call.completion == Completion::ArtifactRefused {
+                let entry = call.refusal.entry;
+                if entry.start >= entry.end
+                    || entry.end > data.len()
+                    || entry.end - entry.start > 63 {
+                    return None;
+                }
+                batch.refused = call.refusal;
             }
             batch.remaining = 0;
             batch.cursor.start = batch.cursor.end;
@@ -810,6 +821,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
         contract_gas: 0,
         fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
         authority: [0u8; 32],
         count: 1,
         payload_bytes: 560,
@@ -1129,6 +1141,17 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     if batch.denied_alias.start < batch.denied_alias.end { Some(181u8) } else { Some(1u8) }
 }
 
+pub fn settled_verdict(batch: Batch) -> Option<u8> {
+    let verdict = measured_verdict(batch);
+    if verdict == Some(1u8)
+        && batch.count == 3
+        && batch.refused.entry.start < batch.refused.entry.end {
+        Some(186u8)
+    } else {
+        verdict
+    }
+}
+
 pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> MeasuredCall {
     MeasuredCall {
         additional: empty_payments(),
@@ -1142,7 +1165,12 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
             activation: [0u8; 32],
             nonce: [0u8; 32],
         },
+        refusal: no_refusal(),
     }
+}
+
+pub fn no_refusal() -> ArtifactRefusal {
+    ArtifactRefusal { entry: Span { start: 0, end: 0 }, syscall: 0, write: false }
 }
 
 pub fn empty_payments() -> CallPayments {
