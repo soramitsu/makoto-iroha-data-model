@@ -1,3 +1,3 @@
--- @goal beacon_partial::open#s38.bounds.1 sha256:f6c14d03f0cade7923706589cea4d2e06462ef1e5d770c212cb10cc994ef872b
+-- @goal beacon_partial::open#s38.bounds.1 sha256:85bafc35c070a9ae42498042b9281fa0742cfafc2912d31a5164eb7998a60f29
 intros
 omega

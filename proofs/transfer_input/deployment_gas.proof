@@ -1,11 +1,11 @@
--- @goal transfer_input::deployment_gas#s0.overflow.1 sha256:d9006911f0f2dd53679d7c4e1ba57e420240cebb18143d5839ec88c38d6fe33b
+-- @goal transfer_input::deployment_gas#s0.overflow.1 sha256:b74f271dff6fd27a697e7d883347be33615b1f4f846d3359bfb848a8a64fe06f
 intros
 omega
 
--- @goal transfer_input::deployment_gas#s1.overflow.1 sha256:18fac629e745838a9aae9593b2342d6ad689a2f080e0a69064aeb09664d35966
+-- @goal transfer_input::deployment_gas#s1.overflow.1 sha256:966beb26450a4828020c411f0f1043c00f98567a38e24653ff244ecfb7d1006f
 intros
 omega
 
--- @goal transfer_input::deployment_gas#s2.postcondition.1 sha256:7ea44bf0f6a068667adb0138e408552a475a6f2ade7fcf9ebca66020d98ff9c0
+-- @goal transfer_input::deployment_gas#s2.postcondition.1 sha256:fe797a0d67a3bdec907fc7752f38b6dfe01ec7927cb83c5725ed0271ae015895
 intros
 omega
