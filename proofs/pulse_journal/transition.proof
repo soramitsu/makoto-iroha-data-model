@@ -1,27 +1,27 @@
--- @goal pulse_journal::transition#d.spec_wf.1 sha256:8c7bec42d1c4c255875a2dd86b8088db6160fed696e5886ac611e41c177c777b
+-- @goal pulse_journal::transition#d.spec_wf.1 sha256:955158559dfd668530d390dc36601458b98699d6222fa8f76d27edb16dd084d7
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::transition#d.spec_wf.2 sha256:7509171c71dbeed62c80c9ffc3c415118bbbededf13e52f180bc15f67f1214a5
+-- @goal pulse_journal::transition#d.spec_wf.2 sha256:b6ed51e0c3bcfbfd852b738a4da0ba67396f3a3c8cc5f2d457b3350d43a67442
 intros
 first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
 
--- @goal pulse_journal::transition#s19.postcondition.1 sha256:e2487a47ef11023e787088e2ca0afc94de0e73b3d093aad5e7221bba18033691
+-- @goal pulse_journal::transition#s19.postcondition.1 sha256:031babf8c81c876372ca0a7723a3b8ff0590b6d08864a4d33a77f1da8803f82e
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.2 sha256:8be4637bc91a9b3b63b290ca10c0b3f472a1a944eee8b8403f4f710791e3c788
+-- @goal pulse_journal::transition#s19.postcondition.2 sha256:f82dcdea39a4858e3ff181a167345bf1f6ca75179a83ddc2aeb64c5d57cc5e1d
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.3 sha256:0d5ba28bfb459d49c39495f761ecced88c90eaa602af0add3189c8e5106137f8
+-- @goal pulse_journal::transition#s19.postcondition.3 sha256:d48856d740527109826ccf04f1dfeef4267850259f65b58215ae7d1cd37df3d5
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.4 sha256:17d06d411e2e23075f0b88820b6d8af862221620c605145f32d63f91b1402886
+-- @goal pulse_journal::transition#s19.postcondition.4 sha256:3ea1b2acfd7721368398a8a14fcebbc54e37d72b01250a09255ed2946ee6e1e3
 -- Compose the byte-level postconditions of transition, starting immediately
 -- after any release. Each intervening call either preserves the whole record
 -- or strictly increases its encoded height. At any subsequent release at the
@@ -56,82 +56,82 @@ intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.5 sha256:ef68f6d2d8f3500d4d0c4d220e884ee9c61e0c503292a3df5b7a1f6fd918583b
+-- @goal pulse_journal::transition#s19.postcondition.5 sha256:31164f44ab6b788a2c89a531afaf95dbc9f950c37b5fe7924b3718fa0df4d0b3
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.6 sha256:979b379ebc2c8ea0c7dd5a0c071d2f97addc27edfb74182336a9971c4116c91f
+-- @goal pulse_journal::transition#s19.postcondition.6 sha256:9d1e84c7a7281140986b0c16dea070141affc043928129885b71b8f6bfb660fa
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.7 sha256:469a103624d93a6db6655ec403685c688b213a0eb8f77d9abaa187aec86a2597
+-- @goal pulse_journal::transition#s19.postcondition.7 sha256:95097769a50479616f8793ba60bca501972518697dff71be10c5c4c8134c1920
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.8 sha256:fe58e2dbaa1279a546e4a2f1932211ed0dc27ad187ba662e150dddc5dca19452
+-- @goal pulse_journal::transition#s19.postcondition.8 sha256:a27164cd4cbb3e47d6b605e5a544578bdb13cbabc308b686995d11f2f322cd2d
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.9 sha256:2b73e6fa4d09c50e862bd95250e21ebddc7c97ee0a729b361ae560db52d5288b
+-- @goal pulse_journal::transition#s19.postcondition.9 sha256:384105a68fbdd2ec2062ad0e73c89d7145a92b300f4e2fbe6a979fb53012f1c2
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s19.postcondition.10 sha256:296869c9078382c331b2ea5eec1f113d3676fb7e90043afe615f9eeab2ee7398
+-- @goal pulse_journal::transition#s19.postcondition.10 sha256:4e814fd168e3861fcbbaf33537411c4ef2737b3ccb30299982edf17addcc596b
 intros
 expose_names
 by_cases he : x0_target = 0 <;> by_cases hs : MakotoPkg.m_pulse_journal.sf_height x0_record.f_bytes = x0_target <;> simp_all <;> grind
 
--- @goal pulse_journal::transition#s26.postcondition.1 sha256:f6c3c9f37787b3fcc290c145d74237f1c67879ff21cc6089ea2d22a7254c652b
+-- @goal pulse_journal::transition#s26.postcondition.1 sha256:47ce575c986deecffb49f7d52b1e529766f31a3b843e1021df0fce5898e47748
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.2 sha256:7cd70c72b3c4094cb740c91618c04c7cad88d557fc818325b1f8a5d47fc9e6f5
+-- @goal pulse_journal::transition#s26.postcondition.2 sha256:91440b23d0c79f85a90d3e77ebd9f6dd97ce63489488acdebc266867a3deafa2
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.3 sha256:6db5772ad03a0fb803f410c99ca5055fe919c8001b4a9d02003ddd863a37de26
+-- @goal pulse_journal::transition#s26.postcondition.3 sha256:bca0c972097e217addbf1eaa948ec14c9fc3b2e0eede1169d2bc8f0861c0694d
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.4 sha256:5f1922f851069de6e654a1f243cfc6a25eca15225dbbe8ec69e173edf016c117
+-- @goal pulse_journal::transition#s26.postcondition.4 sha256:d61b077a8012b60dcba76aea71933472967c47a9c8eb45e6b202f83874d5ecd0
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.5 sha256:7f0df64c9e1f529af0195734fc7839ea93696ecbadb4f0aadea37b03031dbf5d
+-- @goal pulse_journal::transition#s26.postcondition.5 sha256:528e18b2596c7b0beb95a5010b7f922bc26e11a960094f363e4f0f37b005f465
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.6 sha256:4eb7b4919bd3af9cde9875350a33168b485770d6e9442884d6526bcb18d97f9a
+-- @goal pulse_journal::transition#s26.postcondition.6 sha256:a5dc0ff1c5fdf2d6a5059839db82c0b5ddabb96c51837df089a944311ee056a8
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.7 sha256:7262005f094f5b9e290fd79be3cb2bd7a55c1852a05ab23eb0f8c7481f921f7b
+-- @goal pulse_journal::transition#s26.postcondition.7 sha256:c3555c407b1d953cbe945b6178a549eb43e79afcd595fc2e1de72934a65c2885
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.8 sha256:be9360f65533618eb2f513815877f051696a2f6995d39b1ef350993e98ab4c92
+-- @goal pulse_journal::transition#s26.postcondition.8 sha256:eb0a4c6a2615e416ad0f556cec7ead36282e57810f1ab286a66ca693152b1c6c
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.9 sha256:e14def7adbcb9c6c672138c776e8d434028b18d5e62809799f461717fb51a52b
+-- @goal pulse_journal::transition#s26.postcondition.9 sha256:0ef186085402b44df8f436861b59dc39eb1eb2c9d850c79821d891d13ffb21f0
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> omega
 
--- @goal pulse_journal::transition#s26.postcondition.10 sha256:131c338c7a91884fc8584aeffa57d114395628f9a9ff16dfd5a7a70a3d92df40
+-- @goal pulse_journal::transition#s26.postcondition.10 sha256:ad6a7f4abf506263c435c9b5583b64d07489d297d1003185fd2d649cffa19f2a
 intros
 expose_names
 cases x0_candidate <;> simp_all <;> grind
