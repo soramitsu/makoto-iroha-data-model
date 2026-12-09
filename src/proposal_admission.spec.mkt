@@ -38,8 +38,10 @@ pub fn ordinary(
 /// ordinary local membership arena. Unused workspace is preserved.
 pub fn order_unique(hashes: &mut [u8], count: usize) -> bool;
 
-/// Single-call specialization. When measured, verify the exact signed source
-/// and its gas cap, while keeping all ordinary time, size and route checks.
+/// For one completed contract operation, verify the exact signed source and
+/// payment. Count all three registration instructions toward the governed
+/// limit, including a rolled-back deployment. A deployed invocation has zero
+/// instructions and supplies a gas cap. Apply ordinary time, size and route checks.
 pub fn measured(
     proposal: &[u8],
     used: usize,

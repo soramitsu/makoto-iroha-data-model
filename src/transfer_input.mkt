@@ -208,14 +208,23 @@ pub fn open_measured(
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
-    let paid = match measured {
+    let paid: Option<u64> = match measured {
         None => None,
         Some(call) => {
-            if transaction::external_hash(&data, body) != Some(call.source)
-                || variant(&data, exec, 1) == None {
+            if transaction::external_hash(&data, body) != Some(call.source) {
                 return None;
             }
-            Some(call.gas)
+            if call.completion != Completion::Read {
+                if call.gas != deployment_gas() {
+                    return None;
+                }
+                None
+            } else {
+                if variant(&data, exec, 1) == None {
+                    return None;
+                }
+                Some(call.gas)
+            }
         }
     };
     let payer = match measured_fee(&data, intent, paid) {
@@ -236,6 +245,7 @@ pub fn open_measured(
                 authority: key,
                 count: 0,
                 contract_gas: gas,
+                denied_alias: Span { start: 0, end: 0 },
                 payload_bytes: (body.end - body.start) as u64 + 40,
                 remaining: 0,
                 fee_asset: payer.id,
@@ -256,8 +266,9 @@ pub fn open_measured(
     if !stream.ok || n == 0 {
         return None;
     }
-    Some(Batch {
+    let mut batch = Batch {
         contract_gas: 0,
+        denied_alias: Span { start: 0, end: 0 },
         authority: key,
         count: n,
         payload_bytes: (body.end - body.start) as u64 + 40,
@@ -265,7 +276,41 @@ pub fn open_measured(
         fee_asset: payer.id,
         fee_limit: payer.max,
         cursor: Span { start: stream.at, end: stream.end },
-    })
+    };
+    match measured {
+        None => {},
+        Some(call) => {
+            let item = match deployment(&data, batch) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if call.completion == Completion::AliasDenied {
+                let alias = match payload::read_string(
+                    &data,
+                    item.alias.start,
+                    item.alias.end,
+                    Layout::Compact,
+                ) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if alias.end != item.alias.end
+                    || alias.start == alias.end
+                    || alias.end - alias.start > 63 {
+                    return None;
+                }
+                batch.denied_alias = alias;
+            }
+            batch.remaining = 0;
+            batch.cursor.start = batch.cursor.end;
+            batch.contract_gas = deployment_gas();
+        }
+    }
+    Some(batch)
 }
 
 pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch> {
@@ -692,6 +737,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     let limit = Span { start: 0, end: bytes.len() };
     let mut batch = Batch {
         contract_gas: 0,
+        denied_alias: Span { start: 0, end: 0 },
         authority: [0u8; 32],
         count: 1,
         payload_bytes: 560,
@@ -838,4 +884,139 @@ fn definitions_require_the_uuid_version_and_variant() {
     id[6] = 112;
     let v7 = valid_definition(id);
     assert !nil && !reserved && assigned && !v7;
+}
+
+pub fn deployment_gas() -> u64 {
+    128 + 320 + 128
+}
+fn same_original(data: &[u8], a: Span, b: Span) -> bool {
+    if a.end > data.len()
+        || b.end > data.len()
+        || a.start > a.end
+        || b.start > b.end
+        || a.end - a.start != b.end - b.start {
+        return false;
+    }
+    let n = a.end - a.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+pub fn deployment(data: &[u8], batch: Batch) -> Option<Deployment> {
+    if batch.count != 3 || batch.remaining != 3 {
+        return None;
+    }
+    let mut items = batch;
+    let got_bytes = next_box(&data, &mut items);
+    let wrapped_bytes = match got_bytes {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id_bytes = b"\x45iroha.instruction.v1::smart_contract_code::RegisterSmartContractBytes";
+    let type_bytes = b"iroha_data_model::isi::smart_contract_code::RegisterSmartContractBytes";
+    let bytes = match typed_box(&data, wrapped_bytes, &id_bytes, &type_bytes) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let got_registration = next_box(&data, &mut items);
+    let wrapped_registration = match got_registration {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id_registration = b"\x44iroha.instruction.v1::smart_contract_code::RegisterSmartContractCode";
+    let type_registration = b"iroha_data_model::isi::smart_contract_code::RegisterSmartContractCode";
+    let registration = match typed_box(
+        &data,
+        wrapped_registration,
+        &id_registration,
+        &type_registration,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let got_commit = next_box(&data, &mut items);
+    let wrapped_commit = match got_commit {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id_commit = b"\x43iroha.instruction.v1::smart_contract_code::CommitContractDeployment";
+    let type_commit = b"iroha_data_model::isi::smart_contract_code::CommitContractDeployment";
+    let commit = match typed_box(&data, wrapped_commit, &id_commit, &type_commit) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+
+    let mut a = reader(&data, bytes);
+    let artifact = field(&data, &mut a);
+    let code = field(&data, &mut a);
+    let mut b = reader(&data, registration);
+    let registered = field(&data, &mut b);
+    let manifest = field(&data, &mut b);
+    let mut c = reader(&data, commit);
+    let nonce = field(&data, &mut c);
+    let address = field(&data, &mut c);
+    let hash = field(&data, &mut c);
+    let alias = field(&data, &mut c);
+    let expiry = field(&data, &mut c);
+    let prior = field(&data, &mut c);
+    let mut id = reader(&data, artifact);
+    let scope = field(&data, &mut id);
+    let content = field(&data, &mut id);
+    let mut ds = reader(&data, scope);
+    let universal = field(&data, &mut ds);
+    if !done(&a)
+        || !done(&b)
+        || !done(&c)
+        || !done(&id)
+        || !done(&ds)
+        || word(&data, universal, 8) != Some(0)
+        || word(&data, nonce, 8) != Some(0)
+        || word(&data, expiry, 1) != Some(0)
+        || word(&data, prior, 1) != Some(0)
+        || hash.end - hash.start != 32
+        || !same_original(&data, artifact, registered)
+        || !same_original(&data, content, hash) {
+        return None;
+    }
+    Some(Deployment {
+        artifact: artifact,
+        code: code,
+        manifest: manifest,
+        address: address,
+        hash: hash,
+        alias: alias,
+    })
+}
+
+pub fn measured_read(source: [u8; 32], gas: u64) -> MeasuredCall {
+    MeasuredCall {
+        source: source,
+        gas: gas,
+        completion: Completion::Read,
+        events: DeploymentEvents {
+            code: [0u8; 32],
+            account: [0u8; 32],
+            activation: [0u8; 32],
+            nonce: [0u8; 32],
+        },
+    }
 }
