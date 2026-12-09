@@ -374,6 +374,21 @@ fn instruction_frame(
     }
 }
 
+// data[start + k] when k lies inside data[start..end], else 0: the header reads of
+// frame_payload, with their bounds settled here once.
+fn header(data: &[u8], start: usize, end: usize, k: usize) -> u8 {
+    if end > data.len() {
+        return 0;
+    }
+    if start > end {
+        return 0;
+    }
+    if k >= end - start {
+        return 0;
+    }
+    data[start + k]
+}
+
 // Check the 40-byte Norito header, padding, length and checksum of the frame in
 // data[start..end] and return where its payload starts.
 fn frame_payload(
@@ -392,13 +407,18 @@ fn frame_payload(
         || t.len() > 1048576 {
         return None;
     }
-    if data[start] != 78
-        || data[start + 1] != 82
-        || data[start + 2] != 84
-        || data[start + 3] != 48 {
+    if entry > 1048576 {
         return None;
     }
-    if data[start + 4] != 0 || data[start + 5] != 0 || data[start + 22] != 0 {
+    if header(&data, start, end, 0) != 78
+        || header(&data, start, end, 1) != 82
+        || header(&data, start, end, 2) != 84
+        || header(&data, start, end, 3) != 48 {
+        return None;
+    }
+    if header(&data, start, end, 4) != 0
+        || header(&data, start, end, 5) != 0
+        || header(&data, start, end, 22) != 0 {
         return None;
     }
     let hash = word(&t, entry + 4);
@@ -409,7 +429,7 @@ fn frame_payload(
     while i < 16
         decreases 16 - i
     {
-        if s[hash + i] != data[start + 6 + i] {
+        if header(&s, hash, s.len(), i) != header(&data, start, end, 6 + i) {
             return None;
         }
         i += 1;
@@ -431,7 +451,7 @@ fn frame_payload(
     while p < offset
         decreases offset - p
     {
-        if data[start + p] != 0 {
+        if header(&data, start, end, p) != 0 {
             return None;
         }
         p += 1;
@@ -462,7 +482,7 @@ fn frame_payload(
         return None;
     }
     let flags: u8 = if has_len(&t, root, &data, body, end) { 2 } else { 0 };
-    if data[start + 39] != flags {
+    if header(&data, start, end, 39) != flags {
         return None;
     }
     Some(body)
