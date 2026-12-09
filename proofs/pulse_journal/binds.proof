@@ -1,0 +1,7 @@
+-- @goal pulse_journal::binds#d.spec_wf.1 sha256:0ecdb8c60612fd501361ecec34172d393a210574771415a9a3f0cb00ec1d3ac5
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::binds#d.spec_wf.2 sha256:37945ea921a2741071c171250eca5ece19fe3af6850bda2c2783d5d16a7d0412
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)

@@ -1,0 +1,79 @@
+-- @goal pulse_journal::replacement#d.spec_wf.1 sha256:4b2efd5913cbd6681f63097654813a1a7c21012713784e698df2b3dc11372c35
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#d.spec_wf.2 sha256:308806f42e3487f8e83cc10d775832b8348456cec6891003d407a2cc8b557aa5
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#d.spec_wf.3 sha256:d67dba1f045e641ec2a7f42f5733f553b626bfbf5255d35f6fe80e580006d7e6
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#d.spec_wf.4 sha256:8117bbc50a9b5473108fd5b77e9dacc9fe25a2811176f162b04da613ce44febc
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s2.precondition.1 sha256:e508f73022a2c1f62a3f6f0408712f23d235ce2c00848a6c11dd755207fa21bd
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s2.precondition.2 sha256:78f2d318401c236c875c56e1cd68171191d480ca0849d4681bd24ef9f15bdc54
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s2.precondition.3 sha256:5f2f15f91330629ecd10cf14c161511d788f7b376f7cf44c665c924229673649
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s2.precondition.4 sha256:0c75e8498ac2b9428f5017390dbea8d10285f16c9b5050bcfe0f72f6834945fe
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s3.precondition.1 sha256:6d6cfee1099476cac2cbeae8f5ee880172066018a0e87cdc1ce8647791798e40
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s3.precondition.2 sha256:22974720b32e8d0e31b8999d339d87da7bc12cce0a42d03442dc9eaf47a2163b
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s3.precondition.3 sha256:9d81fc0924683d04f4c7f804f5c431435084918b725aeb77443380a90769c468
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s3.precondition.4 sha256:206d93393b74c0ec5697662f625633c61d0f192ea1db8289c1f4c8fa0193c319
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s6.precondition.1 sha256:efe85b5275d1e19c2122335bcba363dfa43aa69f56b4d51544aca6f45f9f783f
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s6.precondition.2 sha256:617aa8cb3798b280b75a85b735224afa07517414bb202f5b2146c5ae121ea883
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::replacement#s6.precondition.3 sha256:3199a6446202cbd8737483512948c3b35b3d1c1856cd62f6789e88e90a8f1061
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s6.precondition.4 sha256:f99da676cd937edd073b28cb39a808af8093970af926730f92b6acf90183eeb3
+intros
+first | omega | (simp_all <;> grind)
+
+-- @goal pulse_journal::replacement#s7.postcondition.1 sha256:b74a817f6e262f022aba136e0b1230dc6e162132752275d5073570d283aee88a
+intros
+simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind
+
+-- @goal pulse_journal::replacement#s7.postcondition.2 sha256:b9126257d51f189e23b3dd9522637d0260c89608a70fc1f016d188e28ed41c89
+intros
+simp_all [MakotoPkg.m_pulse_journal.sf_height, MakotoPkg.m_pulse_journal.sf_binds] <;> grind
+
+-- @goal pulse_journal::replacement#s7.postcondition.3 sha256:3d30bdbbee6ece810f331334bf0cdadfa5a27c1396f350b8a637d27f40e6ebc5
+intros
+simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind
+
+-- @goal pulse_journal::replacement#s7.postcondition.4 sha256:81196ed409daf2ca260a439084102bcab09d4fb3bde31f2060996297d329aa31
+intros
+simp_all [MakotoPkg.m_pulse_journal.sf_height] <;> grind

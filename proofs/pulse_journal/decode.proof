@@ -1,0 +1,44 @@
+-- @goal pulse_journal::decode#s2.precondition.1 sha256:99e4bada69dd544363f7ae437eed23a8956c30f68f71ac434b4b7207da2e305c
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s2.precondition.2 sha256:9689dc7e292d36b69ece80b35d8042f39e139bdcc4600b1fcedd10ba6f868bcd
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s2.precondition.3 sha256:cbb6a0e161d69e74f869d34d1084171f8d15046583d916f922f792b71dfa27bd
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s2.precondition.4 sha256:b9f791f078e0954d154d9746a687eb11bd7c55c7ee5cccf2c873eca1ec17c7f7
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s3.precondition.1 sha256:ae63462fc542497b5205748c0a4636e50137dbc33845145d294f81ef177ceddc
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s3.precondition.2 sha256:40774cd10754ddbefdb36c72aca80db587c43c67504ad3c25dca65ec5da41ae9
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s3.precondition.3 sha256:e1955895a5c3bc84b69394169110e5b7ae761ec04daf097a16735789ebbb7a79
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s3.precondition.4 sha256:6ca3da32302980aee961c92d51e807e42310a9e4dfc5b6ea8367c6ce251a47a9
+intros
+first | omega | (simp_all [Makoto.Seq.len_update, Makoto.Seq.len_replicate] <;> grind)
+
+-- @goal pulse_journal::decode#s16.postcondition.1 sha256:26acaf156e2c7fe91714c69b2f0362aaff945dc98b3f8cb85625aad6a2615875
+intros
+expose_names
+subst t6_0
+trivial
+
+-- @goal pulse_journal::decode#s19.postcondition.1 sha256:3dfe761358dfb5504ab27c49b5d2c4af0a09aa75056a2105b50cc59c77767e02
+intros
+expose_names
+subst t8_0
+subst t7_0
+rfl
