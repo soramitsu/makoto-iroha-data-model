@@ -1,0 +1,86 @@
+pub fn all() -> [u8; 54] {
+    [
+        OVERDRAWN,
+        APPLIED,
+        FEE_CUSTODY_SHORT,
+        ACCOUNT_REPEATED,
+        ACCOUNT_RESERVED_METADATA,
+        METADATA_SET_DENIED,
+        METADATA_NATIVE_KEY,
+        METADATA_REMOVE_DENIED,
+        METADATA_KEY_MISSING,
+        MINT_DENIED,
+        BURN_DENIED,
+        PERMISSION_REPEATED,
+        PERMISSION_MISSING,
+        PERMISSION_DENIED,
+        TRANSFER_FOREIGN,
+        TRANSFER_ZERO,
+        TRANSFER_SOURCE_MISSING,
+        MINT_ZERO,
+        MINT_EXHAUSTED,
+        ROLE_GRANT_REPEATED,
+        ROLE_MISSING,
+        ROLE_GRANT_NONMEMBER,
+        ROLE_MODIFY_NONMEMBER,
+        ROLE_PERMISSION_DENIED,
+        ROLE_REPEATED,
+        ROLE_REGISTER_DENIED,
+        ROLE_UNREGISTER_DENIED,
+        ROLE_RESERVED_NAME,
+        SEED_ACCOUNT_METADATA,
+        ACCOUNT_MISSING,
+        SEED_MANAGE_ROLES,
+        SEED_TRANSFER_ASSET,
+        SEED_TRANSFER_DEFINITION,
+        SEED_MINT_TO_ACCOUNT,
+        SEED_MINT_DEFINITION,
+        SEED_BURN_ASSET,
+        SEED_BURN_DEFINITION,
+        CODE_MANAGEMENT_GENESIS_ONLY,
+        CODE_MANAGEMENT_DENIED,
+        AMX_APPROVAL_INDIRECT,
+        TRANSFER_PERMISSION_PAYLOAD,
+        CALL_OUT_OF_GAS,
+        DEPLOYMENT_ALIAS_DENIED,
+        CALL_PERMISSION_DENIED,
+        CALL_TRAPPED,
+        ACCOUNT_ROLE_LIMIT,
+        DOMAIN_REGISTRATION_GENESIS_ONLY,
+        RESOURCE_REMOVAL_DENIED,
+        DOMAIN_MISSING,
+        ACCOUNT_OWNS_DEFINITION,
+        ACCOUNT_IS_FEE_SINK,
+        ROLE_PERMISSION_LIMIT,
+        ARTIFACT_REFUSED,
+        CODE_CAP_EXCEEDED,
+    ]
+}
+
+#[test]
+fn every_decision_code_is_distinct() {
+    let codes = all();
+    // Strictly ascending implies distinct, and keeps the list in value order.
+    let mut i = 1usize;
+    while i < codes.len()
+        decreases codes.len() - i
+    {
+        assert codes[i - 1] < codes[i];
+        i += 1;
+    }
+    // A value that the Rust contract example still prints as a label stays free.
+    let mut j = 0usize;
+    while j < codes.len()
+        decreases codes.len() - j
+    {
+        assert codes[j] != 190;
+        j += 1;
+    }
+}
+
+#[test]
+fn the_contract_refusals_do_not_reuse_the_lifecycle_codes() {
+    assert ARTIFACT_REFUSED == 193 && CODE_CAP_EXCEEDED == 194;
+    assert RESOURCE_REMOVAL_DENIED == 186 && DOMAIN_MISSING == 187;
+    assert ARTIFACT_REFUSED != RESOURCE_REMOVAL_DENIED && CODE_CAP_EXCEEDED != DOMAIN_MISSING;
+}
