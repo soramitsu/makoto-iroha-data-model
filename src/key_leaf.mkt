@@ -1,0 +1,287 @@
+use gost_curves::Curve;
+
+const MASK: u64 = 0xffffffff;
+const BASE: u64 = 0x100000000;
+
+pub fn valid(algorithm: u8, key: &[u8], used: usize) -> bool {
+    if used > key.len() {
+        return false;
+    }
+    if algorithm == 1 {
+        return used == 33 && (key[0] == 2 || key[0] == 3) && secp256k1::public_key(&key, 33);
+    }
+    if algorithm == 3 {
+        // A G2 point with a single coefficient evaluates to itself: the call
+        // succeeds exactly when the compressed point decodes into the subgroup.
+        return used == 96 && bls_min_pk::public_polynomial(&key, 1, 1, 0) != None;
+    }
+    if algorithm == 4 {
+        return used == 1952 && !all_zero(&key, 0, used);
+    }
+    if algorithm == 11 {
+        return used == 2592 && !all_zero(&key, 0, used);
+    }
+    if algorithm == 10 {
+        return sm2_verify::public_key(&key, used);
+    }
+    if algorithm == 12 {
+        return used == 1312 && aigis(&key);
+    }
+    let c = match gost_curves::curve(algorithm) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    used == 8 * c.limbs && !all_zero(&key, 0, used) && gost(&c, &key)
+}
+
+fn all_zero(key: &[u8], start: usize, end: usize) -> bool {
+    let mut i = start;
+    while i < end && i < key.len()
+        decreases end - i
+    {
+        if key[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn aigis(key: &[u8]) -> bool {
+    let mut i: usize = 32;
+    while i < 1312 && i < key.len()
+        decreases 1312 - i
+    {
+        if key[i] > 236 {
+            return false;
+        }
+        i += 1;
+    }
+    !all_zero(&key, 32, 1312)
+}
+
+// Little-endian base-2^32 coordinate `which` (0 for x, 1 for y) of a GOST key.
+fn coordinate(c: &Curve, key: &[u8], which: usize) -> [u64; 16] {
+    let mut out = [0u64; 16];
+    let start = which * 4 * c.limbs;
+    let mut i: usize = 0;
+    while i < 4 * c.limbs && i < 64 && start + i < key.len()
+        decreases 64 - i
+    {
+        out[i / 4] |= (key[start + i] as u64) << ((8 * (i % 4)) as u32);
+        i += 1;
+    }
+    out
+}
+
+fn below(a: &[u64; 16], b: &[u64; 16]) -> bool {
+    let mut i: usize = 16;
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+    }
+    false
+}
+
+// a - b for a >= b, limb by limb.
+fn diff(a: &[u64; 16], b: &[u64; 16]) -> [u64; 16] {
+    let mut out = [0u64; 16];
+    let mut borrow = 0u64;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        let v = BASE + a[i] - b[i] - borrow;
+        out[i] = v & MASK;
+        borrow = 1 - (v >> 32);
+        i += 1;
+    }
+    out
+}
+
+fn add(c: &Curve, a: &[u64; 16], b: &[u64; 16]) -> [u64; 16] {
+    let mut out = [0u64; 16];
+    let mut carry = 0u64;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        let v = a[i] + b[i] + carry;
+        out[i] = v & MASK;
+        carry = v >> 32;
+        i += 1;
+    }
+    if carry != 0 || !below(&out, &c.p) { diff(&out, &c.p) } else { out }
+}
+
+fn sub(c: &Curve, a: &[u64; 16], b: &[u64; 16]) -> [u64; 16] {
+    if below(&a, &b) {
+        let t = diff(&b, &a);
+        diff(&c.p, &t)
+    } else {
+        diff(&a, &b)
+    }
+}
+
+// Montgomery product a b R^-1 mod p for R = 2^(32 limbs), with a, b < p.
+// Each multiply-add fits in a u64: (B-1)^2 + 2(B-1) = B^2-1.
+fn montgomery(c: &Curve, a: &[u64; 16], b: &[u64; 16]) -> [u64; 16] {
+    let n = c.limbs;
+    let mut t = [0u64; 33];
+    let mut i: usize = 0;
+    while i < n && i < 16
+        decreases 16 - i
+    {
+        let mut carry = 0u64;
+        let mut j: usize = 0;
+        while j < n && j < 16
+            decreases 16 - j
+        {
+            let v = a[i] * b[j] + t[i + j] + carry;
+            t[i + j] = v & MASK;
+            carry = v >> 32;
+            j += 1;
+        }
+        t[i + n] = carry;
+        i += 1;
+    }
+    i = 0;
+    while i < n && i < 16
+        decreases 16 - i
+    {
+        let q = (t[i] * c.inverse) & MASK;
+        let mut carry = 0u64;
+        let mut j: usize = 0;
+        while j < n && j < 16
+            decreases 16 - j
+        {
+            let v = q * c.p[j] + t[i + j] + carry;
+            t[i + j] = v & MASK;
+            carry = v >> 32;
+            j += 1;
+        }
+        let mut k = i + n;
+        while carry != 0 && k < 33
+            decreases 33 - k
+        {
+            let v = t[k] + carry;
+            t[k] = v & MASK;
+            carry = v >> 32;
+            k += 1;
+        }
+        i += 1;
+    }
+    let mut out = [0u64; 16];
+    i = 0;
+    while i < n && i < 16
+        decreases 16 - i
+    {
+        out[i] = t[n + i];
+        i += 1;
+    }
+    // The result is below 2p. Below 16 limbs its carry limb fits in `out`, so the
+    // subtraction must not wrap; at 16 limbs a carry means the value exceeds p and
+    // the subtraction wraps modulo 2^512 as required.
+    if n < 16 {
+        out[n] = t[2 * n];
+    }
+    if (n == 16 && t[32] != 0) || !below(&out, &c.p) { diff(&out, &c.p) } else { out }
+}
+
+// The point (x, y), little-endian coordinates below p, satisfies
+// y^2 = x^3 - 3x + b (signature/gost/constant_time/verification.rs parse_point).
+fn gost(c: &Curve, key: &[u8]) -> bool {
+    let xr = coordinate(&c, &key, 0);
+    let yr = coordinate(&c, &key, 1);
+    if !below(&xr, &c.p) || !below(&yr, &c.p) {
+        return false;
+    }
+    let x = montgomery(&c, &xr, &c.r2);
+    let y = montgomery(&c, &yr, &c.r2);
+    let b = montgomery(&c, &c.b, &c.r2);
+    let xx = montgomery(&c, &x, &x);
+    let xxx = montgomery(&c, &xx, &x);
+    let x2 = add(&c, &x, &x);
+    let x3 = add(&c, &x2, &x);
+    let d = sub(&c, &xxx, &x3);
+    let rhs = add(&c, &d, &b);
+    let lhs = montgomery(&c, &y, &y);
+    lhs == rhs
+}
+
+#[test]
+fn gost_generators_lie_on_their_curves() {
+    // Generators from the pinned parameters.rs, little-endian x then y.
+    let a_x = [1u8];
+    let a_y = [
+        0x14u8,
+        0x1e,
+        0x9f,
+        0x9e,
+        0x9c,
+        0xc9,
+        0xac,
+        0x22,
+        0xb1,
+        0xe3,
+        0x23,
+        0xdf,
+        0x2d,
+        0x4f,
+        0x29,
+        0x35,
+        0x76,
+        0x2b,
+        0x3f,
+        0x45,
+        0x5a,
+        0x50,
+        0xdf,
+        0x27,
+        0xda,
+        0x9c,
+        0x98,
+        0xe0,
+        0x71,
+        0xe4,
+        0x91,
+        0x8d,
+    ];
+    let mut key = [0u8; 64];
+    key[0] = a_x[0];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        key[32 + i] = a_y[i];
+        i += 1;
+    }
+    let good = valid(5, &key, 64);
+    key[32] ^= 1;
+    let bad = valid(5, &key, 64);
+    let short = valid(5, &key, 63);
+    let zero = [0u8; 64];
+    let nothing = valid(5, &zero, 64);
+    assert good && !bad && !short && !nothing;
+}
+
+#[test]
+fn lattice_keys_follow_their_lengths_and_bounds() {
+    let mut key = [0u8; 2592];
+    let zero65 = valid(4, &key, 1952);
+    key[100] = 1;
+    let mldsa65 = valid(4, &key, 1952);
+    let mldsa87 = valid(11, &key, 2592);
+    let wrong = valid(4, &key, 2592);
+    let aigis_ok = valid(12, &key, 1312);
+    key[200] = 237;
+    let aigis_bound = valid(12, &key, 1312);
+    let unknown = valid(13, &key, 32);
+    assert !zero65 && mldsa65 && mldsa87 && !wrong && aigis_ok && !aigis_bound && !unknown;
+}
