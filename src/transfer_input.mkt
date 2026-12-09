@@ -208,14 +208,15 @@ pub fn open_measured(
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
+    let mut fault = no_fault();
     let paid: Option<u64> = match measured {
         None => None,
         Some(call) => {
             if transaction::external_hash(&data, body) != Some(call.source) {
                 return None;
             }
-            if call.completion != Completion::Read {
-                if call.gas != deployment_gas() {
+            if call.completion != Completion::Invocation {
+                if call.fault.kind != Trap::Clear || call.gas != deployment_gas() {
                     return None;
                 }
                 None
@@ -223,6 +224,7 @@ pub fn open_measured(
                 if variant(&data, exec, 1) == None {
                     return None;
                 }
+                fault = call.fault;
                 Some(call.gas)
             }
         }
@@ -245,6 +247,7 @@ pub fn open_measured(
                 authority: key,
                 count: 0,
                 contract_gas: gas,
+                fault: fault,
                 denied_alias: Span { start: 0, end: 0 },
                 payload_bytes: (body.end - body.start) as u64 + 40,
                 remaining: 0,
@@ -268,6 +271,7 @@ pub fn open_measured(
     }
     let mut batch = Batch {
         contract_gas: 0,
+        fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
         authority: key,
         count: n,
@@ -737,6 +741,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     let limit = Span { start: 0, end: bytes.len() };
     let mut batch = Batch {
         contract_gas: 0,
+        fault: no_fault(),
         denied_alias: Span { start: 0, end: 0 },
         authority: [0u8; 32],
         count: 1,
@@ -1007,11 +1012,35 @@ pub fn deployment(data: &[u8], batch: Batch) -> Option<Deployment> {
     })
 }
 
-pub fn measured_read(source: [u8; 32], gas: u64) -> MeasuredCall {
+pub fn no_fault() -> CallFault {
+    CallFault { kind: Trap::Clear, code: [0u8; 32], pc: 0 }
+}
+
+pub fn measured_verdict(batch: Batch) -> Option<u8> {
+    if batch.remaining != 0 {
+        return None;
+    }
+    if batch.count == 0 {
+        return match batch.fault.kind {
+            Trap::Clear => Some(1u8),
+            Trap::OutOfGas => Some(180u8),
+            Trap::PermissionDenied => Some(182u8),
+        };
+    }
+    if batch.count != 3
+        || batch.contract_gas != deployment_gas()
+        || batch.fault.kind != Trap::Clear {
+        return None;
+    }
+    if batch.denied_alias.start < batch.denied_alias.end { Some(181u8) } else { Some(1u8) }
+}
+
+pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> MeasuredCall {
     MeasuredCall {
         source: source,
         gas: gas,
-        completion: Completion::Read,
+        completion: Completion::Invocation,
+        fault: fault,
         events: DeploymentEvents {
             code: [0u8; 32],
             account: [0u8; 32],
