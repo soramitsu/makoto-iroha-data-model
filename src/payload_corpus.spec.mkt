@@ -1,0 +1,2 @@
+// Tests of the typed TransactionPayload validator (schema_table, schema_walk,
+// payload_leaf) on fields taken from the Rust-decided differential corpus.

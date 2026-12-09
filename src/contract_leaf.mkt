@@ -1,0 +1,663 @@
+use payload::Span;
+use payload::Layout;
+
+const CHARSET: [u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const KEYWORDS: [u8; 232] = b"Amount|as|authorize|break|const|continue|decimal|else|emit|enum|error|event|export|false|fn|for|hajimari|if|import|in|include|int|kaizen|kotoage|let|match|module|permission|quantity|return|seiyaku|state|struct|trigger|true|var|view|";
+const RESERVED: [u8; 1070] = b"AccountId|AccountView|Amount|AssetDefinitionId|AssetDefinitionView|AssetId|AssetUidHoldingQuote|AssetView|AxtAnchoredSpendV1|AxtDescriptor|DataSpaceId|Decimal|DomainId|DomainView|Fixed|FixedPoint|Int|Integer|Json|List|ListError|Name|NftId|NftView|NumericError|Option|PendingAction|ProofBlob|Quantity|QueryPage|Result|Secret|SoracloudRequest|SoracloudResponse|StateCursor|StateMap|StatePage|__kotodama_decimal_div_round|__kotodama_decimal_mul_div_round|__kotodama_decimal_to_int_round|__kotodama_decimal_to_int_trunc|__kotodama_list_contains|__kotodama_list_enumerate|__kotodama_list_get|__kotodama_list_len|__kotodama_list_pop|__kotodama_list_push|__kotodama_list_set|__kotodama_list_take|__kotodama_list_try_push|__kotodama_list_try_set|__kotodama_option_ok_or|__kotodama_quantity_div_round|__kotodama_quantity_mul_div_round|__kotodama_quantity_ratio_round|__kotodama_result_or_err|__kotodama_state_page|__kotodama_state_take|amount|bool|bytes|decimal|f32|f64|float|i128|i16|i32|i64|i8|int|isize|money|num|number|quantity|state_map_get|string|u128|u16|u32|u64|u8|usize|";
+const LINK: [u8; 16] = b"__kotodama_link_";
+const MAX_NODES: usize = 256;
+
+fn next(data: &[u8], at: usize, end: usize) -> Option<Span> {
+    payload::read_field(&data, at, end, Layout::Compact)
+}
+
+// The content of the single length-prefixed value filling data[start..end].
+fn text(data: &[u8], start: usize, end: usize) -> Option<Span> {
+    match next(&data, start, end) {
+        Some(f) => { if f.end == end { Some(f) } else { None } }
+        None => None,
+    }
+}
+
+// data[a..b] equals lit[x..y].
+fn same(data: &[u8], a: usize, b: usize, lit: &[u8], x: usize, y: usize) -> bool {
+    if a > b || b > data.len() || x > y || y > lit.len() || b - a != y - x {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < b - a
+        decreases b - a - i
+    {
+        if data[a + i] != lit[x + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// data[a..b] is one of the `|`-terminated words of `list`.
+fn listed(data: &[u8], a: usize, b: usize, list: &[u8]) -> bool {
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i < list.len()
+        decreases list.len() - i
+    {
+        if list[i] == 124 {
+            if same(&data, a, b, &list, at, i) {
+                return true;
+            }
+            at = i + 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+// data[a..b] contains lit as a substring.
+fn contains(data: &[u8], a: usize, b: usize, lit: &[u8]) -> bool {
+    if a > b || b > data.len() || b - a < lit.len() {
+        return false;
+    }
+    let mut i = a;
+    while i + lit.len() <= b
+        decreases b - i
+    {
+        if same(&data, i, i + lit.len(), &lit, 0, lit.len()) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn alpha(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn alnum(c: u8) -> bool {
+    alpha(c) || (c >= 48 && c <= 57)
+}
+
+// --- ContractAddress ------------------------------------------------------------
+
+fn digit(c: u8) -> Option<u32> {
+    let set = CHARSET;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if set[i] == c {
+            return Some(i as u32);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn polymod_step(chk: u32, v: u32) -> u32 {
+    let top = chk >> 25;
+    let mut out = ((chk & 0x1ffffff) << 5) ^ (v & 31);
+    if top & 1 != 0 {
+        out = out ^ 0x3b6a57b2;
+    }
+    if top & 2 != 0 {
+        out = out ^ 0x26508e6d;
+    }
+    if top & 4 != 0 {
+        out = out ^ 0x1ea119fa;
+    }
+    if top & 8 != 0 {
+        out = out ^ 0x3d4233dd;
+    }
+    if top & 16 != 0 {
+        out = out ^ 0x2a1462b3;
+    }
+    out
+}
+
+pub fn address(data: &[u8], start: usize, end: usize) -> bool {
+    let f = match text(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hrp = b"irohac1";
+    if f.end - f.start != 60 || !same(&data, f.start, f.start + 7, &hrp, 0, 7) {
+        return false;
+    }
+    // The HRP expansion of `irohac`: high bits (3 for lowercase), 0, low bits.
+    let mut chk: u32 = 1;
+    let mut i: usize = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        chk = polymod_step(chk, (hrp[i] >> 5) as u32);
+        i += 1;
+    }
+    chk = polymod_step(chk, 0);
+    i = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        chk = polymod_step(chk, (hrp[i] & 31) as u32);
+        i += 1;
+    }
+    let mut first: u32 = 0;
+    let mut second: u32 = 0;
+    i = 7;
+    while i < 60
+        decreases 60 - i
+    {
+        let v = match digit(data[f.start + i]) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if i == 7 {
+            first = v;
+        } else if i == 8 {
+            second = v;
+        }
+        chk = polymod_step(chk, v);
+        i += 1;
+    }
+    // Version byte 1: the first eight payload bits are 00000 001xx.
+    (chk == 1 || chk == 0x2bc830a3) && first == 0 && second >> 2 == 1
+}
+
+// --- ContractAlias --------------------------------------------------------------
+
+fn segment(data: &[u8], a: usize, b: usize) -> bool {
+    if a >= b || b > data.len() || b - a > 255 {
+        return false;
+    }
+    let mut i = a;
+    while i < b
+        decreases b - i
+    {
+        if data[i] == 58 {
+            return false;
+        }
+        i += 1;
+    }
+    state_path::valid(&data, a, b)
+}
+
+pub fn alias(data: &[u8], start: usize, end: usize) -> bool {
+    let f = match text(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut sep = f.end;
+    let mut i = f.start;
+    while i + 1 < f.end && sep == f.end
+        decreases f.end - i
+    {
+        if data[i] == 58 && data[i + 1] == 58 {
+            sep = i;
+        }
+        i += 1;
+    }
+    if sep == f.end {
+        return false;
+    }
+    let right = sep + 2;
+    let mut dots: usize = 0;
+    let mut dot = f.end;
+    i = right;
+    while i < f.end
+        decreases f.end - i
+    {
+        if data[i] == 64 {
+            return false;
+        }
+        if data[i] == 46 {
+            dots += 1;
+            dot = i;
+        }
+        i += 1;
+    }
+    if dots > 1 || !segment(&data, f.start, sep) {
+        return false;
+    }
+    if dots == 1 {
+        segment(&data, right, dot) && segment(&data, dot + 1, f.end)
+    } else {
+        segment(&data, right, f.end)
+    }
+}
+
+// --- EntrypointValueTypeV1 ------------------------------------------------------
+
+pub fn identifier(data: &[u8], a: usize, b: usize) -> bool {
+    if a >= b || b > data.len() {
+        return false;
+    }
+    if !(alpha(data[a]) || data[a] == 95) {
+        return false;
+    }
+    let mut i = a + 1;
+    while i < b
+        decreases b - i
+    {
+        if !(alnum(data[i]) || data[i] == 95) {
+            return false;
+        }
+        i += 1;
+    }
+    let words = KEYWORDS;
+    !listed(&data, a, b, &words)
+}
+
+fn declaration(data: &[u8], a: usize, b: usize) -> bool {
+    let link = LINK;
+    let reserved = RESERVED;
+    identifier(&data, a, b)
+        && !(b - a >= 16 && same(&data, a, a + 16, &link, 0, 16))
+        && !listed(&data, a, b, &reserved)
+}
+
+fn component(data: &[u8], a: usize, b: usize) -> bool {
+    if a >= b || b > data.len() {
+        return false;
+    }
+    if !(alnum(data[a]) || data[a] == 95) {
+        return false;
+    }
+    let mut i = a + 1;
+    while i < b
+        decreases b - i
+    {
+        let c = data[i];
+        if !(alnum(c) || c == 95 || c == 46 || c == 45) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Rust is_canonical_kotodama_package_identity; the caller has excluded the link marker.
+fn package(data: &[u8], a: usize, b: usize) -> bool {
+    if a >= b || b > data.len() || b - a > 1024 {
+        return false;
+    }
+    let mut at_sign = b;
+    let mut i = a;
+    while i < b
+        decreases b - i
+    {
+        if data[i] == 64 {
+            if at_sign != b {
+                return false;
+            }
+            at_sign = i;
+        }
+        i += 1;
+    }
+    if at_sign != b && !component(&data, at_sign + 1, b) {
+        return false;
+    }
+    let mut part = a;
+    i = a;
+    while i < at_sign
+        decreases at_sign - i
+    {
+        if data[i] == 47 {
+            if !component(&data, part, i) {
+                return false;
+            }
+            part = i + 1;
+        }
+        i += 1;
+    }
+    component(&data, part, at_sign)
+}
+
+pub fn struct_name(data: &[u8], a: usize, b: usize) -> bool {
+    if a > b || b > data.len() || b - a > 1024 {
+        return false;
+    }
+    let link = LINK;
+    if contains(&data, a, b, &link) {
+        return false;
+    }
+    // Split at every `::`, left to right without overlap, as str::split does.
+    let mut starts = [0usize; 5];
+    let mut ends = [0usize; 5];
+    let mut parts: usize = 0;
+    let mut part = a;
+    let mut i = a;
+    while i < b
+        decreases b - i
+    {
+        if i + 1 < b && data[i] == 58 && data[i + 1] == 58 {
+            if parts >= 4 {
+                return false;
+            }
+            starts[parts] = part;
+            ends[parts] = i;
+            parts += 1;
+            part = i + 2;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    starts[parts] = part;
+    ends[parts] = b;
+    parts += 1;
+    if parts == 2 {
+        let kotodama = b"kotodama";
+        return !same(&data, starts[0], ends[0], &kotodama, 0, 8)
+            && declaration(&data, starts[0], ends[0])
+            && declaration(&data, starts[1], ends[1]);
+    }
+    if parts == 3 {
+        return package(&data, starts[0], ends[0])
+            && declaration(&data, starts[1], ends[1])
+            && declaration(&data, starts[2], ends[2]);
+    }
+    if parts == 4 {
+        let local = b"local";
+        if !same(&data, starts[0], ends[0], &local, 0, 5) || ends[1] - starts[1] != 64 {
+            return false;
+        }
+        let mut k = starts[1];
+        while k < ends[1]
+            decreases ends[1] - k
+        {
+            let c = data[k];
+            if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+                return false;
+            }
+            k += 1;
+        }
+        return declaration(&data, starts[2], ends[2]) && declaration(&data, starts[3], ends[3]);
+    }
+    false
+}
+
+// The Struct node payload [len][[len][name]][len][fields]: the field count, or None.
+fn struct_node(data: &[u8], a: usize, b: usize) -> Option<usize> {
+    let outer = match text(&data, a, b) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name_field = match next(&data, outer.start, outer.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name = match text(&data, name_field.start, name_field.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !struct_name(&data, name.start, name.end) {
+        return None;
+    }
+    let fields = match text(&data, name_field.end, outer.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let c = match payload::read_word(&data, fields.start, fields.end, 8) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if c.value > MAX_NODES as u64 {
+        return None;
+    }
+    let n = c.value as usize;
+    let mut starts = [0usize; 256];
+    let mut ends = [0usize; 256];
+    let mut at = c.next;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let f = match next(&data, at, fields.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let s = match text(&data, f.start, f.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !identifier(&data, s.start, s.end) {
+            return None;
+        }
+        let mut j: usize = 0;
+        while j < i
+            decreases i - j
+        {
+            if same(&data, starts[j], ends[j], &data, s.start, s.end) {
+                return None;
+            }
+            j += 1;
+        }
+        starts[i] = s.start;
+        ends[i] = s.end;
+        at = f.end;
+        i += 1;
+    }
+    if at != fields.end { None } else { Some(n) }
+}
+
+// The children of one node in data[a..b] (tag and payload), or None when refused.
+fn node_children(data: &[u8], a: usize, b: usize) -> Option<usize> {
+    let tag = match payload::read_word(&data, a, b, 4) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    let body = tag.next;
+    if tag.value == 0 {
+        return struct_node(&data, body, b);
+    }
+    if tag.value == 1 {
+        let f = match text(&data, body, b) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let arity = match payload::read_word(&data, f.start, f.end, 2) {
+            Some(w) => w.value as usize,
+            None => {
+                return None;
+            }
+        };
+        return if arity < 2 { None } else { Some(arity) };
+    }
+    if tag.value == 2 {
+        return Some(1);
+    }
+    if tag.value == 3 {
+        return Some(2);
+    }
+    if tag.value == 4 {
+        let outer = match text(&data, body, b) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let f = match text(&data, outer.start, outer.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if f.end - f.start != 1 || data[f.start] < 1 || data[f.start] > 64 {
+            return None;
+        }
+        return Some(1);
+    }
+    if tag.value == 5 || tag.value == 6 {
+        return Some(0);
+    }
+    // Error, StateCursor and Enum: descriptor rules not ported.
+    None
+}
+
+pub fn entrypoint_type(data: &[u8], start: usize, end: usize) -> bool {
+    let nodes = match text(&data, start, end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let c = match payload::read_word(&data, nodes.start, nodes.end, 8) {
+        Some(w) => w,
+        None => {
+            return false;
+        }
+    };
+    if c.value < 1 || c.value > MAX_NODES as u64 {
+        return false;
+    }
+    let count = c.value as usize;
+    // Remaining children of each open ancestor; a node opens at most one frame.
+    let mut stack = [0usize; 256];
+    let mut top: usize = 0;
+    let mut at = c.next;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        while top > 0 && stack[top - 1] == 0
+            decreases top
+        {
+            top -= 1;
+        }
+        if i > 0 {
+            if top == 0 {
+                return false;
+            }
+            stack[top - 1] -= 1;
+        }
+        let element = match next(&data, at, nodes.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let children = match node_children(&data, element.start, element.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if children > 0 {
+            if top >= 256 {
+                return false;
+            }
+            stack[top] = children;
+            top += 1;
+        }
+        at = element.end;
+        i += 1;
+    }
+    while top > 0 && stack[top - 1] == 0
+        decreases top
+    {
+        top -= 1;
+    }
+    top == 0 && at == nodes.end
+}
+
+#[test]
+fn identifiers_follow_the_kotodama_lexicon() {
+    let ok = b"amount_1";
+    let keyword = b"struct";
+    let forbidden = b"Amount";
+    let digit_first = b"1a";
+    let a = identifier(&ok, 0, ok.len());
+    let b = identifier(&keyword, 0, keyword.len());
+    let c = identifier(&forbidden, 0, forbidden.len());
+    let d = identifier(&digit_first, 0, digit_first.len());
+    assert a && !b && !c && !d;
+}
+
+#[test]
+fn struct_names_need_an_owner_and_refuse_reserved_spellings() {
+    let unit = b"Main::Receipt";
+    let bare = b"Receipt";
+    let reserved_owner = b"kotodama::Receipt";
+    let reserved_decl = b"Main::AccountView";
+    let package_form = b"std/math@1.0.0::Main::Receipt";
+    let bad_package = b"a@@1::Main::Receipt";
+    let local_form = b"local::0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef::Main::Receipt";
+    let link = b"Main::__kotodama_link_x";
+    let five = b"a::b::c::d::e";
+    let r1 = struct_name(&unit, 0, unit.len());
+    let r2 = struct_name(&bare, 0, bare.len());
+    let r3 = struct_name(&reserved_owner, 0, reserved_owner.len());
+    let r4 = struct_name(&reserved_decl, 0, reserved_decl.len());
+    let r5 = struct_name(&package_form, 0, package_form.len());
+    let r6 = struct_name(&bad_package, 0, bad_package.len());
+    let r7 = struct_name(&local_form, 0, local_form.len());
+    let r8 = struct_name(&link, 0, link.len());
+    let r9 = struct_name(&five, 0, five.len());
+    assert r1 && !r2 && !r3 && !r4 && r5 && !r6 && r7 && !r8 && !r9;
+}
+
+#[test]
+fn entrypoint_types_form_one_tree() {
+    // [len 13][u64 1][len 4][Unit]: the deployed fixture's return type.
+    let unit = [13u8, 1, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0];
+    // Option with no child, and Unit followed by a stray second root.
+    let open = [13u8, 1, 0, 0, 0, 0, 0, 0, 0, 4, 2, 0, 0, 0];
+    let two = [18u8, 2, 0, 0, 0, 0, 0, 0, 0, 4, 6, 0, 0, 0, 4, 6, 0, 0, 0];
+    // Option(Unit) and an Error node.
+    let option = [18u8, 2, 0, 0, 0, 0, 0, 0, 0, 4, 2, 0, 0, 0, 4, 6, 0, 0, 0];
+    let error = [13u8, 1, 0, 0, 0, 0, 0, 0, 0, 4, 7, 0, 0, 0];
+    let a = entrypoint_type(&unit, 0, unit.len());
+    let b = entrypoint_type(&open, 0, open.len());
+    let c = entrypoint_type(&two, 0, two.len());
+    let d = entrypoint_type(&option, 0, option.len());
+    let e = entrypoint_type(&error, 0, error.len());
+    assert a && !b && !c && d && !e;
+}
+
+#[test]
+fn contract_addresses_and_aliases() {
+    let address_value = b"<irohac1qyqqqqqqqqqqqqqjts32yvq0twx30yral65g97ktkjtr93g9nrcnv";
+    let mut flipped = [0u8; 61];
+    let mut i: usize = 0;
+    while i < 61
+        decreases 61 - i
+    {
+        flipped[i] = address_value[i];
+        i += 1;
+    }
+    flipped[60] = 113;
+    let a = address(&address_value, 0, address_value.len());
+    let b = address(&flipped, 0, flipped.len());
+    let alias_ok = b"\x0fcounter::uni.ds";
+    let alias_two_dots = b"\x0fcounter::u.n.d";
+    let alias_colon = b"\x0fcount:r::uni.d";
+    let c = alias(&alias_ok, 0, alias_ok.len());
+    let d = alias(&alias_two_dots, 0, alias_two_dots.len());
+    let e = alias(&alias_colon, 0, alias_colon.len());
+    assert a && !b && c && !d && !e;
+}

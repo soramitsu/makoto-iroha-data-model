@@ -182,6 +182,86 @@ pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool {
     actual == expected
 }
 
+pub fn root(entries: &Entries) -> Option<[u8; 32]> {
+    if entries.failed
+        || entries.part != Part::ItemLength
+        || entries.used != 0
+        || entries.count != 0 {
+        return None;
+    }
+    iroha_merkle::root(&entries.tree)
+}
+
+fn field(data: &[u8], at: usize, end: usize) -> Option<payload::Span> {
+    payload::read_field(&data, at, end, Layout::Compact)
+}
+
+pub fn typed(data: &[u8], start: usize, end: usize) -> bool {
+    if start > end || end > data.len() {
+        return false;
+    }
+    let c = match payload::read_word(&data, start, end, 8) {
+        Some(w) => w,
+        None => {
+            return false;
+        }
+    };
+    let count = c.value;
+    let mut at = c.next;
+    let mut i: u64 = 0;
+    while i < count
+        decreases count - i
+    {
+        // [len][u32 tag][len][[len 138][signature][len][payload][len 1][option tag]]
+        let item = match field(&data, at, end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if item.end - item.start < 4 {
+            return false;
+        }
+        let envelope = match field(&data, item.start + 4, item.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let signature = match field(&data, envelope.start, envelope.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let body = match field(&data, signature.end, envelope.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if envelope.end != item.end || !schema_table::payload(&data, body.start, body.end) {
+            return false;
+        }
+        at = item.end;
+        i += 1;
+    }
+    at == end
+}
+
+#[test]
+fn typed_sequences_need_exact_framing() {
+    let empty = [0u8, 0, 0, 0, 0, 0, 0, 0];
+    let trailing = [0u8, 0, 0, 0, 0, 0, 0, 0, 1];
+    let short_item = [1u8, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0];
+    let undecodable = [1u8, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 5, 1, 0, 1, 0, 1, 0];
+    let a = typed(&empty, 0, empty.len());
+    let b = typed(&trailing, 0, trailing.len());
+    let c = typed(&short_item, 0, short_item.len());
+    let d = typed(&undecodable, 0, undecodable.len());
+    assert a && !b && !c && !d;
+}
+
 #[test]
 fn empty_and_partial_counts() {
     let mut entries = start(Deployment { genesis: true, network: [0u8; 32] });
