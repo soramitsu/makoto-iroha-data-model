@@ -135,7 +135,8 @@ pub const CODE_MANAGEMENT_DENIED: u8 = 166;
 /// NP "AMX debit approval requires a direct owner-issued account permission".
 pub const AMX_APPROVAL_INDIRECT: u8 = 167;
 /// NP: the exact deserialize text of a `CanTransferAsset` permission whose
-/// payload is Json("null").
+/// payload the Initial executor refuses, in a role amendment or a direct grant
+/// or revocation (iroha_core grant_history::transfer_payload_text).
 pub const TRANSFER_PERMISSION_PAYLOAD: u8 = 169;
 /// A contract invocation that ran out of gas (IvmFault OutOfGas).
 pub const CALL_OUT_OF_GAS: u8 = 180;
