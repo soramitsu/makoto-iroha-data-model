@@ -84,3 +84,13 @@ fn the_contract_refusals_do_not_reuse_the_lifecycle_codes() {
     assert RESOURCE_REMOVAL_DENIED == 186 && DOMAIN_MISSING == 187;
     assert ARTIFACT_REFUSED != RESOURCE_REMOVAL_DENIED && CODE_CAP_EXCEEDED != DOMAIN_MISSING;
 }
+
+#[test]
+fn the_named_codes_leave_the_issuer_refusals_free() {
+    let codes = all();
+    // OVERDRAWN and APPLIED lie below the range, every other code above it.
+    assert codes[0] == OVERDRAWN && codes[1] == APPLIED;
+    assert codes[1] < ISSUER_REFUSAL_FIRST && codes[2] > ISSUER_REFUSAL_LAST;
+    // One value per account of a ledger of at most 128 accounts.
+    assert ISSUER_REFUSAL_LAST - ISSUER_REFUSAL_FIRST == 127;
+}
