@@ -59,7 +59,7 @@ fn subject(
             if found != None {
                 return None;
             }
-            found = Some((i + 2) as u8);
+            found = Some(decision_code::ISSUER_REFUSAL_FIRST + i as u8);
         }
         i += 1;
     }
@@ -97,7 +97,7 @@ pub fn classify(
         Some(inner) => {
             // A unit variant carries only its exact four-byte tag under the compact layout.
             return if compact_record::word(&wire, inner, 4) == Some(1u64) {
-                Some(0u8)
+                Some(decision_code::OVERDRAWN)
             } else {
                 None
             };
@@ -121,11 +121,11 @@ pub fn classify(
     }
     let custody = b"insufficient fee custody balance";
     if text.end - text.start == custody.len() && prefix(&wire, text.start, text.end, &custody) {
-        return Some(130u8);
+        return Some(decision_code::FEE_CUSTODY_SHORT);
     }
     let zero_mint = b"asset mint amount must be non-zero";
     if text.end - text.start == zero_mint.len() && prefix(&wire, text.start, text.end, &zero_mint) {
-        return Some(131u8);
+        return Some(decision_code::MINT_ZERO);
     }
     if chain > 65535 {
         return None;
@@ -201,5 +201,26 @@ fn fee_custody_shortfall_matches_the_exact_certified_rust_invariant() {
     let expected = classify(&reason, span, [0u8; 16], 65536, &keys, 0);
     reason[reason.len() - 1] ^= 1;
     let other = classify(&reason, span, [0u8; 16], 753, &keys, 0);
-    assert expected == Some(130u8) && other == None;
+    assert expected == Some(decision_code::FEE_CUSTODY_SHORT) && other == None;
+}
+
+#[test]
+fn zero_mint_matches_the_exact_certified_rust_invariant_under_the_executor_code() {
+    // Rust's committed rejection of a zero mint of the selected asset
+    // (mint-budget chain, height 2, transaction 0).
+    let mut reason = b"\x02\x00\x00\x00-\x02\x00\x00\x00(\x0a\x00\x00\x00#\"asset mint amount must be non-zero";
+    let span = Span { start: 0, end: reason.len() };
+    let keys = b"";
+    let expected = classify(&reason, span, [0u8; 16], 753, &keys, 0);
+    reason[reason.len() - 1] ^= 1;
+    let other = classify(&reason, span, [0u8; 16], 753, &keys, 0);
+    let short = classify(
+        &reason,
+        Span { start: 0, end: reason.len() - 1 },
+        [0u8; 16],
+        753,
+        &keys,
+        0,
+    );
+    assert expected == Some(decision_code::MINT_ZERO) && other == None && short == None;
 }

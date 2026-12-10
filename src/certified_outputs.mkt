@@ -480,7 +480,8 @@ fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> bool {
 
 // Bind supply-specific rejections to their actual signed input before publishing any verdicts.
 fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys: &[u8]) -> bool {
-    if code != 131 && (code != 130 || scope.fees.asset == scope.definition) {
+    if code != decision_code::MINT_ZERO
+        && (code != decision_code::FEE_CUSTODY_SHORT || scope.fees.asset == scope.definition) {
         return true;
     }
     let wrapped = match transfer_input::envelope(&data, entry) {
@@ -511,14 +512,16 @@ fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys:
                 if op.asset.definition == scope.definition {
                     // The native executor also accepts a definition owner or authorized delegate.
                     // The caller authenticates that authority against the preceding World.
-                    if code == 130
+                    if code == decision_code::FEE_CUSTODY_SHORT
                         && op.kind == Kind::Burn
                         && (op.asset.holder == batch.authority
                             || (selected(&keys, scope.accounts, op.asset.holder)
                                 && selected(&keys, scope.accounts, batch.authority))) {
                         found = true;
                     }
-                    if code == 131 && op.kind == Kind::Mint && op.amount == quantity::zero() {
+                    if code == decision_code::MINT_ZERO
+                        && op.kind == Kind::Mint
+                        && op.amount == quantity::zero() {
                         found = true;
                     }
                 }
@@ -751,11 +754,13 @@ fn foreign_asset_custody_and_zero_mint_require_the_original_signed_instruction()
     };
     let data = b"";
     let entry = Span { start: 0, end: 0 };
-    let burn = supply_reason(130, scope, &data, entry, &data);
-    let mint = supply_reason(131, scope, &data, entry, &data);
+    let burn = supply_reason(decision_code::FEE_CUSTODY_SHORT, scope, &data, entry, &data);
+    let mint = supply_reason(decision_code::MINT_ZERO, scope, &data, entry, &data);
+    // The registry's 131 is an account repetition, which is not a supply reason.
+    let repeated = supply_reason(decision_code::ACCOUNT_REPEATED, scope, &data, entry, &data);
     scope.fees.asset = scope.definition;
-    let settlement = supply_reason(130, scope, &data, entry, &data);
-    assert !burn && !mint && settlement;
+    let settlement = supply_reason(decision_code::FEE_CUSTODY_SHORT, scope, &data, entry, &data);
+    assert !burn && !mint && repeated && settlement;
 }
 
 #[test]

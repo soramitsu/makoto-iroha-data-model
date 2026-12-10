@@ -40,10 +40,11 @@ pub struct TransferScope {
 
 /// Additionally validate each certified direct fee burn against the corresponding signed
 /// P2P transfer, its fee cap, canonical payload length, instruction count and native gas.
-/// The output is 1 for an applied transfer, 0 for insufficient quantity, and 2 plus
-/// the selected account index for an explicit issuer binding refusal, or 130 for the
-/// fee-custody shortfall on fee settlement or a signed selected-asset burn, and 131 for a
-/// zero mint of the selected asset. A delegated burn requires both the signing and holding
+/// The output is the executor's decision code (decision_code): APPLIED for an applied
+/// transfer, OVERDRAWN for insufficient quantity, ISSUER_REFUSAL_FIRST plus the selected
+/// account index for an explicit issuer binding refusal, FEE_CUSTODY_SHORT for the
+/// fee-custody shortfall on fee settlement or a signed selected-asset burn, and MINT_ZERO
+/// for a zero mint of the selected asset. A delegated burn requires both the signing and holding
 /// accounts in the selected scope. The caller separately proves the signer's permission
 /// and the implicated holding against the preceding State. Other reasons fail.
 pub fn verify_transfer_receipts(

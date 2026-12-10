@@ -51,12 +51,13 @@ def main():
         issuer = (HERE / "issuer.bin").read_bytes()
         overdraft = (HERE / "overdraft.bin").read_bytes()
         custody = (HERE / "fee-custody.bin").read_bytes()
-        for reason in (issuer, custody):
+        zero_mint = (HERE / "zero-mint.bin").read_bytes()
+        for reason in (issuer, custody, zero_mint):
             for i in range(len(reason)):
                 changed = bytearray(reason)
                 changed[i] ^= 1
                 cases.append((255, changed, asset, chain, keys))
-        for reason in (issuer, overdraft, custody):
+        for reason in (issuer, overdraft, custody, zero_mint):
             for n in range(len(reason)):
                 cases.append((255, reason[:n], asset, chain, keys))
             cases.append((255, reason + b"\x00", asset, chain, keys))

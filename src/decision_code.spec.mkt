@@ -18,11 +18,13 @@
 ///
 /// The certified-receipt classification of selected-asset transfers
 /// (transfer_rejection::classify, certified_outputs::verify_transfer_receipts)
-/// is a separate code space that predates this registry: 0, 1, 2 plus a subject
-/// index and 130 mean what they mean here, but its 131 is the zero mint, which
-/// the executor decides as MINT_ZERO (145), and transfer_effects::checked_block
-/// compares the two directly. It is left as it is until a Rust capture covers a
-/// zero mint on that path.
+/// returns these codes too: OVERDRAWN, APPLIED, ISSUER_REFUSAL_FIRST plus a
+/// subject index, FEE_CUSTODY_SHORT and MINT_ZERO, because
+/// transfer_effects::checked_block compares each certified receipt with the
+/// executor's verdict directly. It used its own 131 for the zero mint until the
+/// executor moved to MINT_ZERO, after which a block that Rust commits with a zero
+/// mint of the selected asset (InvariantViolation "asset mint amount must be
+/// non-zero") stopped the observer.
 ///
 /// Rust's differential examples print their own labels for these outcomes
 /// (crates/iroha_core/examples/makoto_certified_world_execution.rs and

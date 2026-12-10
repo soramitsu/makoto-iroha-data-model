@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let issuer = include_bytes!("issuer.bin");
     let overdraft = include_bytes!("overdraft.bin");
     let custody = include_bytes!("fee-custody.bin");
+    let zero_mint = include_bytes!("zero-mint.bin");
     let Baseline::Validation(ValidationFail::InstructionFailed(Instruction::InvariantViolation(
         message,
     ))) = norito::codec::decode_bare_with_layout(issuer, WireLayout::Compact)?
@@ -32,8 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             130,
             Instruction::InvariantViolation("insufficient fee custody balance".into()),
         ),
+        // The executor's MINT_ZERO: the receipt compares with its verdict directly.
         (
-            131,
+            145,
             Instruction::InvariantViolation("asset mint amount must be non-zero".into()),
         ),
         (
@@ -72,6 +74,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if expected == 130 {
             assert_eq!(ordinary.as_slice(), custody);
             assert_eq!(c10.as_slice(), custody);
+        }
+        if expected == 145 {
+            assert_eq!(ordinary.as_slice(), zero_mint);
+            assert_eq!(c10.as_slice(), zero_mint);
         }
         emit(expected, ordinary);
         emit(expected, c10);
