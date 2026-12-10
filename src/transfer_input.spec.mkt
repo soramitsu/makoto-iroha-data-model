@@ -113,7 +113,10 @@ pub fn no_fault() -> CallFault;
 /// complete fault, including nested numeric or pointer detail, goes on wire.
 pub fn invocation_verdict(fault: CallFault) -> Option<u8>
     ensures match result {
-        Some(v) => v == 1 || v == 180 || v == 182 || v == 183,
+        Some(v) => v == decision_code::APPLIED
+            || v == decision_code::CALL_OUT_OF_GAS
+            || v == decision_code::CALL_PERMISSION_DENIED
+            || v == decision_code::CALL_TRAPPED,
         None => true,
     };
 
@@ -121,7 +124,11 @@ pub fn invocation_verdict(fault: CallFault) -> Option<u8>
 /// Native instruction streams still need their ordinary execution.
 pub fn measured_verdict(batch: Batch) -> Option<u8>
     ensures match result {
-        Some(v) => v == 1 || v == 180 || v == 181 || v == 182 || v == 183,
+        Some(v) => v == decision_code::APPLIED
+            || v == decision_code::CALL_OUT_OF_GAS
+            || v == decision_code::DEPLOYMENT_ALIAS_DENIED
+            || v == decision_code::CALL_PERMISSION_DENIED
+            || v == decision_code::CALL_TRAPPED,
         None => true,
     };
 /// The measured verdict, except that a deployment Rust refused when it

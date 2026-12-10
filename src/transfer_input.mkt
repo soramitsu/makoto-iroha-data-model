@@ -1115,24 +1115,32 @@ pub fn invocation_verdict(fault: CallFault) -> Option<u8> {
         return None;
     }
     if fault.kind == Trap::Numeric {
-        return if fault.detail >= 1 && fault.detail <= 13 { Some(183u8) } else { None };
+        return if fault.detail >= 1 && fault.detail <= 13 {
+            Some(decision_code::CALL_TRAPPED)
+        } else {
+            None
+        };
     }
     if fault.kind == Trap::Pointer {
-        return if fault.detail >= 1 && fault.detail <= 11 { Some(183u8) } else { None };
+        return if fault.detail >= 1 && fault.detail <= 11 {
+            Some(decision_code::CALL_TRAPPED)
+        } else {
+            None
+        };
     }
     if fault.detail != 0 {
         return None;
     }
     if fault.kind == Trap::Clear {
-        return if fault == no_fault() { Some(1u8) } else { None };
+        return if fault == no_fault() { Some(decision_code::APPLIED) } else { None };
     }
     if fault.kind == Trap::OutOfGas {
-        return Some(180u8);
+        return Some(decision_code::CALL_OUT_OF_GAS);
     }
     if fault.kind == Trap::PermissionDenied {
-        return Some(182u8);
+        return Some(decision_code::CALL_PERMISSION_DENIED);
     }
-    Some(183u8)
+    Some(decision_code::CALL_TRAPPED)
 }
 
 pub fn measured_verdict(batch: Batch) -> Option<u8> {
@@ -1147,12 +1155,18 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
         || batch.fault.kind != Trap::Clear {
         return None;
     }
-    if batch.denied_alias.start < batch.denied_alias.end { Some(181u8) } else { Some(1u8) }
+    if batch.denied_alias.start < batch.denied_alias.end {
+        Some(decision_code::DEPLOYMENT_ALIAS_DENIED)
+    } else {
+        Some(decision_code::APPLIED)
+    }
 }
 
 pub fn settled_verdict(batch: Batch) -> Option<u8> {
     let verdict = measured_verdict(batch);
-    if verdict != Some(1u8) || batch.count != 3 || batch.refused.kind == RefusalKind::Clear {
+    if verdict != Some(decision_code::APPLIED)
+        || batch.count != 3
+        || batch.refused.kind == RefusalKind::Clear {
         verdict
     } else if batch.refused.kind == RefusalKind::CodeCap {
         Some(decision_code::CODE_CAP_EXCEEDED)
