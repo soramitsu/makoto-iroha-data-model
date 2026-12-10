@@ -197,6 +197,10 @@ pub fn open_measured(
             return None;
         }
     };
+    payload_batch(&data, body, measured)
+}
+
+pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) -> Option<Batch> {
     let mut r = reader(&data, body);
     let domain = field(&data, &mut r);
     let auth = field(&data, &mut r);
@@ -1111,24 +1115,32 @@ pub fn invocation_verdict(fault: CallFault) -> Option<u8> {
         return None;
     }
     if fault.kind == Trap::Numeric {
-        return if fault.detail >= 1 && fault.detail <= 13 { Some(183u8) } else { None };
+        return if fault.detail >= 1 && fault.detail <= 13 {
+            Some(decision_code::CALL_TRAPPED)
+        } else {
+            None
+        };
     }
     if fault.kind == Trap::Pointer {
-        return if fault.detail >= 1 && fault.detail <= 11 { Some(183u8) } else { None };
+        return if fault.detail >= 1 && fault.detail <= 11 {
+            Some(decision_code::CALL_TRAPPED)
+        } else {
+            None
+        };
     }
     if fault.detail != 0 {
         return None;
     }
     if fault.kind == Trap::Clear {
-        return if fault == no_fault() { Some(1u8) } else { None };
+        return if fault == no_fault() { Some(decision_code::APPLIED) } else { None };
     }
     if fault.kind == Trap::OutOfGas {
-        return Some(180u8);
+        return Some(decision_code::CALL_OUT_OF_GAS);
     }
     if fault.kind == Trap::PermissionDenied {
-        return Some(182u8);
+        return Some(decision_code::CALL_PERMISSION_DENIED);
     }
-    Some(183u8)
+    Some(decision_code::CALL_TRAPPED)
 }
 
 pub fn measured_verdict(batch: Batch) -> Option<u8> {
@@ -1143,17 +1155,23 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
         || batch.fault.kind != Trap::Clear {
         return None;
     }
-    if batch.denied_alias.start < batch.denied_alias.end { Some(181u8) } else { Some(1u8) }
+    if batch.denied_alias.start < batch.denied_alias.end {
+        Some(decision_code::DEPLOYMENT_ALIAS_DENIED)
+    } else {
+        Some(decision_code::APPLIED)
+    }
 }
 
 pub fn settled_verdict(batch: Batch) -> Option<u8> {
     let verdict = measured_verdict(batch);
-    if verdict != Some(1u8) || batch.count != 3 || batch.refused.kind == RefusalKind::Clear {
+    if verdict != Some(decision_code::APPLIED)
+        || batch.count != 3
+        || batch.refused.kind == RefusalKind::Clear {
         verdict
     } else if batch.refused.kind == RefusalKind::CodeCap {
-        Some(187u8)
+        Some(decision_code::CODE_CAP_EXCEEDED)
     } else {
-        Some(186u8)
+        Some(decision_code::ARTIFACT_REFUSED)
     }
 }
 
@@ -1286,4 +1304,37 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
     if head.additional.used <= 127 { 1 + head.additional.used } else { 0 }
+}
+
+#[test]
+fn a_refused_deployment_settles_under_its_registry_code() {
+    let mut batch = Batch {
+        contract_gas: deployment_gas(),
+        fault: no_fault(),
+        denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
+        authority: [0u8; 32],
+        count: 3,
+        payload_bytes: 560,
+        remaining: 0,
+        fee_asset: [0u8; 16],
+        fee_limit: quantity::zero(),
+        cursor: Span { start: 0, end: 0 },
+    };
+    let applied = settled_verdict(batch);
+    assert applied == Some(decision_code::APPLIED);
+    batch.refused.kind = RefusalKind::Hints;
+    let hints = settled_verdict(batch);
+    batch.refused.kind = RefusalKind::Cycles;
+    let cycles = settled_verdict(batch);
+    batch.refused.kind = RefusalKind::CodeCap;
+    let cap = settled_verdict(batch);
+    assert hints == Some(193u8) && cycles == Some(193u8) && cap == Some(194u8);
+    // The ledger's lifecycle refusals keep 186 and 187.
+    assert hints != Some(decision_code::RESOURCE_REMOVAL_DENIED);
+    assert cap != Some(decision_code::DOMAIN_MISSING);
+    // A missing alias grant is decided by the measurement, not the refusal.
+    batch.denied_alias = Span { start: 0, end: 1 };
+    let alias = settled_verdict(batch);
+    assert alias == Some(decision_code::DEPLOYMENT_ALIAS_DENIED);
 }

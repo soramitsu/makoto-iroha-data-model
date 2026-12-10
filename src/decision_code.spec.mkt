@@ -1,0 +1,182 @@
+/// The local decision codes of one transaction: the verdict that the peer's
+/// executor hands to iroha_core's ordinary_results::outcome, which writes
+/// Rust's committed result for it. A code never reaches the wire; it selects
+/// Rust's typed rejection (NP is Validation(NotPermitted(text)), IF is
+/// Validation(InstructionFailed(..))).
+///
+/// Every code of every stream is declared here, once, so that two streams that
+/// claim one value conflict on the same line in a merge instead of committing
+/// one stream's text for the other's rejection (186 and 187 were claimed by
+/// both the ledger and the contract streams in integration d8ab978). Add a new
+/// code here first, at an unused value, and add it to all() and so to the
+/// distinctness test. Callers name the codes; APPLIED (1) is also written
+/// literally as the success value.
+/// Values 2 to 129 are the issuer-policy refusals, ISSUER_REFUSAL_FIRST plus the
+/// index of the unbound subject (at most 128 accounts).
+/// Unused values: 168, 170 to 179, 192 and 195 to 255; 190 stays free while the
+/// Rust contract example prints it as a label (below).
+///
+/// The certified-receipt classification of selected-asset transfers
+/// (transfer_rejection::classify, certified_outputs::verify_transfer_receipts)
+/// is a separate code space that predates this registry: 0, 1, 2 plus a subject
+/// index and 130 mean what they mean here, but its 131 is the zero mint, which
+/// the executor decides as MINT_ZERO (145), and transfer_effects::checked_block
+/// compares the two directly. It is left as it is until a Rust capture covers a
+/// zero mint on that path.
+///
+/// Rust's differential examples print their own labels for these outcomes
+/// (crates/iroha_core/examples/makoto_certified_world_execution.rs and
+/// makoto_world_support). Those examples must print the numbers of this
+/// registry, and the ledger's (scalable-role-state) and the contract stream's
+/// (contract-fault-fixtures) example branches must agree on them before either
+/// lands. The ledger's example (843c6ab656) prints this registry's numbers.
+/// Until the contract example is renumbered, its labels differ from these codes
+/// and the contract checkers translate them by one table
+/// (tools/check_contract_state.py, RUST_CONTRACT_LABELS):
+/// - 186 is its label for an InvalidParameter(SmartContract) refusal, which is
+///   ARTIFACT_REFUSED. 187 is its label for any InvariantViolation; in the
+///   contract captures the only one at a deployment's first instruction is the
+///   code cap, CODE_CAP_EXCEEDED.
+/// - 184 is its label for the HostOutputItemsExceeded trap, which Makoto
+///   decides as CALL_TRAPPED (183); the ledger's 184 is ACCOUNT_ROLE_LIMIT.
+/// - 188, 189 and 191 are contract_artifact.rs labels for any other
+///   NotPermitted, InstructionFailed and rejection, and 190 is the
+///   contract_state.rs label for a refused output reservation. None of them
+///   is a Makoto decision code with that meaning: the peer refuses such blocks
+///   locally.
+
+/// Every instruction applied; Rust commits the transaction.
+pub const APPLIED: u8 = 1;
+/// IF Math(NotEnoughQuantity): an overdrawn existing transfer source.
+pub const OVERDRAWN: u8 = 0;
+/// IF InvariantViolation "insufficient fee custody balance": a transfer or
+/// burn rolled back because the authority cannot pay the fee.
+pub const FEE_CUSTODY_SHORT: u8 = 130;
+/// IF Repetition { Register, AccountId }: the account is already registered.
+pub const ACCOUNT_REPEATED: u8 = 131;
+/// NP "account registration cannot seed reserved native metadata".
+pub const ACCOUNT_RESERVED_METADATA: u8 = 132;
+/// NP "authority cannot modify this metadata".
+pub const METADATA_SET_DENIED: u8 = 133;
+/// IF InvariantViolation: the account metadata key `contract_deploy_nonce` is
+/// reserved for native contract deployment state.
+pub const METADATA_NATIVE_KEY: u8 = 134;
+/// NP "authority cannot remove this metadata".
+pub const METADATA_REMOVE_DENIED: u8 = 135;
+/// IF Find(MetadataKey): the removed key is absent.
+pub const METADATA_KEY_MISSING: u8 = 136;
+/// NP "Can't mint an asset without owning its definition or an exact mint
+/// permission".
+pub const MINT_DENIED: u8 = 137;
+/// NP "authority cannot burn this resource".
+pub const BURN_DENIED: u8 = 138;
+/// IF Repetition { Grant, Permission }: the permission is already granted.
+pub const PERMISSION_REPEATED: u8 = 139;
+/// IF Find(Permission): the revoked permission is not held.
+pub const PERMISSION_MISSING: u8 = 140;
+/// NP "authority cannot grant or revoke permission `<name>`".
+pub const PERMISSION_DENIED: u8 = 141;
+/// NP "Can't transfer asset: source asset owner must sign the transaction".
+pub const TRANSFER_FOREIGN: u8 = 142;
+/// IF InvariantViolation "asset transfer amount must be non-zero".
+pub const TRANSFER_ZERO: u8 = 143;
+/// IF Find(Asset): the transfer source holding does not exist.
+pub const TRANSFER_SOURCE_MISSING: u8 = 144;
+/// IF InvariantViolation "asset mint amount must be non-zero".
+pub const MINT_ZERO: u8 = 145;
+/// IF Mintability(MintUnmintable): a mint after the definition's mints ended.
+pub const MINT_EXHAUSTED: u8 = 146;
+/// IF Repetition { Grant, RoleId }: the account already holds the role.
+pub const ROLE_GRANT_REPEATED: u8 = 147;
+/// IF Find(Role): the role is not assigned, or not registered on removal.
+pub const ROLE_MISSING: u8 = 148;
+/// NP "authority cannot grant or revoke a role it does not hold".
+pub const ROLE_GRANT_NONMEMBER: u8 = 149;
+/// NP "authority cannot modify a role it does not hold".
+pub const ROLE_MODIFY_NONMEMBER: u8 = 150;
+/// NP "authority cannot grant or revoke role permission `<name>`".
+pub const ROLE_PERMISSION_DENIED: u8 = 151;
+/// IF Repetition { Register, RoleId }: the role already exists.
+pub const ROLE_REPEATED: u8 = 152;
+/// NP "Can't register role".
+pub const ROLE_REGISTER_DENIED: u8 = 153;
+/// NP "Can't unregister role".
+pub const ROLE_UNREGISTER_DENIED: u8 = 154;
+/// NP "reserved multisig role names may not be registered".
+pub const ROLE_RESERVED_NAME: u8 = 155;
+/// NP "Can't seed role with permission `<name>`", one code per permission
+/// family: CanModifyAccountMetadata.
+pub const SEED_ACCOUNT_METADATA: u8 = 156;
+/// IF Find(Account): a role's initial account, or the account that
+/// RemoveAccount names, does not exist.
+pub const ACCOUNT_MISSING: u8 = 157;
+/// NP "Can't seed role with permission `CanManageRoles`".
+pub const SEED_MANAGE_ROLES: u8 = 158;
+/// NP "Can't seed role with permission `CanTransferAsset`".
+pub const SEED_TRANSFER_ASSET: u8 = 159;
+/// NP "Can't seed role with permission `CanTransferAssetWithDefinition`".
+pub const SEED_TRANSFER_DEFINITION: u8 = 160;
+/// NP "Can't seed role with permission `CanMintAssetToAccount`".
+pub const SEED_MINT_TO_ACCOUNT: u8 = 161;
+/// NP "Can't seed role with permission `CanMintAssetWithDefinition`".
+pub const SEED_MINT_DEFINITION: u8 = 162;
+/// NP "Can't seed role with permission `CanBurnAsset`".
+pub const SEED_BURN_ASSET: u8 = 163;
+/// NP "Can't seed role with permission `CanBurnAssetWithDefinition`".
+pub const SEED_BURN_DEFINITION: u8 = 164;
+/// NP "CanGrantSmartContractCodeManagement is only granted or revoked in
+/// genesis".
+pub const CODE_MANAGEMENT_GENESIS_ONLY: u8 = 165;
+/// NP "granting or revoking CanManageSmartContractCode requires
+/// CanGrantSmartContractCodeManagement".
+pub const CODE_MANAGEMENT_DENIED: u8 = 166;
+/// NP "AMX debit approval requires a direct owner-issued account permission".
+pub const AMX_APPROVAL_INDIRECT: u8 = 167;
+/// NP: the exact deserialize text of a `CanTransferAsset` permission whose
+/// payload is Json("null").
+pub const TRANSFER_PERMISSION_PAYLOAD: u8 = 169;
+/// A contract invocation that ran out of gas (IvmFault OutOfGas).
+pub const CALL_OUT_OF_GAS: u8 = 180;
+/// IF InvariantViolation at the third deployment instruction: the authority
+/// lacks the alias grant for the contract alias.
+pub const DEPLOYMENT_ALIAS_DENIED: u8 = 181;
+/// A contract invocation trapped with IvmFault PermissionDenied.
+pub const CALL_PERMISSION_DENIED: u8 = 182;
+/// A contract invocation that trapped with any other typed IvmFault, including
+/// HostOutputItemsExceeded and HostOutputBytesExceeded.
+pub const CALL_TRAPPED: u8 = 183;
+/// IF InvariantViolation "account role limit exceeded" (the 65th role).
+pub const ACCOUNT_ROLE_LIMIT: u8 = 184;
+/// NP "raw domain registration is reserved for genesis; use EnsureAlias".
+pub const DOMAIN_REGISTRATION_GENESIS_ONLY: u8 = 185;
+/// NP "authority cannot remove this resource" (RemoveDomain, RemoveAccount).
+pub const RESOURCE_REMOVAL_DENIED: u8 = 186;
+/// IF Find(Domain): the removed domain does not exist.
+pub const DOMAIN_MISSING: u8 = 187;
+/// IF InvariantViolation "cannot unregister account <id>: it owns asset
+/// definition <def>; transfer ownership first".
+pub const ACCOUNT_OWNS_DEFINITION: u8 = 188;
+/// IF InvariantViolation "cannot unregister account <id>: it is the committed
+/// root fee sink in the original parameter cut".
+pub const ACCOUNT_IS_FEE_SINK: u8 = 189;
+/// IF InvariantViolation "role permission limit exceeded" (over 65,536 units).
+pub const ROLE_PERMISSION_LIMIT: u8 = 191;
+/// IF InvalidParameter(SmartContract(text)) at the first deployment
+/// instruction: RegisterSmartContractBytes refused the image in Rust's
+/// artifact verifier (the text is the verifier's error) or by the pipeline
+/// cycle ceiling ("`max_cycles` exceeds upper bound").
+pub const ARTIFACT_REFUSED: u8 = 193;
+/// IF InvariantViolation "code bytes exceed cap: {size} > {cap}" at the first
+/// deployment instruction (max_contract_code_bytes).
+pub const CODE_CAP_EXCEEDED: u8 = 194;
+
+/// The issuer-policy refusal of a transfer, mint or burn: ISSUER_REFUSAL_FIRST
+/// plus the index of the first subject account without an issuer binding (NP).
+/// The ordinary block result does not write these; only the selected-asset
+/// transfer path decides them.
+pub const ISSUER_REFUSAL_FIRST: u8 = 2;
+/// The issuer-policy refusal of the 128th account, the last one a ledger holds.
+pub const ISSUER_REFUSAL_LAST: u8 = 129;
+
+/// Every declared code, in ascending order.
+pub fn all() -> [u8; 54];

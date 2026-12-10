@@ -113,7 +113,10 @@ pub fn no_fault() -> CallFault;
 /// complete fault, including nested numeric or pointer detail, goes on wire.
 pub fn invocation_verdict(fault: CallFault) -> Option<u8>
     ensures match result {
-        Some(v) => v == 1 || v == 180 || v == 182 || v == 183,
+        Some(v) => v == decision_code::APPLIED
+            || v == decision_code::CALL_OUT_OF_GAS
+            || v == decision_code::CALL_PERMISSION_DENIED
+            || v == decision_code::CALL_TRAPPED,
         None => true,
     };
 
@@ -121,12 +124,17 @@ pub fn invocation_verdict(fault: CallFault) -> Option<u8>
 /// Native instruction streams still need their ordinary execution.
 pub fn measured_verdict(batch: Batch) -> Option<u8>
     ensures match result {
-        Some(v) => v == 1 || v == 180 || v == 181 || v == 182 || v == 183,
+        Some(v) => v == decision_code::APPLIED
+            || v == decision_code::CALL_OUT_OF_GAS
+            || v == decision_code::DEPLOYMENT_ALIAS_DENIED
+            || v == decision_code::CALL_PERMISSION_DENIED
+            || v == decision_code::CALL_TRAPPED,
         None => true,
     };
 /// The measured verdict, except that a deployment Rust refused when it
-/// registered the code (ArtifactRefusal) settles as 186, or 187 for CodeCap,
-/// instead of a completed 1.
+/// registered the code (ArtifactRefusal) settles as
+/// decision_code::ARTIFACT_REFUSED (193), or CODE_CAP_EXCEEDED (194) for
+/// CodeCap, instead of a completed 1.
 pub fn settled_verdict(batch: Batch) -> Option<u8>;
 
 /// The execution owner supplies this only after authenticating and running a call or
@@ -173,14 +181,14 @@ pub struct MeasuredCall {
 /// world.rs, register_smart_contract_bytes), in Rust's order: CodeCap when the
 /// code is longer than the custom parameter max_contract_code_bytes (default
 /// 16 MiB), committed as InvariantViolation "code bytes exceed cap: {size} >
-/// {cap}" (verdict 187); then the artifact verifier, of which Hints is the
+/// {cap}" (CODE_CAP_EXCEEDED); then the artifact verifier, of which Hints is the
 /// only decided case (ivm_artifact_admission policy,
 /// validate_entrypoint_access_claims: an entry whose complete access hints
 /// leave a reachable syscall uncovered, naming the lowest one); then Cycles
 /// when the header's max_cycles exceeds the pipeline's
 /// ivm_max_cycles_upper_bound, 1,000,000 by default (validate_cycle_ceiling_for),
 /// committed as InvalidParameter(SmartContract) "`max_cycles` exceeds upper
-/// bound". Hints and Cycles settle as verdict 186. Every refusal pays the gas
+/// bound". Hints and Cycles settle as ARTIFACT_REFUSED. Every refusal pays the gas
 /// of all three deployment instructions.
 pub enum RefusalKind {
     Clear,
@@ -218,6 +226,12 @@ pub fn open_measured(
     network: [u8; 32],
     measured: Option<MeasuredCall>,
 ) -> Option<Batch>;
+/// The second half of open_measured: read the batch of the payload body that
+/// transaction::authenticated_payload returned for the envelope. It does not
+/// check the signature or the typed payload again, so a caller passes only that
+/// authenticated span. Interpreter tests use it on Rust-certified originals,
+/// whose signature check exceeds the interpreter's step bound.
+pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) -> Option<Batch>;
 
 /// Exact ordered first registration. Coordinates are in the authenticated transaction.
 /// The executor must also establish alias authority, address derivation, manifest
