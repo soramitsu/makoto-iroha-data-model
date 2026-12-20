@@ -17,6 +17,7 @@ blake3 = { path = "../blake3" }
 bech32 = { path = "../bech32" }
 iroha_version = { path = "../iroha_version" }
 iroha_primitives = { path = "../iroha_primitives" }
+ivm_abi = { path = "../ivm_abi" }
 blake2 = { path = "../blake2" }
 norito = { path = "../norito" }
 hex = { path = "../hex" }

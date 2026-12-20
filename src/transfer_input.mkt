@@ -1,6 +1,8 @@
 use payload::Layout;
 use bech32_checksum::Variant;
 use sumeragi::VoteKind;
+use pointer_abi::Kind;
+use numeric_frame::NumericKind;
 
 use compact_record::Reader;
 use compact_record::reader;
@@ -419,8 +421,10 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
             return None;
         }
     };
-    // A 40-byte Compact header, 33-byte schema field and 16-byte atom vector.
-    if raw.end != choice.end || raw.end - raw.start != 89 {
+    // A Bool record is 89 bytes. The canonical Int record ranges from
+    // 179 through 246 bytes including the nested Compact length prefixes.
+    let size = raw.end - raw.start;
+    if raw.end != choice.end || (size != 89 && (size < 179 || size > 246)) {
         return None;
     }
     let name = b"iroha_data_model::smart_contract::entrypoint::EntrypointArgumentRecordV1";
@@ -442,6 +446,39 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
     let item = field(&data, &mut atoms);
     if !done(&atoms) || n != 1 {
         return None;
+    }
+    if size != 89 {
+        let pointer = match variant(&data, item, 2) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let bytes = match payload::read_bytes(&data, pointer.start, pointer.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if bytes.end != pointer.end {
+            return None;
+        }
+        let value = match pointer_abi::open_range(&data, bytes.start, bytes.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if value.kind != Kind::Int
+            || !numeric_frame::valid(
+                NumericKind::Integer,
+                &data,
+                value.start,
+                value.start + value.length,
+            ) {
+            return None;
+        }
+        return Some(raw);
     }
     let value = match variant(&data, item, 1) {
         Some(v) => v,
@@ -2041,4 +2078,19 @@ fn current_authority_and_witness_fee_basis() {
     data[342] ^= 1;
     let changed = projected_batch(&data, body, None, Some(witness));
     assert changed == None;
+}
+
+#[test]
+fn current_call_retains_the_complete_int_atom() {
+    // Pinned Rust Int identity, record for +1 from tools/c10/int_call.rs.
+    let original = b"01bc01b4000000000000004e525430000087eabd05a0dae4719e421ca815f34449008c00000000000000d3a39ad5e3b065470220ae4fc0067f743c9406dbb866f2e7130767754f36dfb43effcdb11eb9dcac723d6a010000000000000061020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a000500000000000000049f20de01e9e724000100000001492ea9bc5e9e70cf3d39ce3e3bb27f16eac65f9a2a5d5a98aba1aef1ff55a7bf";
+    let mut bytes = [0u8; 191];
+    let ok = hex::decode(&original, &mut bytes);
+    let whole = Span { start: 0, end: 191 };
+    let valid = current_arguments(&bytes, whole);
+    let cut = current_arguments(&bytes, Span { start: 0, end: 190 });
+    assert ok == None && valid == Some(Span { start: 11, end: 191 }) && cut == None;
+    bytes[190] ^= 2;
+    let bad = current_arguments(&bytes, whole);
+    assert bad == None;
 }

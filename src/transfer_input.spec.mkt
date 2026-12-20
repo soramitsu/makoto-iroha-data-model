@@ -93,7 +93,9 @@ pub struct CurrentCall {
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
 /// ContractCall with no attachments or metadata. Accept absent arguments
-/// or one canonical Compact Boolean atom under a 32-byte schema hash.
+/// or one canonical Compact Boolean or Int pointer atom under a 32-byte
+/// schema hash. For Int retain the whole TLV in its signed byte vector,
+/// authenticating both the envelope and the minimal signed Norito value.
 /// Require one positive authority-paid Nexus cap and a nonzero gas limit.
 /// The address is canonical Bech32m V1 in Universal. The selector is a
 /// Kotodama identifier of at most 63 bytes. The execution owner verifies the live
