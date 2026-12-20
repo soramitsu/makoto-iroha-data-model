@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use transfer_input::Trap;
 use transfer_input::FaultPosition;
 
@@ -46,6 +47,7 @@ fn word() -> Option<u64>
 }
 
 fn call_case(
+    deploy: bool,
     proposal: &[u8],
     b: usize,
     network: [u8; 32],
@@ -74,6 +76,21 @@ fn call_case(
     let used = word();
     let billed = word();
     let decision = read_byte();
+    let mut events = transfer_input::DeploymentEvents {
+        code: [0u8; 32],
+        account: [0u8; 32],
+        activation: [0u8; 32],
+        nonce: [0u8; 32],
+    };
+    if deploy {
+        let a = fill(&mut events.code, 32);
+        let b = fill(&mut events.account, 32);
+        let c = fill(&mut events.activation, 32);
+        let d = fill(&mut events.nonce, 32);
+        if !a || !b || !c || !d || cap != Some(0) {
+            return 2;
+        }
+    }
     let tail = read_byte();
     if !payer || !image || !target || tail != None {
         return 2;
@@ -93,7 +110,11 @@ fn call_case(
     } else if decision != Some(1u8) {
         return 2;
     }
-    let meter = transfer_input::measured_invocation(source, gas, fault);
+    let mut meter = transfer_input::measured_invocation(source, gas, fault);
+    if deploy {
+        meter.completion = Completion::Deployed;
+        meter.events = events;
+    }
     let mut actual = [0u8; 2048];
     let admitted = proposal_admission::measured_current(
         &proposal,
@@ -130,31 +151,61 @@ fn call_case(
             return 2;
         }
     };
-    let selected = match transfer_input::current_call(&proposal, envelope, network) {
-        Some(v) => v,
-        None => {
+    if deploy {
+        let batch = match transfer_input::open_current(&proposal, envelope, network) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let item = match transfer_input::deployment(&proposal, batch) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        if batch.authority != key
+            || item.address.end - item.address.start != 61
+            || item.hash.end - item.hash.start != 32 {
             return 2;
         }
-    };
-    if selected.code != code
-        || selected.source != source
-        || selected.authority != key
-        || Some(selected.gas) != cap
-        || Some(selected.payload_bytes) != billed
-        || selected.address.end - selected.address.start != 61
-        || selected.selector.end - selected.selector.start != 3 {
-        return 2;
-    }
-    let name = b"run";
-    i = 0;
-    while i < 61
-        decreases 61 - i
-    {
-        if proposal[selected.address.start + i] != address[i]
-            || (i < 3 && proposal[selected.selector.start + i] != name[i]) {
+        i = 0;
+        while i < 61
+            decreases 61 - i
+        {
+            if proposal[item.address.start + i] != address[i]
+                || (i < 32 && proposal[item.hash.start + i] != code[i]) {
+                return 2;
+            }
+            i += 1;
+        }
+    } else {
+        let selected = match transfer_input::current_call(&proposal, envelope, network) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        if selected.code != code
+            || selected.source != source
+            || selected.authority != key
+            || Some(selected.gas) != cap
+            || Some(selected.payload_bytes) != billed
+            || selected.address.end - selected.address.start != 61
+            || selected.selector.end - selected.selector.start != 3 {
             return 2;
         }
-        i += 1;
+        let name = b"run";
+        i = 0;
+        while i < 61
+            decreases 61 - i
+        {
+            if proposal[selected.address.start + i] != address[i]
+                || (i < 3 && proposal[selected.selector.start + i] != name[i]) {
+                return 2;
+            }
+            i += 1;
+        }
     }
     let paid = match transfer_input::open_measured_current(
         &proposal,
@@ -167,9 +218,10 @@ fn call_case(
             return 2;
         }
     };
+    let expected_items: usize = if deploy { 3 } else { 0 };
     if paid.authority != key
         || paid.contract_gas != gas
-        || paid.count != 0
+        || paid.count != expected_items
         || paid.remaining != 0
         || Some(paid.payload_bytes) != billed
         || paid.fault != fault
@@ -183,7 +235,10 @@ fn main() -> u8
     uses io
 {
     let profile = read_byte();
-    if profile != Some(0u8) && profile != Some(1u8) && profile != Some(2u8) {
+    if profile != Some(0u8)
+        && profile != Some(1u8)
+        && profile != Some(2u8)
+        && profile != Some(3u8) {
         return 2;
     }
     let mut network = [0u8; 32];
@@ -223,8 +278,11 @@ fn main() -> u8
     let original = fill(&mut params, p);
     let body = fill(&mut proposal, b);
     let hashes = fill(&mut expected, h);
-    if profile == Some(2u8) && net && original && body && hashes && h == 32 {
-        return call_case(&proposal, b, network, block, &params, p, &expected);
+    if profile == Some(2u8) || profile == Some(3u8) {
+        if !net || !original || !body || !hashes || h != 32 {
+            return 2;
+        }
+        return call_case(profile == Some(3u8), &proposal, b, network, block, &params, p, &expected);
     }
     let tail = read_byte();
     if !net || !original || !body || !hashes || tail != None {

@@ -18,9 +18,11 @@ Accepted cases cover a one-millisecond lifetime, exact expiry and two otherwise 
 
 To replay the arithmetic proof with the pinned Lean kernel, run `kamotsu --package libraries/iroha_data_model prove --item proposal_admission::in_window`. The postcondition compares the implemented elapsed-time test with the mathematical sum of the signature-bound creation time and lifetime.
 
-## Current deployed calls
+## Current deployment and calls
 
-The saved signed proposals exercise a no-argument `Sample.run` Kotoage on the Universal ledger. Rust core revision `a1fce15b31` executed them with the certified-world example at `431517d743`. At height two the genesis owner signed the compiler's Unit manifest and deployed the contract. At height three a cap of 1,000 paid for 36 gas. At height four the VM exhausted a cap of 35 while returning from the public entry. It consumed 28 gas and recorded an execution fault at byte offset 36. Both receipts bill 407 bytes and zero native instructions. The signed intent hash excludes the separate witness.
+The saved signed proposals exercise a no-argument `Sample.run` Kotoage on the Universal ledger. Rust core revision `a1fce15b31` executed them with the certified-world example at `431517d743`. At height two the genesis owner signed the compiler's Unit manifest and deployed the contract. Rust billed 2,591 bytes and three instructions. The registration costs 576 gas and the first Ed25519 authority record adds 143 gas. The resulting charge is 724 under this fee schedule.
+
+At height three a cap of 1,000 paid for 36 gas. At height four the VM exhausted a cap of 35 while returning from the public entry. It consumed 28 gas and recorded an execution fault at byte offset 36. Both invocation receipts bill 407 bytes and zero native instructions. The signed intent hash excludes the separate witness.
 
 Build this package and replay the recorded evidence from the node checkout.
 
@@ -30,6 +32,12 @@ dir=libraries/iroha_data_model/conformance/proposal_admission
 python3 -B "$dir/call_cases.py"
 ```
 
-To repeat the capture use the node's `tools/current_contract.patch` and `tools/check_current_contract.py` with a private copy of the Rust example. Pass its original height-two output directory containing `fresh-height-3` and `fresh-height-4` to `call_cases.py --capture DIR`. Add `--write-fixture` to save the evidence after a successful comparison.
+To repeat the capture use the node's `tools/current_contract.patch` and `tools/check_current_contract.py` with a private copy of the Rust example. Keep its original height-two output directory containing `fresh-height-3` and `fresh-height-4`. Build `deployment_limits.rs` against the same pinned Rust dependencies as the example. The helper takes the original H2 block and passes its signed transaction to Rust's `AcceptedTransaction` at the block time with limits of three and two instructions. Rust accepts three and refuses two. Replay the same two parameter snapshots in Makoto with the certified signed proposal.
 
-The comparison checks Rust's successful and paid out-of-gas decisions, their original receipts and both missing-parent refusals. It also rejects a mismatched network, source, excessive charge, historical profile and unmeasured call locally. The worker supplies the measured result after checking the registered image, active subject and permissions. The model verifies the signed source, declared gas and payment shape. It does not execute guest code or verify finality.
+```sh
+python3 -B "$dir/call_cases.py" --capture "$H2" --limits "$DEPLOYMENT_LIMITS"
+```
+
+Add `--write-fixture` to save the evidence after a successful comparison. The saved cases also include the complete original fee receipts, both call decisions and two Rust missing-parent refusals. Local controls cover mismatched network, source, excessive gas, incorrect profile, absent deployment events and omission of the controller write.
+
+The execution owner checks the image, World, event contents, authorization and fees before supplying the local measurement. The model checks its binding to the signed transaction, instruction and gas counts, event hash markers and payment shape. Guest execution and finality verification remain outside this comparison.

@@ -99,12 +99,17 @@ pub struct CurrentCall {
 /// execute_resolved_contract_invocation, account_id_commitment.md §5.
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
 
-/// None selects open_current. A measurement must name just this one
-/// invocation by its external payload hash. Require a clear completion or
-/// an execution OutOfGas at a word boundary in the signed code. Count zero
-/// native instructions and charge the measured work up to the signed cap,
-/// including work before a trap. Fee rates and the available balance are
-/// checked by the settlement owner. No registration or batch can enter here.
+/// None selects open_current. Bind a single measured operation to the
+/// signed external payload hash and a positive authority-paid Nexus limit.
+/// An invocation has zero native instructions, a signed gas cap and either
+/// a clear completion or a paid execution OutOfGas at a word boundary.
+/// A successful first deployment has exactly three consumed instructions
+/// under deployment(), a Universal address, a valid alias, no gas cap,
+/// current_deployment_gas() and four locally derived EventBox hashes with
+/// the Iroha hash marker. No partial deployment, refusal or batch of calls.
+/// The execution owner establishes the missing authority record, authenticates
+/// the image and these events against the World and checks permissions,
+/// the available payer balance and the fee schedule.
 pub fn open_measured_current(
     data: &[u8],
     envelope: Span,
@@ -330,6 +335,14 @@ pub struct DeploymentEvents {
 /// The two custom operations cost 128 each and registration of the manifest costs 320.
 pub fn deployment_gas() -> u64
     ensures result == 576u64;
+
+/// First direct deployment by an Ed25519 authority for which the opening
+/// World has no controller record. Charge the native instruction total
+/// plus the transaction-level write of the canonical 79-byte controller
+/// at 64 + 1 per byte (account_id_commitment.md §7.1, write 3, Rust
+/// gas.rs account_controller_record_gas). A protocol subject adds no write.
+pub fn current_deployment_gas() -> u64
+    ensures result == 719u64;
 
 /// A completed invocation emits no registration events. Its trap, if any,
 /// belongs to this authenticated source and uses the actual gas spent.

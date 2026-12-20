@@ -471,6 +471,9 @@ pub fn open_measured_current(
         }
         Some(v) => v,
     };
+    if meter.completion == Completion::Deployed {
+        return settle_deployment_current(&data, envelope, network, &meter);
+    }
     let call = match current_call(&data, envelope, network) {
         Some(v) => v,
         None => {
@@ -478,6 +481,60 @@ pub fn open_measured_current(
         }
     };
     settle_current(call, &meter)
+}
+
+fn deployment_measurement(meter: &MeasuredCall) -> bool {
+    meter.completion == Completion::Deployed
+        && payment_count(&meter) == 1
+        && meter.gas == current_deployment_gas()
+        && meter.fault == no_fault()
+        && meter.refusal == no_refusal()
+        && (meter.events.code[31] & 1) == 1
+        && (meter.events.account[31] & 1) == 1
+        && (meter.events.activation[31] & 1) == 1
+        && (meter.events.nonce[31] & 1) == 1
+}
+
+fn settle_deployment_current(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+    meter: &MeasuredCall,
+) -> Option<Batch> {
+    if !deployment_measurement(&meter) {
+        return None;
+    }
+    let signed = match current_input(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if transaction::external_hash(&data, signed.body) != Some(meter.source) {
+        return None;
+    }
+    let mut batch = match projected_batch(&data, signed.body, None, Some(signed.witness)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let item = match deployment(&data, batch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if batch.fee_limit == quantity::zero()
+        || !universal(&data, item.address)
+        || !contract_leaf::alias(&data, item.alias.start, item.alias.end)
+        || (data[item.hash.end - 1] & 1) == 0 {
+        return None;
+    }
+    batch.contract_gas = meter.gas;
+    batch.remaining = 0;
+    batch.cursor.start = batch.cursor.end;
+    Some(batch)
 }
 
 fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
@@ -1422,6 +1479,10 @@ fn definitions_require_the_uuid_version_and_variant() {
 pub fn deployment_gas() -> u64 {
     128 + 320 + 128
 }
+pub fn current_deployment_gas() -> u64 {
+    // First Ed25519 authority record, encoded as a 79-byte AccountController.
+    deployment_gas() + 64 + 79
+}
 fn same_original(data: &[u8], a: Span, b: Span) -> bool {
     if a.end > data.len()
         || b.end > data.len()
@@ -1590,6 +1651,14 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     if batch.count == 0 {
         return invocation_verdict(batch.fault);
     }
+    if batch.count == 3
+        && batch.contract_gas == current_deployment_gas()
+        && batch.fault == no_fault()
+        && batch.denied_alias.start == 0
+        && batch.denied_alias.end == 0
+        && batch.refused == no_refusal() {
+        return Some(decision_code::APPLIED);
+    }
     if batch.count != 3
         || batch.contract_gas != deployment_gas()
         || batch.fault.kind != Trap::Clear {
@@ -1744,6 +1813,41 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
     if head.additional.used <= 127 { 1 + head.additional.used } else { 0 }
+}
+
+#[test]
+fn a_current_first_deployment_requires_the_controller_write_and_four_events() {
+    let mut meter = measured_invocation([7u8; 32], 719, no_fault());
+    meter.completion = Completion::Deployed;
+    let missing = deployment_measurement(&meter);
+    assert !missing;
+    meter.events = DeploymentEvents {
+        code: [1u8; 32],
+        account: [3u8; 32],
+        activation: [5u8; 32],
+        nonce: [7u8; 32],
+    };
+    let complete = deployment_measurement(&meter);
+    assert complete;
+    meter.gas = deployment_gas();
+    let unrecorded = deployment_measurement(&meter);
+    assert !unrecorded;
+    meter.gas = current_deployment_gas();
+    meter.fault.kind = Trap::OutOfGas;
+    let failed = deployment_measurement(&meter);
+    assert !failed;
+    meter.fault = no_fault();
+    meter.completion = Completion::AliasDenied;
+    let denied = deployment_measurement(&meter);
+    assert !denied;
+    meter.completion = Completion::Deployed;
+    meter.refusal.kind = RefusalKind::CodeCap;
+    let refused = deployment_measurement(&meter);
+    assert !refused;
+    meter.refusal = no_refusal();
+    meter.additional.used = 1;
+    let batch = deployment_measurement(&meter);
+    assert !batch;
 }
 
 #[test]
