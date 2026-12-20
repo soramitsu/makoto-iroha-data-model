@@ -140,6 +140,10 @@ fn call_case(
         account: [0u8; 32],
         activation: [0u8; 32],
         nonce: [0u8; 32],
+        second_code: [0u8; 32],
+        second_account: [0u8; 32],
+        second_activation: [0u8; 32],
+        second_nonce: [0u8; 32],
     };
     if deploy {
         let a = fill(&mut events.code, 32);

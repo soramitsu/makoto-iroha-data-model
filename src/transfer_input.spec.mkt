@@ -328,12 +328,12 @@ pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 /// discriminant from 1 through 13. PointerAbi retains tags 1 through 11
 /// (InvalidAddress is 1 and WrongType is 4) even when the
 /// local verdict groups such outcomes together as CALL_TRAPPED.
-/// A first deployment has exactly three consumed instructions under
-/// deployment(), a Universal address, a valid alias, no gas cap and
-/// current_deployment_gas(). Success has four EventBox hashes with the
-/// Iroha hash marker. A missing alias grant on the last instruction
-/// rolls back all four events. Require four zero digests and preserve the
-/// exact signed alias text of up to 63 bytes for DEPLOYMENT_ALIAS_DENIED.
+/// A deployment consumes the complete sequence admitted by deployment_at.
+/// Check the Universal addresses, aliases, no gas cap and one controller
+/// charge. Each registration emits one marked code hash. Each commit
+/// emits three more marked EventBox hashes. A missing alias grant is
+/// supported only on a single deployment. On denial require all event
+/// digests absent and retain the signed alias of up to 63 bytes.
 /// Other deployment refusals are unsupported. For a Batch accepted by
 /// current_call, use one measurement for the entire signed transaction,
 /// including all the gas through the first failure.
@@ -588,13 +588,29 @@ pub struct Deployment {
 }
 pub fn deployment(data: &[u8], batch: Batch) -> Option<Deployment>;
 
+/// Return deployment zero or one from the complete signed sequence.
+/// Rust ledger-cross-targets H2 registers two distinct artifacts in
+/// successive RegisterBytes, RegisterCode, Commit triples. In the -same
+/// case the second Commit reuses the first artifact, bytes and manifest.
+/// Require consecutive nonces from zero, distinct addresses and aliases,
+/// and one artifact per code hash in Universal. Validate the whole
+/// sequence even for index zero. The executor checks provenance, address
+/// derivation, policy and World preconditions as for deployment().
+pub fn deployment_at(data: &[u8], batch: Batch, index: usize) -> Option<Deployment>;
+
 /// Locally derived EventBox leaves in emission order. Never received from the proposal.
+/// Leave all second fields zero for one deployment. The shared artifact
+/// emits no second code event so only second_code is zero in that case.
 #[derive(Copy)]
 pub struct DeploymentEvents {
     pub code: [u8; 32],
     pub account: [u8; 32],
     pub activation: [u8; 32],
     pub nonce: [u8; 32],
+    pub second_code: [u8; 32],
+    pub second_account: [u8; 32],
+    pub second_activation: [u8; 32],
+    pub second_nonce: [u8; 32],
 }
 /// The two custom operations cost 128 each and registration of the manifest costs 320.
 pub fn deployment_gas() -> u64
@@ -607,6 +623,12 @@ pub fn deployment_gas() -> u64
 /// gas.rs account_controller_record_gas). A protocol subject adds no write.
 pub fn current_deployment_gas() -> u64
     ensures result == 719u64;
+
+/// Charge the first controller once per transaction. Count native
+/// instructions, including the second Commit (128) and, when present,
+/// the second RegisterBytes (128) and RegisterCode (320). See Rust
+/// gas.rs and ledger-cross-targets H2, including -same.
+pub fn current_registration_gas(count: usize) -> Option<u64>;
 
 /// A completed invocation emits no registration events. Its trap, if any,
 /// belongs to this authenticated source and uses the actual gas spent.
