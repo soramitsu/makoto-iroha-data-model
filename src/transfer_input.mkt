@@ -693,9 +693,9 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         return None;
     }
     if fault != no_fault()
-        && (fault.kind != Trap::OutOfGas
+        && ((fault.kind != Trap::OutOfGas && fault.kind != Trap::Numeric)
             || fault.position != FaultPosition::Execute
-            || fault.detail != 0
+            || invocation_verdict(fault) == None
             || fault.code != call.code
             || fault.pc % 4 != 0) {
         return None;
@@ -1333,6 +1333,22 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     assert batch.remaining == 0 && batch.count == 0 && batch.payload_bytes == 407;
     let verdict = settled_verdict(batch);
     assert verdict == Some(decision_code::CALL_OUT_OF_GAS);
+    meter.fault.kind = Trap::Numeric;
+    let missing_tag = settle_current(call, &meter);
+    meter.fault.detail = 14;
+    let unassigned = settle_current(call, &meter);
+    assert missing_tag == None && unassigned == None;
+    meter.fault.detail = 1;
+    let overflow = match settle_current(call, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let failed = settled_verdict(overflow);
+    assert failed == Some(decision_code::CALL_TRAPPED) && overflow.fault.detail == 1;
+    meter.fault = fault;
     meter.fault.pc = 37;
     let unaligned = settle_current(call, &meter);
     assert unaligned == None;

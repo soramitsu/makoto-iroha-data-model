@@ -110,7 +110,10 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
 /// None selects open_current. Bind a single measured operation to the
 /// signed external payload hash and a positive authority-paid Nexus limit.
 /// An invocation has zero native instructions, a signed gas cap and either
-/// a clear completion or a paid execution OutOfGas at a word boundary.
+/// a clear completion or a paid execution fault at a word boundary.
+/// Accept OutOfGas only without detail. Numeric retains the exact ABI
+/// discriminant from 1 through 13 inside the IVM fault, even when the
+/// local verdict groups such outcomes together as CALL_TRAPPED.
 /// A first deployment has exactly three consumed instructions under
 /// deployment(), a Universal address, a valid alias, no gas cap and
 /// current_deployment_gas(). Success has four EventBox hashes with the
