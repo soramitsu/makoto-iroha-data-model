@@ -34,6 +34,14 @@ six Bech32m checksum digits. Its caller authenticates account membership.
 
 Use `transfer_input::entries` on a certified compact V1 resultless proposal. It validates the block envelope and original header, then locates the ordered external transaction vector. It accepts the global coordinator route and rejects lane merges, DA commitment and pin bundles, and NPoS evidence or penalty actions. From height three it requires a typed parent-service CommitQC for the preceding height. The node authenticates the original certified proposal and parent separately. A proposal with no attached route context requires a trusted global execution context from the caller.
 
+### Current commitment accounts
+
+Use [`proposal_admission::ordinary_current`](conformance/proposal_admission/README.md) to check the signed inputs, transaction limits, timing, distinct intent hashes and any attached Global routes. The signed frame size includes the authority witness. The intent hash covers the external tag and length-prefixed payload alone.
+
+Open each bare external envelope with `transfer_input::open_current`. For its Ed25519 signer, read each instruction with `transfer_input::next_box` and `asset_amount_isi::decode_current_selected`. Provide a trusted array of consecutive Ed25519 keys and the active account count. Each referenced commitment must resolve to one selected key. Transfers and burns can debit only the signer. Transfers and mints may credit another selected holder. The caller checks issuance authority, asset policy, balances and fees. A missing decode stops this projection unless `ordinary_log_gas` recognizes the instruction as an ordinary Log.
+
+### Historical embedded controllers
+
 Read each vector element with `transfer_input::envelope` and authenticate it with `transfer_input::open` against the pinned genesis hash. `open_frame` accepts the standalone signed transaction frame. Both paths verify the signature and network, require a lifetime, an empty metadata map and absent attachments, and accept native instructions with an authority-paid fee intent. A zero `fee_asset` means the intent has no charge limits. A nonzero UUID identifies the asset of its single SORA Nexus fee limit. The corresponding canonical amount is available as `fee_limit`.
 
 Call `transfer_input::next` exactly `batch.count` times with the original immutable bytes. Each successful read returns the Ed25519 source and destination keys, the global bucket's UUIDv4 definition, and the normalized nonnegative Iroha Quantity. A failed read invalidates the entire transaction. The caller checks ownership, registration, asset policy, fees and applicable State before committing any balances. Comparing a projected asset with State requires accounting for any fees, triggers or other execution effects touching that asset.

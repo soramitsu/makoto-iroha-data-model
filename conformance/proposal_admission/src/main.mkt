@@ -45,6 +45,10 @@ fn word() -> Option<u64>
 fn main() -> u8
     uses io
 {
+    let profile = read_byte();
+    if profile != Some(0u8) && profile != Some(1u8) {
+        return 2;
+    }
     let mut network = [0u8; 32];
     let net = fill(&mut network, 32);
     let time = word();
@@ -86,16 +90,20 @@ fn main() -> u8
     if !net || !original || !body || !hashes || tail != None {
         return 2;
     }
-    let admitted = proposal_admission::ordinary(
-        &proposal,
-        b,
-        network,
-        block,
-        &params,
-        p,
-        &mut actual,
-        true,
-    );
+    let admitted = if profile == Some(1u8) {
+        proposal_admission::ordinary_current(
+            &proposal,
+            b,
+            network,
+            block,
+            &params,
+            p,
+            &mut actual,
+            true,
+        )
+    } else {
+        proposal_admission::ordinary(&proposal, b, network, block, &params, p, &mut actual, true)
+    };
     if !admitted {
         return 1;
     }

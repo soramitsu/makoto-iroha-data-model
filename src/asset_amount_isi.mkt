@@ -3,7 +3,47 @@ use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
 
-fn owned_bucket(data: &[u8], span: Span, signer: [u8; 32]) -> Option<Bucket> {
+// An opening may have spare capacity beyond the selected keys. A matching
+// commitment has to identify exactly one row of the active prefix.
+fn selected_key(id: [u8; 50], keys: &[u8], accounts: usize) -> Option<[u8; 32]> {
+    if accounts > keys.len() / 32 {
+        return None;
+    }
+    let mut index = accounts;
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        if account_commitment::single_id(0, &keys, i * 32, i * 32 + 32) == Some(id) {
+            if index != accounts {
+                return None;
+            }
+            index = i;
+        }
+        i += 1;
+    }
+    if index == accounts {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    i = 0;
+    while i < key.len()
+        decreases key.len() - i
+    {
+        key[i] = keys[index * 32 + i];
+        i += 1;
+    }
+    Some(key)
+}
+
+pub fn selected_account(data: &[u8], span: Span, keys: &[u8], accounts: usize) -> Option<[u8; 32]> {
+    match account_commitment::read(&data, span.start, span.end, Layout::Compact) {
+        Some(id) => selected_key(id, &keys, accounts),
+        None => None,
+    }
+}
+
+fn selected_bucket(data: &[u8], span: Span, keys: &[u8], accounts: usize) -> Option<Bucket> {
     let mut r = reader(&data, span);
     let owner = field(&data, &mut r);
     let definition = field(&data, &mut r);
@@ -11,22 +51,19 @@ fn owned_bucket(data: &[u8], span: Span, signer: [u8; 32]) -> Option<Bucket> {
     if !done(&r) || compact_record::word(&data, scope, 4) != Some(0) {
         return None;
     }
-    let id = match account_commitment::read(&data, owner.start, owner.end, Layout::Compact) {
+    let holder = match selected_account(&data, owner, &keys, accounts) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if account_commitment::single_id(0, &signer, 0, signer.len()) != Some(id) {
-        return None;
-    }
     match transfer_input::asset(&data, definition) {
-        Some(v) => Some(Bucket { holder: signer, definition: v }),
+        Some(v) => Some(Bucket { holder: holder, definition: v }),
         None => None,
     }
 }
 
-fn supply(data: &[u8], box: Span, signer: Option<[u8; 32]>) -> Option<Supply> {
+fn supply(data: &[u8], box: Span, keys: &[u8], accounts: Option<usize>) -> Option<Supply> {
     let body = match compact_record::variant(&data, box, 0) {
         Some(v) => v,
         None => {
@@ -45,8 +82,8 @@ fn supply(data: &[u8], box: Span, signer: Option<[u8; 32]>) -> Option<Supply> {
             return None;
         }
     };
-    let holder = match signer {
-        Some(key) => owned_bucket(&data, target, key),
+    let holder = match accounts {
+        Some(n) => selected_bucket(&data, target, &keys, n),
         None => transfer_input::bucket(&data, target),
     };
     let asset = match holder {
@@ -59,18 +96,70 @@ fn supply(data: &[u8], box: Span, signer: Option<[u8; 32]>) -> Option<Supply> {
 }
 
 pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction> {
-    decode_for(&data, wrapped, None)
+    let empty = b"";
+    decode_for(&data, wrapped, &empty, None)
 }
 
 pub fn decode_current(data: &[u8], wrapped: Span, signer: [u8; 32]) -> Option<Instruction> {
-    decode_for(&data, wrapped, Some(signer))
+    decode_for(&data, wrapped, &signer, Some(1usize))
 }
 
-fn decode_for(data: &[u8], wrapped: Span, signer: Option<[u8; 32]>) -> Option<Instruction> {
+pub fn decode_current_selected(
+    data: &[u8],
+    wrapped: Span,
+    authority: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> Option<Instruction> {
+    let signer = match account_commitment::single_id(0, &authority, 0, authority.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if selected_key(signer, &keys, accounts) != Some(authority) {
+        return None;
+    }
+    let item = match transfer_input::transfer_fields(&data, wrapped) {
+        Some(v) => v,
+        None => {
+            return match decode_for(&data, wrapped, &keys, Some(accounts)) {
+                Some(v) => if v.kind == Kind::Burn && v.asset.holder != authority {
+                    None
+                } else {
+                    Some(v)
+                },
+                None => None,
+            };
+        }
+    };
+    let source = match selected_bucket(&data, item.source, &authority, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match selected_account(&data, item.destination, &keys, accounts) {
+        Some(key) => Some(Instruction {
+            kind: Kind::Transfer,
+            asset: source,
+            amount: item.amount,
+            recipient: key,
+        }),
+        None => None,
+    }
+}
+
+fn decode_for(
+    data: &[u8],
+    wrapped: Span,
+    keys: &[u8],
+    accounts: Option<usize>,
+) -> Option<Instruction> {
     let mint_id = b"\x0airoha.mint";
     let mint_name = b"iroha_data_model::isi::mint_burn::MintBox";
     match transfer_input::typed_box(&data, wrapped, &mint_id, &mint_name) {
-        Some(box) => match supply(&data, box, signer) {
+        Some(box) => match supply(&data, box, &keys, accounts) {
             Some(v) => {
                 return Some(Instruction {
                     kind: Kind::Mint,
@@ -88,7 +177,7 @@ fn decode_for(data: &[u8], wrapped: Span, signer: Option<[u8; 32]>) -> Option<In
     let burn_id = b"\x0airoha.burn";
     let burn_name = b"iroha_data_model::isi::mint_burn::BurnBox";
     match transfer_input::typed_box(&data, wrapped, &burn_id, &burn_name) {
-        Some(box) => match supply(&data, box, signer) {
+        Some(box) => match supply(&data, box, &keys, accounts) {
             Some(v) => {
                 return Some(Instruction {
                     kind: Kind::Burn,
@@ -103,7 +192,7 @@ fn decode_for(data: &[u8], wrapped: Span, signer: Option<[u8; 32]>) -> Option<In
         },
         None => {}
     }
-    if signer != None {
+    if accounts != None {
         return None;
     }
     match transfer_input::transfer(&data, wrapped) {
@@ -318,4 +407,90 @@ fn current_supply_requires_the_signers_global_bucket() {
     let foreign_mint = decode_current(&bytes, issue, signer);
     let foreign_burn = decode_current(&bytes, destroy, signer);
     assert historical == None && foreign_mint == None && foreign_burn == None;
+}
+
+#[test]
+fn selected_current_instructions_bind_signer_and_recipient() {
+    // Original InstructionBox values from makoto_world_execution at Rust
+    // 431517d743: transfer, distinct_mint and burn in that order.
+    let wire = b"0f0e69726f68612e7472616e73666572df01d7000000000000004e5254300000a4174c78d6341f8f98fc2adae8ed67b900af00000000000000671139d1e26920390202000000a901613a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c20010501050105010501050105014001050180010501050105010501050105010504000000000b05010000001e04000000003a3200000000000000040111a890fa95c3e873b173094a8274153c87cc976e21e6884947e31f92d2d942482ccf4f25b68abcecb777ffa457336fae0b0a69726f68612e6d696e74a3019b000000000000004e5254300000ec0b538ed0e5b46ed163e0aedb335e730073000000000000002105eabbd3a0297602000000006e0b0501000000320400000000613a3200000000000000040111a890fa95c3e873b173094a8274153c87cc976e21e6884947e31f92d2d942482ccf4f25b68abcecb777ffa457336fae20010501050105010501050105014001050180010501050105010501050105010604000000000b0a69726f68612e6275726ea3019b000000000000004e5254300000361f279124a0aad61978c80ff1c9ce0a007300000000000000fbfde57c543c295202000000006e0b05010000000a0400000000613a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c2001050105010501050105010501400105018001050105010501050105010501050400000000";
+    let mut data = [0u8; 595];
+    let read = hex::decode(&wire, &mut data);
+    let opening = b"197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d614508a07aa941707f3eb2db94c8897a80b2c1197476b6de213ac273df7d86c4ff4508a07aa941707f3eb2db94c8897a80b2c1197476b6de213ac273df7d86c4ff";
+    let mut keys = [0u8; 96];
+    let loaded = hex::decode(&opening, &mut keys);
+    assert read == None && loaded == None;
+    let mut signer = [0u8; 32];
+    let mut other = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        signer[i] = keys[i];
+        other[i] = keys[32 + i];
+        i += 1;
+    }
+    let payment = Span { start: 0, end: 241 };
+    let issue = Span { start: 241, end: 418 };
+    let destroy = Span { start: 418, end: 595 };
+    let transfer = decode_current_selected(&data, payment, signer, &keys, 2);
+    let mint = decode_current_selected(&data, issue, signer, &keys, 2);
+    let burn = decode_current_selected(&data, destroy, signer, &keys, 2);
+    let mut definition = [5u8; 16];
+    definition[6] = 64;
+    definition[8] = 128;
+    let source = Bucket { holder: signer, definition: definition };
+    definition[15] = 6;
+    let target = Bucket { holder: other, definition: definition };
+    let paid = quantity::from_u64(30);
+    let added = quantity::from_u64(50);
+    let removed = quantity::from_u64(10);
+    assert transfer
+        == Some(Instruction {
+            kind: Kind::Transfer,
+            asset: source,
+            amount: paid,
+            recipient: other,
+        });
+    assert mint
+        == Some(Instruction { kind: Kind::Mint, asset: target, amount: added, recipient: other });
+    assert burn
+        == Some(Instruction {
+            kind: Kind::Burn,
+            asset: source,
+            amount: removed,
+            recipient: signer,
+        });
+    let historical = decode(&data, payment);
+    let narrow = decode_current(&data, payment, signer);
+    let narrow_mint = decode_current(&data, issue, signer);
+    let outside = decode_current_selected(&data, payment, signer, &keys, 1);
+    let outside_mint = decode_current_selected(&data, issue, signer, &keys, 1);
+    let wrong = decode_current_selected(&data, payment, other, &keys, 2);
+    let foreign = decode_current_selected(&data, destroy, other, &keys, 2);
+    let ambiguous = decode_current_selected(&data, payment, signer, &keys, 3);
+    let over = decode_current_selected(&data, payment, signer, &keys, 4);
+    let missing = decode_current_selected(&data, issue, signer, &other, 1);
+    assert historical == None && narrow == None && narrow_mint == None;
+    assert outside == None && outside_mint == None && wrong == None && foreign == None;
+    assert ambiguous == None && over == None && missing == None;
+    // Replace the mantissa with a negative value and repair its enclosing
+    // frame checksum. The quantity decoder itself must refuse the carrier.
+    data[176] = 255;
+    let crc = match frame::extend_crc_range(0, &data, 66, payment.end) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    i = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        data[57 + i] = (crc >> ((i * 8) as u32)) as% u8;
+        i += 1;
+    }
+    let negative = decode_current_selected(&data, payment, signer, &keys, 2);
+    assert negative == None;
 }

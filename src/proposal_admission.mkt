@@ -98,6 +98,7 @@ fn admission_hash(
     block: u64,
     maximum: Limits,
     call: Option<transfer_input::MeasuredCall>,
+    current: bool,
 ) -> Option<[u8; 32]> {
     let envelope = match transfer_input::envelope(&data, entry) {
         Some(s) => s,
@@ -105,7 +106,12 @@ fn admission_hash(
             return None;
         }
     };
-    let body = match transaction::authenticated_payload(&data, envelope, network) {
+    let authenticated = if current {
+        transaction::authenticated_current_payload(&data, envelope, network)
+    } else {
+        transaction::authenticated_payload(&data, envelope, network)
+    };
+    let body = match authenticated {
         Some(s) => s,
         None => {
             return None;
@@ -283,6 +289,56 @@ pub fn measured(
     routed: bool,
     call: Option<transfer_input::MeasuredCall>,
 ) -> bool {
+    admit(
+        &proposal,
+        used,
+        network,
+        block_time_ms,
+        &parameters,
+        params_size,
+        &mut hashes,
+        routed,
+        call,
+        false,
+    )
+}
+
+pub fn ordinary_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+) -> bool {
+    admit(
+        &proposal,
+        used,
+        network,
+        block_time_ms,
+        &parameters,
+        params_size,
+        &mut hashes,
+        routed,
+        None,
+        true,
+    )
+}
+
+fn admit(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+    call: Option<transfer_input::MeasuredCall>,
+    current: bool,
+) -> bool {
     let maximum = match limits(&parameters, params_size) {
         Some(n) => n,
         None => {
@@ -324,7 +380,15 @@ pub fn measured(
         decreases count - i
     {
         let entry = compact_record::field(&proposal, &mut r);
-        let digest = match admission_hash(&proposal, entry, network, block_time_ms, maximum, call) {
+        let digest = match admission_hash(
+            &proposal,
+            entry,
+            network,
+            block_time_ms,
+            maximum,
+            call,
+            current,
+        ) {
             Some(v) => v,
             None => {
                 return false;

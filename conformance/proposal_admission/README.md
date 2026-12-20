@@ -2,11 +2,13 @@
 
 The in-process Rust certified chain builds a signed genesis, assembles a successor at its canonical time, and runs each candidate through its local production worker against that same parent. Each test transaction carries an ordinary Log and a real Ed25519 signature. The fixture preserves the routing decisions and recomputes their entrypoint commitments for each signed candidate.
 
+Use `--current` for commitment accounts with a separate authority witness. Omit the flag for the historical embedded-controller reference. Every accepted proposal must also fail under the other decoder.
+
 Run the comparison from the node checkout with an existing Rust build of `iroha_core` that enables `dev-tools,iroha-core-tests`. Select the archive from that build so the driver can resolve its matching Cargo dependencies.
 
 ```sh
 python3 libraries/iroha_data_model/conformance/proposal_admission/compare.py \
-  --iroha ../iroha --core /path/to/debug/deps/libiroha_core-HASH.rlib \
+  --current --iroha ../iroha --core /path/to/debug/deps/libiroha_core-HASH.rlib \
   --kamotsu .toolchain/target-observer/release/kamotsu
 ```
 

@@ -83,6 +83,17 @@ pub struct Bucket {
     pub definition: [u8; 16],
 }
 pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>;
+
+/// The Asset arm of TransferBox, tag 2 in isi/transfer.rs. The source
+/// AssetId and destination AccountId still need their profile's decoder.
+#[derive(Copy)]
+pub struct TransferFields {
+    pub source: Span,
+    pub amount: Quantity,
+    pub destination: Span,
+}
+/// Require the exact compact box, schema, three fields and canonical Quantity.
+pub fn transfer_fields(data: &[u8], wrapped: Span) -> Option<TransferFields>;
 /// Decode a single previously extracted transfer InstructionBox.
 pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>;
 

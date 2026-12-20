@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--core", type=Path, required=True, help="iroha_core rlib built with dev-tools,iroha-core-tests")
     parser.add_argument("--iroha", type=Path, required=True, help="Rust checkout with the matching rust-toolchain.toml")
     parser.add_argument("--kamotsu", type=Path, required=True)
+    parser.add_argument("--current", action="store_true",
+                        help="use four-field transactions with a separate authority witness")
     args = parser.parse_args()
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
     native = HERE / "target/debug/check_proposal_admission"
@@ -44,21 +46,29 @@ def main():
         reference = out / "reference"
         compile_reference(args.core.resolve(), args.iroha.resolve(), reference, extra=("iroha_primitives",))
         subprocess.run([reference, out], check=True)
-        parameters = (out / "parameters.bare").read_bytes()
-        network = (out / "network").read_bytes()
-        assert len(network) == 32
-        lines = (out / "expected.tsv").read_text().splitlines()
-        for line in lines:
-            name, expected, block = line.split("\t")
-            proposal = (out / f"{name}.nrt").read_bytes()
-            hashes = (out / f"{name}.hashes").read_bytes()
-            parameter_file = out / f"{name}.parameters.bare"
-            active = parameter_file.read_bytes() if parameter_file.exists() else parameters
-            header = struct.pack("<4Q", int(block), len(active), len(proposal), len(hashes))
-            result = subprocess.run([native], input=network + header + active + proposal + hashes)
-            assert result.returncode == 1 - int(expected), (name, result.returncode, expected)
-        accepted = sum(int(line.split("\t")[1]) for line in lines)
-        print(f"{len(lines)} proposals matched Rust ({accepted} accepted, {len(lines) - accepted} refused).")
+        compare_cases(native, out, args.current)
+
+
+def compare_cases(native, out, current):
+    parameters = (out / "parameters.bare").read_bytes()
+    network = (out / "network").read_bytes()
+    assert len(network) == 32
+    lines = (out / "expected.tsv").read_text().splitlines()
+    for line in lines:
+        name, expected, block = line.split("\t")
+        proposal = (out / f"{name}.nrt").read_bytes()
+        hashes = (out / f"{name}.hashes").read_bytes()
+        parameter_file = out / f"{name}.parameters.bare"
+        active = parameter_file.read_bytes() if parameter_file.exists() else parameters
+        header = struct.pack("<4Q", int(block), len(active), len(proposal), len(hashes))
+        payload = network + header + active + proposal + hashes
+        result = subprocess.run([native], input=bytes([current]) + payload)
+        assert result.returncode == 1 - int(expected), (name, result.returncode, expected)
+        if int(expected):
+            wrong = subprocess.run([native], input=bytes([not current]) + payload)
+            assert wrong.returncode == 1, (name, "accepted under the other account profile")
+    accepted = sum(int(line.split("\t")[1]) for line in lines)
+    print(f"{len(lines)} proposals matched Rust ({accepted} accepted, {len(lines) - accepted} refused).")
 
 
 if __name__ == "__main__":

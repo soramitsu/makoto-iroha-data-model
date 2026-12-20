@@ -45,6 +45,29 @@ pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64>;
 /// key. Transfers, foreign holders and embedded-controller IDs refuse.
 pub fn decode_current(data: &[u8], wrapped: Span, signer: [u8; 32]) -> Option<Instruction>;
 
+/// Resolve an entire compact AccountId field against an authenticated
+/// opening. Only one of the first accounts consecutive Ed25519 keys may
+/// match its commitment. Public key validation belongs to the caller.
+pub fn selected_account(data: &[u8], span: Span, keys: &[u8], accounts: usize) -> Option<[u8; 32]>;
+
+/// Current Asset instructions for a selected opening. The caller supplies
+/// the authenticated open_current authority and the first accounts Ed25519
+/// keys (32 bytes each) of a trusted opening. Ignore spare buffer capacity.
+/// The signer and each referenced AccountId must resolve uniquely in that
+/// prefix by the full commitment (account_id_commitment.md §§2–3).
+/// TransferBox::Asset and BurnBox::Asset spend only the signer's own
+/// Global bucket. MintBox::Asset and transfers can credit any selected
+/// account. The caller checks issuer permissions, definition selection,
+/// quantity policy, fees and balances. Other instructions, including Log,
+/// return None. A caller supporting ordinary Log must check ordinary_log_gas.
+pub fn decode_current_selected(
+    data: &[u8],
+    wrapped: Span,
+    authority: [u8; 32],
+    keys: &[u8],
+    accounts: usize,
+) -> Option<Instruction>;
+
 /// Sum a complete open_current batch without advancing the caller's cursor.
 /// The only allowed operations are the supply changes above (150 each)
 /// and ordinary Log (8 plus UTF-8 byte count). A zero mint still has a

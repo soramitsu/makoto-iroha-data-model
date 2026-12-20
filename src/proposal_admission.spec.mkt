@@ -33,6 +33,21 @@ pub fn ordinary(
     routed: bool,
 ) -> bool;
 
+/// The ordinary admission rules above for the four-field compact signed
+/// transactions in account_id_commitment.md §5. Include the witness in
+/// the signed-frame size limit. Timing and the external intent hash still
+/// use the bare payload alone. No historical fallback or measured calls.
+pub fn ordinary_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+) -> bool;
+
 /// Sort the initialized 32-byte intent hashes by their original bytes and reject
 /// duplicates. Use the same insertion order to build and to reconstruct the
 /// ordinary local membership arena. Unused workspace is preserved.
