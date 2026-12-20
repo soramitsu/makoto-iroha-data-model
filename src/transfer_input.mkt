@@ -704,6 +704,7 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         || fault.kind == Trap::Numeric
         || fault.kind == Trap::Pointer
         || fault.kind == Trap::HostOutputItemsExceeded
+        || fault.kind == Trap::NoritoInvalid
         || fault.kind == Trap::PermissionDenied
         || fault.kind == Trap::CycleLimit
         || fault.kind == Trap::Assertion

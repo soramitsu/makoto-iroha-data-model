@@ -123,7 +123,8 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
 /// a clear completion or a paid execution fault at a word boundary.
 /// Rust CoreHost charges the failed write on a reserved namespace or
 /// exhausted output allowance. Permission, output items or bytes, gas, cycle,
-/// decode, assertion and protected control-flow failures have no detail.
+/// decode, assertion, NoritoInvalid and protected control-flow failures
+/// have no detail. An undeclared CONTRACT_ABORT is NoritoInvalid (23).
 /// ControlFlow is an execution failure whose baseline executor wire
 /// projection is IvmAdmission(BytecodeDecodingFailed). Numeric retains the exact ABI
 /// discriminant from 1 through 13. PointerAbi retains tags 1 through 11
