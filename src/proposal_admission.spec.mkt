@@ -73,9 +73,9 @@ pub fn measured(
     call: Option<transfer_input::MeasuredCall>,
 ) -> bool;
 
-/// As ordinary_current for None. With a measured outcome require exactly
-/// one current invocation or first deployment under
-/// open_measured_current, retaining all time, size, route and parent-service
+/// As ordinary_current for None. With a measurement require one current
+/// call per signed entry in proposal order, or a single first deployment.
+/// Use open_measured_current, retaining all time, size, route and parent-service
 /// checks. Count the three native deployment instructions even after they
 /// have completed. A paid alias denial retains those instructions and enters
 /// the intent index, as do successful and paid out-of-gas calls.

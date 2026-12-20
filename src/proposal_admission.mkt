@@ -415,13 +415,28 @@ fn admit(
         decreases count - i
     {
         let entry = compact_record::field(&proposal, &mut r);
+        // Bind every current source before order_unique reorders the hash
+        // scratch. A permutation can preserve both the fee sum and verdicts.
+        let selected = if current {
+            match call {
+                Some(head) => match transfer_input::payment_at(&head, i) {
+                    Some(v) => Some(v),
+                    None => {
+                        return false;
+                    }
+                },
+                None => None,
+            }
+        } else {
+            call
+        };
         let digest = match admission_hash(
             &proposal,
             entry,
             network,
             block_time_ms,
             maximum,
-            call,
+            selected,
             current,
         ) {
             Some(v) => v,

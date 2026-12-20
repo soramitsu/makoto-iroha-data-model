@@ -648,7 +648,23 @@ pub fn open_measured_current(
             return None;
         }
     };
-    settle_current(call, &meter)
+    let selected = match current_payment(&meter, call.source) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    settle_current(call, &selected)
+}
+
+fn current_payment(head: &MeasuredCall, source: [u8; 32]) -> Option<MeasuredCall> {
+    if source == head.source {
+        return payment_at(&head, 0);
+    }
+    match payment_index(&head.additional, source) {
+        Some(i) => payment_at(&head, i + 1),
+        None => None,
+    }
 }
 
 fn no_deployment_events(events: &DeploymentEvents) -> bool {
@@ -2107,6 +2123,36 @@ fn payment_fault(payments: &CallPayments, i: usize) -> CallFault {
     }
 }
 
+pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
+    let count = payment_count(&head);
+    if index >= count
+        || (count > 1
+            && (head.completion != Completion::Invocation
+                || head.refusal != no_refusal()
+                || !no_deployment_events(&head.events))) {
+        return None;
+    }
+    if index == 0 {
+        let mut first = head;
+        first.additional = empty_payments();
+        return Some(first);
+    }
+    let i = index - 1;
+    if i >= 127 {
+        return None;
+    }
+    let mut source = [0u8; 32];
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        source[j] = head.additional.sources[32 * i + j];
+        j += 1;
+    }
+    let fault = payment_fault(&head.additional, i);
+    Some(measured_invocation(source, head.additional.gas[i], fault))
+}
+
 pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
     let at = head.additional.used;
     if head.completion != Completion::Invocation
@@ -2152,6 +2198,46 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
         i += 1;
     }
     true
+}
+
+#[test]
+fn current_block_preserves_the_middle_paid_failure_and_its_position() {
+    let first = measured_invocation([1u8; 32], 499, no_fault());
+    let middle = measured_invocation(
+        [2u8; 32],
+        498,
+        CallFault {
+            code: [7u8; 32],
+            position: FaultPosition::Execute,
+            kind: Trap::OutOfGas,
+            pc: 68,
+            detail: 0,
+        },
+    );
+    let last = measured_invocation([3u8; 32], 675, no_fault());
+    let mut head = first;
+    let added = append_payment(&mut head, &middle);
+    let more = append_payment(&mut head, &last);
+    let duplicate = append_payment(&mut head, &middle);
+    let n = payment_count(&head);
+    let one = payment_at(&head, 0);
+    let two = payment_at(&head, 1);
+    let three = payment_at(&head, 2);
+    let extra = payment_at(&head, 3);
+    let source = current_payment(&head, middle.source);
+    let foreign = current_payment(&head, [4u8; 32]);
+    let outcomes = [1u8, 180, 1];
+    let ok = payments_match(&head, &outcomes, 3);
+    let swapped = [180u8, 1, 1];
+    let wrong = payments_match(&head, &swapped, 3);
+    assert added && more && !duplicate && n == 3;
+    assert one == Some(first) && two == Some(middle) && three == Some(last);
+    assert extra == None && source == Some(middle) && foreign == None && ok && !wrong;
+    head.completion = Completion::Deployed;
+    let mixed = payment_at(&head, 1);
+    head.additional.used = 128;
+    let too_many = payment_at(&head, 0);
+    assert mixed == None && too_many == None;
 }
 
 pub fn payment_count(head: &MeasuredCall) -> usize {

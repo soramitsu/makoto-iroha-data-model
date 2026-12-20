@@ -126,8 +126,10 @@ pub const MAX_SCALAR_RECORD: usize = 2691;
 /// and execute_resolved_contract_invocation, account_id_commitment.md §5).
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
 
-/// None selects open_current. Bind a single measured operation to the
-/// signed external payload hash and a positive authority-paid Nexus limit.
+/// None selects open_current. Select the measured operation by the signed
+/// External source hash, including independently signed calls in one block.
+/// Require a positive authority-paid Nexus limit. Admission also checks
+/// the source at its exact position in the proposal.
 /// An invocation has zero native instructions, a signed gas cap and either
 /// a clear completion or a paid execution fault at a word boundary.
 /// Rust CoreHost charges the failed write on a reserved namespace or
@@ -277,6 +279,12 @@ pub fn empty_payments() -> CallPayments;
 /// Zero denotes an invalid local count. Every usable payment fits the block scratch.
 pub fn payment_count(head: &MeasuredCall) -> usize
     ensures result <= 128;
+/// One complete transaction measurement in proposal order, without other
+/// payments. Retain the exact source, gas, code hash and typed fault site.
+/// Rust 9eee2b778e contract_typed block-calls and block-rollback charge the
+/// middle OutOfGas transaction even though the next call sees its rollback.
+/// An atomic Batch occupies one position regardless of invocation count.
+pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall>;
 /// A successful append retains one complete independently authenticated source.
 pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool
     ensures !result || head.additional.used <= 127;
