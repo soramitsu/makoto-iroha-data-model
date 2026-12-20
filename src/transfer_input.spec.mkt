@@ -80,9 +80,11 @@ pub struct CurrentCall {
     /// Both time syscalls in an ordinary invocation use this per-source
     /// value, including all items of a Batch (specs/ivm_syscalls.md, 0xa8).
     pub creation_time_ms: u64,
-    /// Number of byte-identical invocations in the signed executable.
-    /// A direct ContractCall runs once.
+    /// Number of invocations in the signed executable, unchanged while
+    /// advancing the argument cursor. A direct ContractCall runs once.
     pub repetitions: usize,
+    /// True for Executable::Batch, including a single-item batch.
+    pub batched: bool,
     pub authority: [u8; 32],
     pub source: [u8; 32],
     pub address: Span,
@@ -90,7 +92,10 @@ pub struct CurrentCall {
     pub selector: Span,
     /// Empty for None. Otherwise the original canonical Norito
     /// EntrypointArgumentRecordV1 frame, without option or vector lengths.
+    /// A batch initially selects its first item.
     pub arguments: Span,
+    boolean_schema: Span,
+    next_item: usize,
     /// Optional signed review map. The execution owner verifies all four
     /// identities against the selected callable and its original argument.
     pub review: Span,
@@ -106,14 +111,19 @@ pub struct CurrentCall {
 pub const MAX_SCALAR_RECORD: usize = 2691;
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
-/// ContractCall with no attachments. Also accept a nonempty Batch of
-/// identical argument-free ContractCall items. Check every compact
-/// extent and compare the full item bytes before sharing one binding.
+/// ContractCall with no attachments. A nonempty Batch must
+/// contain identical argument-free items or one Boolean argument per item
+/// under a common schema. Each item must name the same deployed address,
+/// code hash and selector. Validate the entire sequence before execution,
+/// including any suffix after a guest fault. A Batch carries no review map.
+/// See Iroha contract_typed::batch-argument-write and executor.rs.
 /// The source, billed size, cap and final measurement refer to the
 /// complete signed transaction (Iroha executor.rs, Executable::Batch).
-/// The block owner separately checks the governed item limit.
+/// The block owner checks the governed item limit separately. A batch
+/// uses one payment position regardless of its item count, as in Rust
+/// batch-argument-many with 129 calls and one fee.
 /// With arguments the four-field
-/// unaliased review may accompany the call. Bind the address, code hash,
+/// unaliased review may accompany a direct call. Bind the address, code hash,
 /// entrypoint and payload to the accepted argument before measurement
 /// (Iroha f97cf37652 contract_typed::argument_review). Accept absent arguments
 /// or a canonical Compact record of one to sixteen Boolean or Int atoms
@@ -129,6 +139,13 @@ pub const MAX_SCALAR_RECORD: usize = 2691;
 /// prepare_validated_contract_argument_record, resolve_contract_invocation
 /// and execute_resolved_contract_invocation, account_id_commitment.md §5).
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
+
+/// On the same immutable signed bytes as current_call, select the next
+/// Boolean argument frame in the batch. Keep the fee, total repetitions,
+/// source and target fixed. A direct call, argument-free batch, exhausted
+/// cursor or malformed item returns false without advancing. Each selected
+/// frame needs its own schema check, preparation and gas charge.
+pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 
 /// None selects open_current. Select the measured operation by the signed
 /// External source hash, including independently signed calls in one block.
@@ -151,7 +168,9 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
 /// Iroha hash marker. A missing alias grant on the last instruction
 /// rolls back all four events. Require four zero digests and preserve the
 /// exact signed alias text of up to 63 bytes for DEPLOYMENT_ALIAS_DENIED.
-/// No other deployment refusals or batched calls are supported here.
+/// Other deployment refusals are unsupported. For a Batch accepted by
+/// current_call, use one measurement for the entire signed transaction,
+/// including all the gas through the first failure.
 /// The execution owner authenticates the image, the absence of an authority
 /// record, grants, roles, events and rollback against the opening World.
 /// It also checks the available payer balance and the fee schedule.

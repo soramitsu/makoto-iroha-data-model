@@ -415,21 +415,43 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
             return None;
         }
     };
-    if word(&data, fields.metadata, 8) != Some(0) {
-        let mut map = reader(&data, fields.metadata);
-        let rows = count(&data, &mut map);
-        if rows != 4 || call.arguments.start == call.arguments.end {
-            return None;
-        }
-        call.review = fields.metadata;
+    let reviewed = bind_current_review(&data, fields.metadata, &mut call);
+    if !reviewed {
+        return None;
     }
     call.creation_time_ms = fields.creation_time_ms;
     Some(call)
 }
 
+fn bind_current_review(data: &[u8], metadata: Span, call: &mut CurrentCall) -> bool {
+    if word(&data, metadata, 8) == Some(0) {
+        return true;
+    }
+    let mut map = reader(&data, metadata);
+    let rows = count(&data, &mut map);
+    if call.batched || rows != 4 || call.arguments.start == call.arguments.end {
+        return false;
+    }
+    call.review = metadata;
+    true
+}
+
 // The signed executable carries an optional byte vector. Keep the original
 // complete frame for schema binding and metering by the selected program.
+#[derive(Copy)]
+struct CallArguments {
+    record: Span,
+    boolean_schema: Span,
+}
+
 fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
+    match call_arguments(&data, encoded) {
+        Some(v) => Some(v.record),
+        None => None,
+    }
+}
+
+fn call_arguments(data: &[u8], encoded: Span) -> Option<CallArguments> {
     let choice = match payload::read_option(&data, encoded.start, encoded.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -440,7 +462,10 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
         return None;
     }
     if choice.tag == 0 {
-        return Some(Span { start: encoded.end, end: encoded.end });
+        return Some(CallArguments {
+            record: Span { start: encoded.end, end: encoded.end },
+            boolean_schema: Span { start: 0, end: 0 },
+        });
     }
     let raw = match payload::read_bytes(&data, choice.start, choice.end, Layout::Compact) {
         Some(v) => v,
@@ -472,6 +497,7 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
         return None;
     }
     let mut remaining = n;
+    let mut boolean_schema = Span { start: 0, end: 0 };
     while remaining > 0
         decreases remaining
     {
@@ -479,12 +505,15 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
         if !scalar_atom(&data, item) {
             return None;
         }
+        if n == 1 && variant(&data, item, 1) != None {
+            boolean_schema = hash;
+        }
         remaining -= 1;
     }
     if !done(&atoms) {
         return None;
     }
-    Some(raw)
+    Some(CallArguments { record: raw, boolean_schema: boolean_schema })
 }
 
 // The discriminant belongs to each atom. The selected signed program
@@ -542,6 +571,9 @@ fn current_executable(
     };
     let mut sequence = reader(&data, items);
     let n = count(&data, &mut sequence);
+    // The 128 payment positions belong to independent transactions.
+    // A Batch consumes one position. Its governed instruction limit is
+    // checked by proposal_admission::batch_within against the opening.
     if n == 0 {
         return None;
     }
@@ -552,15 +584,25 @@ fn current_executable(
             return None;
         }
     };
-    if call.arguments.start != call.arguments.end {
+    let typed = call.arguments.start != call.arguments.end;
+    if typed && call.boolean_schema.start == call.boolean_schema.end {
         return None;
     }
+    call.batched = true;
+    call.next_item = sequence.at;
     let mut i = 1usize;
     while i < n
         decreases n - i
     {
         let next = field(&data, &mut sequence);
-        if !sequence.ok || !same_original(&data, first, next) {
+        if !sequence.ok {
+            return None;
+        }
+        if typed {
+            if batch_argument(&data, &call, next) == None {
+                return None;
+            }
+        } else if !same_original(&data, first, next) {
             return None;
         }
         i += 1;
@@ -573,14 +615,16 @@ fn current_executable(
     Some(call)
 }
 
-fn single_call(
-    data: &[u8],
-    exec: Span,
-    key: [u8; 32],
-    source: [u8; 32],
-    billed: u64,
-    payer: Limit,
-) -> Option<CurrentCall> {
+// All four extents must be consumed before comparing a signed target.
+#[derive(Copy)]
+struct Invocation {
+    address: Span,
+    hash: Span,
+    entry: Span,
+    encoded: Span,
+}
+
+fn invocation_fields(data: &[u8], exec: Span) -> Option<Invocation> {
     let invocation = match variant(&data, exec, 1) {
         Some(v) => v,
         None => {
@@ -592,10 +636,85 @@ fn single_call(
     let hash = field(&data, &mut r);
     let entry = field(&data, &mut r);
     let encoded = field(&data, &mut r);
-    if !done(&r) || !universal(&data, address) || hash.end - hash.start != 32 {
+    if !done(&r) {
         return None;
     }
-    let arguments = match current_arguments(&data, encoded) {
+    Some(Invocation { address: address, hash: hash, entry: entry, encoded: encoded })
+}
+
+fn batch_argument(data: &[u8], call: &CurrentCall, item: Span) -> Option<Span> {
+    let schema = call.boolean_schema;
+    let fields = match invocation_fields(&data, item) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let entry = fields.entry;
+    let selector = match payload::read_string(&data, entry.start, entry.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if selector.end != entry.end
+        || !same_original(&data, call.address, fields.address)
+        || !equal(&data, fields.hash, &call.code)
+        || !same_original(&data, call.selector, selector) {
+        return None;
+    }
+    let input = match call_arguments(&data, fields.encoded) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if same_original(&data, schema, input.boolean_schema) { Some(input.record) } else { None }
+}
+
+pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool {
+    if !call.batched
+        || call.boolean_schema.start == call.boolean_schema.end
+        || call.next_item >= call.end {
+        return false;
+    }
+    let mut remaining = reader(&data, Span { start: call.next_item, end: call.end });
+    let item = field(&data, &mut remaining);
+    if !remaining.ok {
+        return false;
+    }
+    let record = match batch_argument(&data, &call, item) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    call.next_item = remaining.at;
+    call.arguments = record;
+    true
+}
+
+fn single_call(
+    data: &[u8],
+    exec: Span,
+    key: [u8; 32],
+    source: [u8; 32],
+    billed: u64,
+    payer: Limit,
+) -> Option<CurrentCall> {
+    let fields = match invocation_fields(&data, exec) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let address = fields.address;
+    let hash = fields.hash;
+    let entry = fields.entry;
+    if !universal(&data, address) || hash.end - hash.start != 32 {
+        return None;
+    }
+    let input = match call_arguments(&data, fields.encoded) {
         Some(v) => v,
         None => {
             return None;
@@ -626,12 +745,15 @@ fn single_call(
     Some(CurrentCall {
         creation_time_ms: 0,
         repetitions: 1,
+        batched: false,
+        next_item: exec.end,
         authority: key,
         source: source,
         address: address,
         code: code,
         selector: selector,
-        arguments: arguments,
+        arguments: input.record,
+        boolean_schema: input.boolean_schema,
         review: Span { start: 0, end: 0 },
         gas: payer.gas,
         fee_asset: payer.id,
@@ -1409,6 +1531,34 @@ fn current_batch_checks_the_entire_signed_executable() {
             assert false;
         }
     }
+    // Repeat the same 108-byte item 129 times in one transaction.
+    // Compact body size = 8 + 129 * 108. The proposal still checks its
+    // instruction limit separately. Only the last selector is changed.
+    let mut many = [0u8; 13946];
+    many[0] = 4;
+    many[4] = 0xf4;
+    many[5] = 0x6c;
+    many[6] = 129;
+    let mut at = 14usize;
+    while at < many.len()
+        decreases many.len() - at
+    {
+        many[at] = wire[14 + (at - 14) % 108];
+        at += 1;
+    }
+    let all = Span { start: 0, end: many.len() };
+    let long = current_executable(&many, all, key, source, 14246, payer);
+    match long {
+        Some(v) => {
+            assert v.repetitions == 129 && v.batched && v.end == many.len();
+        }
+        None => {
+            assert false;
+        }
+    }
+    many[13943] = 99;
+    let changed = current_executable(&many, all, key, source, 14246, payer);
+    assert changed == None;
     // A second selector, a native item, an unclaimed tail and a missing
     // last item all prevent using the first item's binding for the batch.
     wire[227] = 99;
@@ -1425,6 +1575,62 @@ fn current_batch_checks_the_entire_signed_executable() {
     wire[6] = 3;
     let missing = current_executable(&wire, whole, key, source, 530, payer);
     assert missing == None;
+}
+
+#[test]
+fn boolean_batch_keeps_each_signed_argument_and_checks_the_entire_tail() {
+    // Iroha --contract-typed bool batch-argument-write, height three.
+    let original = b"04000000a8030200000000000000ce0101000000c8013d3c69726f6861633171797171717171717171717171713876737564773468726c6c7a663476787438767263756179386e7234726a7235676d776c64617a20b5b1cc42cfca9404544e24696229532f07b5f6a7abc7feb3d03b38e17841b8f5040372756e63016159000000000000004e525430000087eabd05a0dae4719e421ca815f344490031000000000000003c9bc1975d71c40d0220aab64f7a4a5312b6989b76cb4545baac1d5ed77b02adc1c8a3a3f56c130ef39f0f010000000000000006010000000101ce0101000000c8013d3c69726f6861633171797171717171717171717171713876737564773468726c6c7a663476787438767263756179386e7234726a7235676d776c64617a20b5b1cc42cfca9404544e24696229532f07b5f6a7abc7feb3d03b38e17841b8f5040372756e63016159000000000000004e525430000087eabd05a0dae4719e421ca815f3444900310000000000000053c46694e33deabe0220aab64f7a4a5312b6989b76cb4545baac1d5ed77b02adc1c8a3a3f56c130ef39f0f010000000000000006010000000100";
+    let mut wire = [0u8; 430];
+    let decoded = hex::decode(&original, &mut wire);
+    assert decoded == None;
+    let whole = Span { start: 0, end: wire.len() };
+    let key = [8u8; 32];
+    let source = [7u8; 32];
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    let mut call = match current_executable(&wire, whole, key, source, 730, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert call.batched && call.repetitions == 2 && call.end == whole.end;
+    assert call.arguments == Span { start: 133, end: 222 } && wire[221] == 1;
+    let review = [4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let attached = bind_current_review(&review, Span { start: 0, end: 12 }, &mut call);
+    assert !attached && call.review.start == call.review.end;
+    let advanced = advance_arguments(&wire, &mut call);
+    let extra = advance_arguments(&wire, &mut call);
+    assert advanced && !extra && call.repetitions == 2 && call.source == source;
+    assert call.arguments == Span { start: 341, end: 430 } && wire[429] == 0;
+    let changed = [224usize, 236, 293, 328, 331, 429];
+    let mut i = 0usize;
+    while i < changed.len()
+        decreases changed.len() - i
+    {
+        // Native item, address, registered hash, selector, option and CRC.
+        wire[changed[i]] ^= 1;
+        let refused = current_executable(&wire, whole, key, source, 730, payer);
+        assert refused == None;
+        wire[changed[i]] ^= 1;
+        i += 1;
+    }
+    // A single-item batch still differs from a direct call.
+    wire[4] = 216;
+    wire[5] = 1;
+    wire[6] = 1;
+    let only = Span { start: 0, end: 222 };
+    let mut one = match current_executable(&wire, only, key, source, 522, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let last = advance_arguments(&wire, &mut one);
+    let reviewed = bind_current_review(&review, Span { start: 0, end: 12 }, &mut one);
+    assert one.batched && one.repetitions == 1 && !last && !reviewed;
 }
 
 #[test]
