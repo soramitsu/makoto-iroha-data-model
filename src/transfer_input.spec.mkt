@@ -10,9 +10,10 @@ pub struct Batch {
     pub contract_gas: u64,
     /// An authorized guest return may still fail during ledger settlement.
     transfer_completion: Completion,
-    /// Only set after checking a signed, exact direct ledger grant.
-    transfer_granted: bool,
-    grant_operation: AssetGrant,
+    /// Only set after checking all direct grants from the signed envelope.
+    granted_count: usize,
+    grant_definition: [u8; 16],
+    mint_granted: bool,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
     pub denied_alias: Span,
@@ -76,17 +77,23 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 /// checks all instructions against its supported execution rules.
 pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 
-/// One native GrantBox::Permission from the signed payer to a protocol
-/// account. Both spans retain bare compact values, excluding the outer field
-/// length. The subject includes its eight-byte account length. The token
-/// includes its permission name and the exact Json. Compare chain with the
-/// authenticated ledger context before granting any authority.
+/// Direct GrantBox::Permission instructions from one signing payer to a
+/// single protocol subject. The first instruction is exposed as operation
+/// and token. All token spans exclude their outer compact length. Each
+/// retains the exact permission name and Json. The subject retains its
+/// eight-byte account length. The definition identifies the business
+/// holding independently of the signed fee currency. Authenticate both
+/// the chain and the business definition against the opening World.
 #[derive(Copy)]
 pub struct TransferGrant {
     pub operation: AssetGrant,
     pub token: Span,
     pub subject: Span,
     pub chain: u16,
+    pub definition: [u8; 16],
+    second: Span,
+    third: Span,
+    mint: bool,
 }
 
 /// The contract subject needs the specific privilege for this operation.
@@ -97,9 +104,16 @@ pub enum AssetGrant {
     Mint,
     Burn,
 }
-/// A projected grant retains its operation through settlement. The
-/// executor must check the definition owner before accepting Mint.
+/// The executor must check the definition owner for a mint grant at any
+/// position in the signed transaction.
 pub fn grants_mint(batch: &Batch) -> bool;
+
+/// Return the common definition only after checking the signed grants
+/// and consuming every instruction under the exact measured gas.
+pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
+
+/// Position in signed instruction order, independent of set storage order.
+pub fn grant_token_at(grant: &TransferGrant, index: usize) -> Option<Span>;
 
 /// Exact JSON asset and I105 source. Mint identifies the same pair as
 /// account and asset_definition fields. A burn grant encodes the Global
@@ -129,23 +143,30 @@ pub fn transfer_token(
 /// The definition in the token must be the transaction's fee definition.
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
+/// Accept one to three unconsumed direct grants. Each action occurs at
+/// most once. The issuer, subject, account namespace and definition must
+/// agree across every instruction. See ledger-mixed and ledger-other H3.
+/// Different actions on a holding are distinct permissions. Duplicate
+/// grants require separate rejection evidence and stay outside this path.
+pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant>;
+
 #[derive(Copy)]
 pub struct CurrentGrant {
     pub grant: TransferGrant,
     pub batch: Batch,
     pub source: [u8; 32],
 }
-/// Authenticate the signed input before projecting the original token and
+/// Authenticate the signed input before projecting the original tokens and
 /// subject. The caller must verify the existing authority record, transfer
 /// rights, deployed subject, Global definition and fee policy in the World.
-/// The returned batch retains the unconsumed instruction and signed fee.
+/// The returned batch retains the unconsumed instructions and signed fee.
 pub fn current_transfer_grant(
     data: &[u8],
     envelope: Span,
     network: [u8; 32],
 ) -> Option<CurrentGrant>;
 
-/// Rust gas.rs BASE_GRANT for an already registered signing controller.
+/// Rust gas.rs BASE_GRANT, per grant for an already registered signing controller.
 pub fn transfer_grant_gas() -> u64
     ensures result == 96u64;
 
@@ -252,9 +273,9 @@ pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 /// The execution owner authenticates the image, the absence of an authority
 /// record, grants, roles, events and rollback against the opening World.
 /// It also checks the available payer balance and the fee schedule.
-/// TransferGranted is reserved for the direct signed grant above. A
-/// matching single-source measurement consumes its one billable native
-/// instruction, charges 96 gas and carries no deployment fields or fault.
+/// TransferGranted is reserved for direct signed grants. A matching
+/// single-source measurement consumes every instruction in the transaction,
+/// charges 96 gas per grant and carries no deployment fields or fault.
 pub fn open_measured_current(
     data: &[u8],
     envelope: Span,
@@ -517,7 +538,7 @@ pub enum Completion {
     /// The transferred balance would be too low for the actual burn.
     /// Discard the queue and State before burning from the opening balance.
     TransferFeeShort,
-    /// One paid GrantBox::Permission as in the Rust H3 ledger grants.
+    /// One paid transaction containing up to three GrantBox::Permission instructions.
     TransferGranted,
     Deployed,
     AliasDenied,
