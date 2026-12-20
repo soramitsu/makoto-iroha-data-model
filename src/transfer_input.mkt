@@ -293,12 +293,45 @@ fn grant_chain(data: &[u8], owner: Span, id: [u8; 50]) -> Option<u16> {
     found
 }
 
-fn token_chain(data: &[u8], token: Span, payer: [u8; 32], definition: [u8; 16]) -> Option<u16> {
+pub fn grants_mint(batch: &Batch) -> bool {
+    batch.transfer_granted && batch.grant_operation == AssetGrant::Mint
+}
+
+fn token_operation(data: &[u8], token: Span) -> Option<AssetGrant> {
+    let mut permission = reader(&data, token);
+    let name = field(&data, &mut permission);
+    let transfer = b"\x10CanTransferAsset";
+    let mint = b"\x15CanMintAssetToAccount";
+    let burn = b"\x0cCanBurnAsset";
+    if !permission.ok {
+        return None;
+    }
+    if equal(&data, name, &transfer) {
+        return Some(AssetGrant::Transfer);
+    }
+    if equal(&data, name, &mint) {
+        return Some(AssetGrant::Mint);
+    }
+    if equal(&data, name, &burn) {
+        return Some(AssetGrant::Burn);
+    }
+    None
+}
+
+fn token_chain(
+    data: &[u8],
+    token: Span,
+    payer: [u8; 32],
+    definition: [u8; 16],
+    operation: AssetGrant,
+) -> Option<u16> {
+    if token_operation(&data, token) != Some(operation) {
+        return None;
+    }
     let mut permission = reader(&data, token);
     let name = field(&data, &mut permission);
     let value = field(&data, &mut permission);
-    let expected = b"\x10CanTransferAsset";
-    if !done(&permission) || !equal(&data, name, &expected) {
+    if !done(&permission) || name.start >= name.end {
         return None;
     }
     // The Permission Json and its contained string each have a length.
@@ -306,13 +339,45 @@ fn token_chain(data: &[u8], token: Span, payer: [u8; 32], definition: [u8; 16]) 
     let inner = field(&data, &mut json);
     let mut string = reader(&data, inner);
     let text = field(&data, &mut string);
-    let prefix = b"{\"asset\":\"";
     if !done(&json)
         || !done(&string)
-        || text.end - text.start <= prefix.len() + 3
-        || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix)
+        || text.end - text.start < 2
         || data[text.end - 2] != 34
         || data[text.end - 1] != 125 {
+        return None;
+    }
+    let id = match account_commitment::single_id(0, &payer, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if operation == AssetGrant::Mint {
+        let prefix = b"{\"account\":\"";
+        let middle = b"\",\"asset_definition\":\"";
+        if text.end - text.start <= prefix.len() + middle.len() + 3
+            || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix) {
+            return None;
+        }
+        let start = text.start + prefix.len();
+        let end = text.end - 2;
+        let mut split = start;
+        while split < end && data[split] != 34
+            decreases end - split
+        {
+            split += 1;
+        }
+        if end - split <= middle.len()
+            || !equal(&data, Span { start: split, end: split + middle.len() }, &middle)
+            || asset_literal::definition(&data, Span { start: split + middle.len(), end: end })
+                != Some(definition) {
+            return None;
+        }
+        return grant_chain(&data, Span { start: start, end: split }, id);
+    }
+    let prefix = b"{\"asset\":\"";
+    if text.end - text.start <= prefix.len() + 3
+        || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix) {
         return None;
     }
     let start = text.start + prefix.len();
@@ -327,12 +392,6 @@ fn token_chain(data: &[u8], token: Span, payer: [u8; 32], definition: [u8; 16]) 
         || asset_literal::definition(&data, Span { start: start, end: at }) != Some(definition) {
         return None;
     }
-    let id = match account_commitment::single_id(0, &payer, 0, 32) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     grant_chain(&data, Span { start: at + 1, end: end }, id)
 }
 
@@ -343,7 +402,18 @@ pub fn transfer_token(
     payer: [u8; 32],
     definition: [u8; 16],
 ) -> bool {
-    token_chain(&data, token, payer, definition) == Some(chain)
+    ledger_token(&data, token, chain, payer, definition, AssetGrant::Transfer)
+}
+
+pub fn ledger_token(
+    data: &[u8],
+    token: Span,
+    chain: u16,
+    payer: [u8; 32],
+    definition: [u8; 16],
+    operation: AssetGrant,
+) -> bool {
+    token_chain(&data, token, payer, definition, operation) == Some(chain)
 }
 
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant> {
@@ -387,13 +457,19 @@ pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant> {
     if id[0] != 20 {
         return None;
     }
-    let chain = match token_chain(&data, token, batch.authority, batch.fee_asset) {
+    let operation = match token_operation(&data, token) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    Some(TransferGrant { token: token, subject: subject, chain: chain })
+    let chain = match token_chain(&data, token, batch.authority, batch.fee_asset, operation) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(TransferGrant { operation: operation, token: token, subject: subject, chain: chain })
 }
 
 pub fn current_transfer_grant(
@@ -525,6 +601,7 @@ fn paid_batch(
         fault: fault,
         transfer_completion: Completion::Invocation,
         transfer_granted: false,
+        grant_operation: AssetGrant::Transfer,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         payload_bytes: billed,
@@ -1006,6 +1083,7 @@ fn settle_grant(signed: CurrentGrant, meter: &MeasuredCall) -> Option<Batch> {
     }
     let mut grant = signed.batch;
     grant.transfer_granted = true;
+    grant.grant_operation = signed.grant.operation;
     grant.remaining = 0;
     grant.cursor.start = grant.cursor.end;
     grant.contract_gas = meter.gas;
@@ -1109,9 +1187,17 @@ fn settle_deployment_current(
     Some(batch)
 }
 
+pub fn invocation_completion(completion: Completion) -> bool {
+    completion == Completion::Invocation || transfer_refusal(completion) != None
+}
+
 fn transfer_refusal(completion: Completion) -> Option<u8> {
     if completion == Completion::TransferDenied {
         Some(decision_code::TRANSFER_FOREIGN)
+    } else if completion == Completion::MintDenied {
+        Some(decision_code::MINT_DENIED)
+    } else if completion == Completion::BurnDenied {
+        Some(decision_code::BURN_DENIED)
     } else if completion == Completion::TransferOverdrawn {
         Some(decision_code::OVERDRAWN)
     } else if completion == Completion::TransferFeeShort {
@@ -1297,6 +1383,7 @@ fn projected_batch(
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
         transfer_granted: false,
+        grant_operation: AssetGrant::Transfer,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: key,
@@ -2126,6 +2213,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
         transfer_granted: false,
+        grant_operation: AssetGrant::Transfer,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: [0u8; 32],
@@ -2796,6 +2884,7 @@ fn a_refused_deployment_settles_under_its_registry_code() {
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
         transfer_granted: false,
+        grant_operation: AssetGrant::Transfer,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: [0u8; 32],
@@ -3043,4 +3132,72 @@ fn current_grant_preserves_the_subject_and_consumes_only_the_signed_permission()
         assert written == Some(334) && unsupported == None;
         i += 1;
     }
+}
+
+#[test]
+fn failed_supply_calls_are_paid_without_changing_the_vm_fault() {
+    let mut row = measured_invocation([3u8; 32], 150, no_fault());
+    row.completion = Completion::MintDenied;
+    let mint = [decision_code::MINT_DENIED];
+    let burn = [decision_code::BURN_DENIED];
+    let a = payments_match(&row, &mint, 1);
+    let b = payments_match(&row, &burn, 1);
+    row.completion = Completion::BurnDenied;
+    let c = payments_match(&row, &burn, 1);
+    let d = payments_match(&row, &mint, 1);
+    row.fault.kind = Trap::DecodeError;
+    let e = payments_match(&row, &burn, 1);
+    assert a && !b && c && !d && !e;
+}
+
+#[test]
+fn burn_permission_is_bound_to_the_exact_operation_signer_and_asset() {
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let definition = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let mut data = [0u8; 190];
+    let literal = b"0d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a22365445414a716262386f45506d4c6e636f4e694d52624c454b36747723736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d";
+    let decoded = hex::decode(&literal, &mut data);
+    assert decoded == None;
+    let range = Span { start: 0, end: data.len() };
+    let right = ledger_token(&data, range, 753, payer, definition, AssetGrant::Burn);
+    let other = ledger_token(&data, range, 753, payer, definition, AssetGrant::Mint);
+    let transfer = transfer_token(&data, range, 753, payer, definition);
+    let network = ledger_token(&data, range, 369, payer, definition, AssetGrant::Burn);
+    let target = ledger_token(&data, range, 753, [7u8; 32], definition, AssetGrant::Burn);
+    let different = ledger_token(&data, range, 753, payer, [5u8; 16], AssetGrant::Burn);
+    let short = ledger_token(
+        &data,
+        Span { start: 0, end: data.len() - 1 },
+        753,
+        payer,
+        definition,
+        AssetGrant::Burn,
+    );
+    assert right && !other && !transfer && !network && !target && !different && !short;
+}
+
+#[test]
+fn mint_permission_is_bound_to_the_exact_operation_signer_and_asset() {
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let definition = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let mut data = [0u8; 222];
+    let literal = b"161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a22365445414a716262386f45506d4c6e636f4e694d52624c454b367477227d";
+    let decoded = hex::decode(&literal, &mut data);
+    assert decoded == None;
+    let range = Span { start: 0, end: data.len() };
+    let right = ledger_token(&data, range, 753, payer, definition, AssetGrant::Mint);
+    let other = ledger_token(&data, range, 753, payer, definition, AssetGrant::Burn);
+    let transfer = transfer_token(&data, range, 753, payer, definition);
+    let network = ledger_token(&data, range, 369, payer, definition, AssetGrant::Mint);
+    let target = ledger_token(&data, range, 753, [7u8; 32], definition, AssetGrant::Mint);
+    let different = ledger_token(&data, range, 753, payer, [5u8; 16], AssetGrant::Mint);
+    let short = ledger_token(
+        &data,
+        Span { start: 0, end: data.len() - 1 },
+        753,
+        payer,
+        definition,
+        AssetGrant::Mint,
+    );
+    assert right && !other && !transfer && !network && !target && !different && !short;
 }

@@ -10,8 +10,9 @@ pub struct Batch {
     pub contract_gas: u64,
     /// An authorized guest return may still fail during ledger settlement.
     transfer_completion: Completion,
-    /// Only set after checking a signed direct CanTransferAsset grant.
+    /// Only set after checking a signed, exact direct ledger grant.
     transfer_granted: bool,
+    grant_operation: AssetGrant,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
     pub denied_alias: Span,
@@ -82,10 +83,35 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
 /// authenticated ledger context before granting any authority.
 #[derive(Copy)]
 pub struct TransferGrant {
+    pub operation: AssetGrant,
     pub token: Span,
     pub subject: Span,
     pub chain: u16,
 }
+
+/// The contract subject needs the specific privilege for this operation.
+/// Owning a balance suffices to authorize a debit. Only the definition
+/// owner may issue an exact CanMintAssetToAccount grant.
+pub enum AssetGrant {
+    Transfer,
+    Mint,
+    Burn,
+}
+/// A projected grant retains its operation through settlement. The
+/// executor must check the definition owner before accepting Mint.
+pub fn grants_mint(batch: &Batch) -> bool;
+
+/// Exact JSON asset and I105 source. Mint identifies the same pair as
+/// account and asset_definition fields. A burn grant encodes the Global
+/// AssetId as a single asset field. Never substitute a transfer grant.
+pub fn ledger_token(
+    data: &[u8],
+    token: Span,
+    chain: u16,
+    payer: [u8; 32],
+    definition: [u8; 16],
+    operation: AssetGrant,
+) -> bool;
 
 /// Validate the canonical CanTransferAsset token for exactly the payer's
 /// Global holding of definition. The Json carries an AssetDefinitionId,
@@ -480,6 +506,10 @@ pub enum Completion {
     /// Rust executor_initial_permission_authority, queued TransferAsset.
     /// NotPermitted is a post-return refusal, separate from an IVM trap.
     TransferDenied,
+    /// The deployed subject lacks the exact grant after a successful
+    /// return. The Initial executor uses separate NotPermitted reasons.
+    MintDenied,
+    BurnDenied,
     /// An existing physical source had too little quantity for a queued
     /// debit, including after earlier debits. Rust Math::NotEnoughQuantity
     /// rolls back the complete overlay but retains the guest charge.
@@ -487,9 +517,13 @@ pub enum Completion {
     /// The transferred balance would be too low for the actual burn.
     /// Discard the queue and State before burning from the opening balance.
     TransferFeeShort,
-    /// A single paid GrantBox::Permission as in Rust ledger-transfer H3.
+    /// One paid GrantBox::Permission as in the Rust H3 ledger grants.
     TransferGranted,
     Deployed,
     AliasDenied,
     ArtifactRefused,
 }
+
+/// Whether the completion belongs to a protected invocation, including
+/// the paid rejections discovered while applying its queued instructions.
+pub fn invocation_completion(completion: Completion) -> bool;
