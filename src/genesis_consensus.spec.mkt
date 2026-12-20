@@ -46,6 +46,10 @@ pub struct Initial {
 /// NPoS genesis additionally requires the frozen Global XOR precision and epoch bounds.
 /// The deployment, block, transaction and issuer signatures are checked by the caller.
 pub fn initial(wire: &[u8], used: usize) -> Option<Initial>;
+/// The same projection for Rust a1fce15b31. Each external signed transaction
+/// includes a fourth, nonempty AuthorityWitness field. The caller authenticates
+/// the envelope and checks that the witness opens the committed issuer ID.
+pub fn initial_current(wire: &[u8], used: usize) -> Option<Initial>;
 /// Project the complete election from a signed NPoS original after validating its mode.
 pub fn election(wire: &[u8], used: usize) -> Option<Election>;
 /// Parse the signed NPoS JSON and check the active election bounds for native NPoS.

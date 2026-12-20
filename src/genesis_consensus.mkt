@@ -1001,7 +1001,7 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
 
     true
 }
-fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
+fn entry(d: &[u8], row: Span, found: &mut Found, current: bool) -> bool {
     let tag = match payload::read_tag(&d, row.start, row.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -1021,6 +1021,12 @@ fn entry(d: &[u8], row: Span, found: &mut Found) -> bool {
     let sig = field(&d, &mut e);
     let body = field(&d, &mut e);
     let multi = field(&d, &mut e);
+    if current {
+        let witness = field(&d, &mut e);
+        if witness.start == witness.end {
+            return false;
+        }
+    }
     if !done(&e) {
         return false;
     }
@@ -1071,6 +1077,7 @@ fn selections(
     election: bool,
     collect_parameters: bool,
     collect_fees: bool,
+    current: bool,
 ) -> Option<Found> {
     let v_x00 = b"\x00";
 
@@ -1126,7 +1133,7 @@ fn selections(
         if !seq.ok {
             return None;
         }
-        let ok = entry(&wire, row, &mut found);
+        let ok = entry(&wire, row, &mut found, current);
         if !ok {
             return None;
         }
@@ -1138,7 +1145,7 @@ fn selections(
     Some(found)
 }
 pub fn read(wire: &[u8], used: usize) -> Option<Metadata> {
-    let f = match selections(&wire, used, false, false, false) {
+    let f = match selections(&wire, used, false, false, false, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1368,7 +1375,13 @@ pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election> {
     policy(&wire, span, true)
 }
 pub fn initial(wire: &[u8], used: usize) -> Option<Initial> {
-    let f = match selections(&wire, used, true, false, false) {
+    initial_with_profile(&wire, used, false)
+}
+pub fn initial_current(wire: &[u8], used: usize) -> Option<Initial> {
+    initial_with_profile(&wire, used, true)
+}
+fn initial_with_profile(wire: &[u8], used: usize, current: bool) -> Option<Initial> {
+    let f = match selections(&wire, used, true, false, false, current) {
         Some(v) => v,
         None => {
             return None;
@@ -1438,7 +1451,7 @@ fn clock_and_transport(cadence: u64, p: &[u64; 8]) -> bool {
 }
 
 pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]> {
-    let f = match selections(&wire, used, true, true, false) {
+    let f = match selections(&wire, used, true, true, false, false) {
         Some(v) => v,
         None => {
             return None;
@@ -1526,7 +1539,7 @@ fn signed_v1_clock_and_retry_bounds() {
 }
 
 pub fn root_fee_json(wire: &[u8], used: usize) -> Option<Span> {
-    let f = match selections(&wire, used, true, false, true) {
+    let f = match selections(&wire, used, true, false, true, false) {
         Some(v) => v,
         None => {
             return None;
