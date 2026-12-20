@@ -211,6 +211,87 @@ pub fn governed_current(
     check(&receipt_wire, receipt, &proposal, entry, network, height, Some(policy), true)
 }
 
+fn fits(bytes: usize, receipt: Span, height: u64) -> bool {
+    receipt.start < receipt.end
+        && receipt.end <= bytes
+        && height > 0
+        && receipt.end - receipt.start <= 16384 - 40
+}
+
+pub fn governed_measured_current(
+    receipt_wire: &[u8],
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
+    measured: Option<transfer_input::MeasuredCall>,
+    verdict: u8,
+) -> bool {
+    let meter = match measured {
+        None => {
+            return governed_current(
+                &receipt_wire,
+                receipt,
+                &proposal,
+                entry,
+                network,
+                height,
+                policy,
+            );
+        }
+        Some(v) => v,
+    };
+    if height < 2 {
+        return false;
+    }
+    match receipt {
+        Some(s) => {
+            if !fits(receipt_wire.len(), s, height) {
+                return false;
+            }
+        }
+        None => {}
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let batch = match transfer_input::open_measured_current(
+        &proposal,
+        envelope,
+        network,
+        Some(meter),
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if transfer_input::settled_verdict(batch) != Some(verdict) || batch.fee_asset != policy.asset {
+        return false;
+    }
+    let gas = batch.contract_gas;
+    match receipt {
+        None => charge_metered(policy, batch.payload_bytes, batch.count as u64, gas)
+            == Some(quantity::zero()),
+        Some(s) => paid(
+            &receipt_wire,
+            s,
+            &proposal,
+            envelope,
+            height,
+            Some(policy),
+            true,
+            batch,
+            gas,
+        ),
+    }
+}
+
 fn check(
     receipt_wire: &[u8],
     supplied: Option<Span>,
@@ -223,10 +304,7 @@ fn check(
 ) -> bool {
     match supplied {
         Some(s) => {
-            if s.start >= s.end
-                || s.end > receipt_wire.len()
-                || height == 0
-                || s.end - s.start > 16384 - 40 {
+            if !fits(receipt_wire.len(), s, height) {
                 return false;
             }
         }
@@ -280,6 +358,20 @@ fn check(
             return batch.count > 0;
         }
     };
+    paid(&receipt_wire, receipt, &proposal, envelope, height, policy, current, batch, metered)
+}
+
+fn paid(
+    receipt_wire: &[u8],
+    receipt: Span,
+    proposal: &[u8],
+    envelope: Span,
+    height: u64,
+    policy: Option<Schedule>,
+    current: bool,
+    batch: transfer_input::Batch,
+    metered: u64,
+) -> bool {
     let mut r = reader(&receipt_wire, receipt);
     let version = field(&receipt_wire, &mut r);
     let source = field(&receipt_wire, &mut r);
@@ -387,4 +479,25 @@ fn meter_uses_widened_quantities_and_rejects_gas_overflow() {
     let expected = quantity::from_u64(742);
     let overflow = charge(policy, 16, u64::MAX);
     assert cost == Some(expected) && overflow == None;
+}
+
+#[test]
+fn signed_deployments_and_invocations_charge_the_actual_execution() {
+    let policy = Schedule {
+        asset: [0u8; 16],
+        base: quantity::from_u64(2),
+        per_byte: quantity::zero(),
+        per_instruction: quantity::from_u64(1),
+        per_gas: quantity::from_u64(1),
+    };
+    let h2 = charge_metered(policy, 2591, 3, 719);
+    let h3 = charge_metered(policy, 407, 0, 36);
+    let h4 = charge_metered(policy, 407, 0, 28);
+    let boolean = charge_metered(policy, 507, 0, 253);
+    let deploy = quantity::from_u64(724);
+    let called = quantity::from_u64(38);
+    let failed = quantity::from_u64(30);
+    let prepared = quantity::from_u64(255);
+    assert h2 == Some(deploy) && h3 == Some(called);
+    assert h4 == Some(failed) && boolean == Some(prepared);
 }

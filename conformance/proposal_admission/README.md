@@ -47,3 +47,16 @@ The Boolean identity capture uses the same driver with `C10_BOOL_IMAGE` set to t
 H3 supplies true with a gas cap of 1,000. H4 supplies false at the accepted cap of 294. Both signed invocations carry empty metadata, bill 507 bytes and consume 253 gas. The comparison checks the complete 89-byte argument frame recovered from each signed payload. A separately signed sibling with a Tag atom in place of Bool is refused by both implementations. The model checks the frame and Boolean shape. Resolving an omitted argument against the actual signature, matching a schema hash and enforcing the preparation budget require the selected guest and are checked by the peer.
 
 The alias-denial capture uses the Unit image with `--contract-no-grant`. The Rust worker denies `state_probe::universal` at instruction three. It charges 719 gas and a fee of 724, retains the authority record and emits only fee and time events. No contract, subject or alias is published. The model receives the measured denial after the execution owner checks permissions and rollback. It requires four empty deployment event digests and returns the signed alias text for rejection 181. The comparison checks Rust's complete rejection message, original receipt, both instruction limits and local refusals for retained event digests and inconsistent gas.
+
+## Current measured receipts
+
+`receipt_cases.py` replays each of the seven signed transactions above with its exact Rust `receipt-0.bare`, checked against `output-0.bare`. It sends the measured execution, governed rates and receipt to `fee_receipt::governed_measured_current` separately from ordinary proposal admission.
+
+Build `receipt_cases.rs` with Rust 2024 and the reference build's `iroha_data_model`, `iroha_crypto` and `norito` archives. The saved variants use the same `nexus_fee_receipt.rs` as `a1fce15b31` (Git blob `834586358c8951815dd0d81a76bac43bc6cc5115`). The oracle reads the original blocks and receipts from the three saved captures. It decodes the real external entry, checks the receipt with `NexusFeeReceipt::validate_for_network_input`, and returns the Rust verdict and canonical bytes for the original and 13 variants.
+
+```sh
+python3 -B "$dir/receipt_cases.py"
+python3 -B "$dir/receipt_cases.py" --oracle "$RECEIPT_CASES"
+```
+
+The second command repeats the Rust checks and compares the complete stream to the saved evidence. Add `--write-fixture` to replace that stream after a successful run. Rust rejects ten variants per input, including a changed payer, a fee above the signed limit and omission of the 50 witness bytes. Three more variants repair the arithmetic after altering the instruction count, gas used or base rate. Those pass Rust's input and arithmetic check. Makoto also compares them with the certified execution and governed rates, so it must refuse all three. Twelve further local checks per input vary the receipt presence, rates, currency, measurement, verdict, source, network, height and framing. A zero computed fee requires an absent receipt.

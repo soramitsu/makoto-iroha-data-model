@@ -46,6 +46,64 @@ fn word() -> Option<u64>
     Some(n)
 }
 
+fn receipt_case(
+    proposal: &[u8],
+    entry: payload::Span,
+    network: [u8; 32],
+    meter: transfer_input::MeasuredCall,
+) -> u8
+    uses io
+{
+    let height = match word() {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let verdict = match read_byte() {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut asset = [0u8; 16];
+    let mut rates = [0u8; 4];
+    let currency = fill(&mut asset, 16);
+    let schedule = fill(&mut rates, 4);
+    let size = match word() {
+        Some(v) => v as usize,
+        None => {
+            return 2;
+        }
+    };
+    let mut receipt = [0u8; 16384];
+    let bytes = fill(&mut receipt, size);
+    let tail = read_byte();
+    if !currency || !schedule || !bytes || tail != None {
+        return 2;
+    }
+    let policy = fee_receipt::Schedule {
+        asset: asset,
+        base: quantity::from_u64(rates[0] as u64),
+        per_byte: quantity::from_u64(rates[1] as u64),
+        per_instruction: quantity::from_u64(rates[2] as u64),
+        per_gas: quantity::from_u64(rates[3] as u64),
+    };
+    let supplied = if size == 0 { None } else { Some(payload::Span { start: 0, end: size }) };
+    let valid = fee_receipt::governed_measured_current(
+        &receipt,
+        supplied,
+        &proposal,
+        entry,
+        network,
+        height,
+        policy,
+        Some(meter),
+        verdict,
+    );
+    if valid { 0 } else { 1 }
+}
+
 fn call_case(
     deploy: bool,
     has_record: bool,
@@ -100,7 +158,7 @@ fn call_case(
         }
     }
     let tail = read_byte();
-    if !payer || !image || !target || tail != None {
+    if !payer || !image || !target || (tail != None && tail != Some(5u8)) {
         return 2;
     }
     let gas = match used {
@@ -127,23 +185,25 @@ fn call_case(
         };
         meter.events = events;
     }
-    let mut actual = [0u8; 2048];
-    let admitted = proposal_admission::measured_current(
-        &proposal,
-        b,
-        network,
-        block,
-        &params,
-        p,
-        &mut actual,
-        true,
-        Some(meter),
-    );
-    if !admitted {
-        return 1;
-    }
-    if actual != expected {
-        return 2;
+    if tail == None {
+        let mut actual = [0u8; 2048];
+        let admitted = proposal_admission::measured_current(
+            &proposal,
+            b,
+            network,
+            block,
+            &params,
+            p,
+            &mut actual,
+            true,
+            Some(meter),
+        );
+        if !admitted {
+            return 1;
+        }
+        if actual != expected {
+            return 2;
+        }
     }
     let entries = match transfer_input::entries_current(&proposal, b) {
         Some(v) => v,
@@ -156,6 +216,9 @@ fn call_case(
     let entry = compact_record::field(&proposal, &mut r);
     if n != 1 || !compact_record::done(&r) {
         return 2;
+    }
+    if tail == Some(5u8) {
+        return receipt_case(&proposal, entry, network, meter);
     }
     let envelope = match transfer_input::envelope(&proposal, entry) {
         Some(v) => v,

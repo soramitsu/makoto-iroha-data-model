@@ -54,6 +54,28 @@ pub fn governed_current(
     policy: Schedule,
 ) -> bool;
 
+/// With no measurement use governed_current. Otherwise authenticate this
+/// single external invocation or first deployment under open_measured_current.
+/// Require the measured verdict and charge the exact completed work even
+/// for a paid invocation fault or a rolled-back alias denial. Compare all
+/// rates, the fee asset, signed maximum, source, committed payer and amount
+/// to the direct Global burn. Only a zero computed fee admits no receipt.
+/// Rust NexusFeeReceipt::validate_for_network_input checks the signed input
+/// and arithmetic. The authorized measurement also binds the actual gas and
+/// instruction count. State authenticates that measurement, policy, complete
+/// admission quote and opening balance before this receipt check.
+pub fn governed_measured_current(
+    receipt_wire: &[u8],
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
+    measured: Option<transfer_input::MeasuredCall>,
+    verdict: u8,
+) -> bool;
+
 /// Price a signed nonempty native transfer from its complete payload frame size,
 /// instruction count and the parent State's rates. Each transfer instruction uses 180 gas.
 pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity>;
