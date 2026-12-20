@@ -13,6 +13,7 @@ pub struct Batch {
     /// Only set after checking all direct grants from the signed envelope.
     granted_count: usize,
     grant_definition: [u8; 16],
+    grant_secondary_burn: [u8; 16],
     mint_granted: bool,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
@@ -81,9 +82,10 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
 /// single protocol subject. The first instruction is exposed as operation
 /// and token. All token spans exclude their outer compact length. Each
 /// retains the exact permission name and Json. The subject retains its
-/// eight-byte account length. The definition identifies the business
-/// holding independently of the signed fee currency. Authenticate both
-/// the chain and the business definition against the opening World.
+/// eight-byte account length. The primary definition is the mint or
+/// transfer holding, or the sole burn holding when neither is present.
+/// Authenticate the chain and each named definition against the opening
+/// World independently of the signed fee currency.
 #[derive(Copy)]
 pub struct TransferGrant {
     pub operation: AssetGrant,
@@ -91,6 +93,8 @@ pub struct TransferGrant {
     pub subject: Span,
     pub chain: u16,
     pub definition: [u8; 16],
+    // The all-zero value is outside the set of canonical UUIDv4 IDs.
+    secondary: [u8; 16],
     second: Span,
     third: Span,
     mint: bool,
@@ -108,9 +112,17 @@ pub enum AssetGrant {
 /// position in the signed transaction.
 pub fn grants_mint(batch: &Batch) -> bool;
 
-/// Return the common definition only after checking the signed grants
+/// The other Global definition, only for an explicit CanBurnAsset on
+/// the same payer's holding. Never grants mint or transfer rights.
+pub fn secondary_burn(grant: &TransferGrant) -> Option<[u8; 16]>;
+
+/// Return the primary definition only after checking the signed grants
 /// and consuming every instruction under the exact measured gas.
 pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
+
+/// The distinct burn definition from the same consumed grant transaction.
+/// Unsettled, single-definition and non-grant batches have no second ID.
+pub fn granted_secondary_burn(batch: &Batch) -> Option<[u8; 16]>;
 
 /// Position in signed instruction order, independent of set storage order.
 pub fn grant_token_at(grant: &TransferGrant, index: usize) -> Option<Span>;
@@ -144,10 +156,11 @@ pub fn transfer_token(
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
 /// Accept one to three unconsumed direct grants. Each action occurs at
-/// most once. The issuer, subject, account namespace and definition must
-/// agree across every instruction. See ledger-mixed and ledger-other H3.
-/// Different actions on a holding are distinct permissions. Duplicate
-/// grants require separate rejection evidence and stay outside this path.
+/// most once. The issuer, subject and account namespace must agree across
+/// every instruction. Mint and transfer must name the same Global holding.
+/// A single exact burn can name a second definition of that payer, even
+/// if the burn comes first. Preserve the original signed instruction order.
+/// Duplicate actions stay outside this path, including across definitions.
 pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
 #[derive(Copy)]
@@ -158,7 +171,7 @@ pub struct CurrentGrant {
 }
 /// Authenticate the signed input before projecting the original tokens and
 /// subject. The caller must verify the existing authority record, transfer
-/// rights, deployed subject, Global definition and fee policy in the World.
+/// rights, deployed subject, Global definitions and fee policy in the World.
 /// The returned batch retains the unconsumed instructions and signed fee.
 pub fn current_transfer_grant(
     data: &[u8],
