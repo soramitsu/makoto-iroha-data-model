@@ -44,11 +44,20 @@ pub struct OrdinaryFields {
     pub routes: Span,
 }
 /// Validate the baseline one-leg Global route and its protocol plan digest.
+/// Require the historical fixed-array parent-service CommitQC at height 3+.
 pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields>;
+
+/// Same fields, selecting the counted 96-byte BLS parent-service aggregate
+/// (Rust a1fce15b31) exclusively. Both profiles require no parent at height 2
+/// and a CommitQC at the preceding height thereafter. The caller verifies
+/// finality and authenticates transactions separately.
+pub fn ordinary_fields_current(data: &[u8], used: usize) -> Option<OrdinaryFields>;
 
 /// Locate the external-entrypoint vector in a typed, unsigned, resultless V1 proposal.
 /// The caller supplies an already certified proposal and trusted parent State.
 pub fn entries(data: &[u8], used: usize) -> Option<Span>;
+/// As entries, with the parent-service profile of ordinary_fields_current.
+pub fn entries_current(data: &[u8], used: usize) -> Option<Span>;
 /// Unwrap a complete, ordinary External transaction entry from the vector.
 pub fn envelope(data: &[u8], entry: Span) -> Option<Span>;
 /// Authenticate an ordinary single-authority transaction in data[envelope.start..envelope.end].

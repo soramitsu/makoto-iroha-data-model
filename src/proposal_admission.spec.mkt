@@ -36,7 +36,8 @@ pub fn ordinary(
 /// The ordinary admission rules above for the four-field compact signed
 /// transactions in account_id_commitment.md §5. Include the witness in
 /// the signed-frame size limit. Timing and the external intent hash still
-/// use the bare payload alone. No historical fallback or measured calls.
+/// use the bare payload alone. From height 3 require the counted BLS
+/// parent-service aggregate. No historical fallback or measured calls.
 pub fn ordinary_current(
     proposal: &[u8],
     used: usize,

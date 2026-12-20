@@ -720,7 +720,7 @@ fn header_height(data: &[u8], s: Span) -> u64 {
 
 // Parent service certificates identify validators' consensus participation. The
 // Rust penalty handler may also change staking balances when an action is present.
-fn service_only(data: &[u8], s: Span, height: u64) -> bool {
+fn service_only(data: &[u8], s: Span, height: u64, current: bool) -> bool {
     if word(&data, s, 1) == Some(0) {
         return height == 2;
     }
@@ -765,7 +765,12 @@ fn service_only(data: &[u8], s: Span, height: u64) -> bool {
             return false;
         }
     };
-    match qc_wire::decode(&data, body.start, body.end) {
+    let certificate = if current {
+        qc_wire::decode_bls_v2(&data, body.start, body.end)
+    } else {
+        qc_wire::decode(&data, body.start, body.end)
+    };
+    match certificate {
         Some(cert) => cert.subject.kind == VoteKind::Commit
             && cert.subject.context.height == height - 1,
         None => false,
@@ -773,6 +778,14 @@ fn service_only(data: &[u8], s: Span, height: u64) -> bool {
 }
 
 pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields> {
+    fields_for(&data, used, false)
+}
+
+pub fn ordinary_fields_current(data: &[u8], used: usize) -> Option<OrdinaryFields> {
+    fields_for(&data, used, true)
+}
+
+fn fields_for(data: &[u8], used: usize, current: bool) -> Option<OrdinaryFields> {
     let body = match compact_record::signed_block(&data, used) {
         Some(v) => v,
         None => {
@@ -804,7 +817,7 @@ pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields> {
         || height < 2
         || word(&data, commitments, 1) != Some(0)
         || word(&data, pins, 1) != Some(0)
-        || !service_only(&data, effects, height)
+        || !service_only(&data, effects, height, current)
         || option_value(&data, policies) == None
         || option_value(&data, beacon) == None {
         return None;
@@ -820,6 +833,13 @@ pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields> {
             entries: transactions,
             routes: routes,
         }),
+        None => None,
+    }
+}
+
+pub fn entries_current(data: &[u8], used: usize) -> Option<Span> {
+    match ordinary_fields_current(&data, used) {
+        Some(v) => Some(v.entries),
         None => None,
     }
 }
@@ -1031,24 +1051,47 @@ fn parent_service_qc_allows_no_evidence_or_penalty_actions() {
     let decoded_effects = hex::decode(&effects_hex, &mut effects);
     assert decoded_effects == None;
     let span = Span { start: 0, end: effects.len() };
-    let parent = service_only(&effects, span, 3);
-    let stale = service_only(&effects, span, 4);
-    assert parent && !stale;
+    let parent = service_only(&effects, span, 3, false);
+    let stale = service_only(&effects, span, 4, false);
+    let current = service_only(&effects, span, 3, true);
+    assert parent && !stale && !current;
     let absence = [0u8];
     let opt = Span { start: 0, end: 1 };
-    let early = service_only(&absence, opt, 2);
-    let missing = service_only(&absence, opt, 3);
+    let early = service_only(&absence, opt, 2, false);
+    let missing = service_only(&absence, opt, 3, false);
     assert early && !missing;
     // Change the evidence count, then the penalty count, outside the nested QC.
     effects[effects.len() - 17] = 1;
-    let evidence = service_only(&effects, span, 3);
+    let evidence = service_only(&effects, span, 3, false);
     effects[effects.len() - 17] = 0;
     effects[effects.len() - 8] = 1;
-    let penalty = service_only(&effects, span, 3);
+    let penalty = service_only(&effects, span, 3, false);
     effects[effects.len() - 8] = 0;
     effects[effects.len() - 19] ^= 1;
-    let damaged = service_only(&effects, span, 3);
+    let damaged = service_only(&effects, span, 3, false);
     assert !evidence && !penalty && !damaged;
+}
+
+#[test]
+fn current_parent_service_requires_counted_bls_aggregate() {
+    // Rust H3 parent-service bundle with the counted AggregateSignatureV2.
+    let mut effects = [0u8; 359];
+    let effects_hex = b"01e402d00201cd0245010000000000004e525430000078f4337811dcbab04d66bfd0d4103376001d010000000000005a5b0aab83e0056d0204010000002120f4ae35c3949e87d8f783a641ed6bd68ca652b0427dd96c706136175e9f31c0e12b0800000000000000002120a93d6402c57faccad6a4ef44acc108e27e0838453b01c98fe5f64f746505d61b080200000000000000080100000000000000212026d919380bb5f7e05140bfb4b5303a8524ebd12efa8ecdf9af9ecdc647d416312120d63d3ef7d7216d2ae3bd831d6aab2d40156b4da83e46e475f63b7b7a92f3f22f0a0901000000000000000b686000000000000000b57f623354ef44377bdd9d734ca01f01489c8d88b66f7601ab33c030a661e4c321945c2a0c0e3b11780d27fb3ff2a8b7063f2b080c613df59de67e2bc1538b83ec4896e2b88833c5c710557cee195ee1fa086775b4b21cd097869567fc81f5fb080000000000000000080000000000000000";
+    let decoded_effects = hex::decode(&effects_hex, &mut effects);
+    assert decoded_effects == None;
+    let span = Span { start: 0, end: effects.len() };
+    let parent = service_only(&effects, span, 3, true);
+    let stale = service_only(&effects, span, 4, true);
+    let early = service_only(&effects, span, 2, true);
+    let historical = service_only(&effects, span, 3, false);
+    assert parent && !stale && !early && !historical;
+    effects[effects.len() - 19] ^= 1;
+    let damaged = service_only(&effects, span, 3, true);
+    let absence = [0u8];
+    let opt = Span { start: 0, end: 1 };
+    let first = service_only(&absence, opt, 2, true);
+    let missing = service_only(&absence, opt, 3, true);
+    assert !damaged && first && !missing;
 }
 
 #[test]

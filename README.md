@@ -32,7 +32,7 @@ six Bech32m checksum digits. Its caller authenticates account membership.
 
 ## Reading transfers for balance execution
 
-Use `transfer_input::entries` on a certified compact V1 resultless proposal. It validates the block envelope and original header, then locates the ordered external transaction vector. It accepts the global coordinator route and rejects lane merges, DA commitment and pin bundles, and NPoS evidence or penalty actions. From height three it requires a typed parent-service CommitQC for the preceding height. The node authenticates the original certified proposal and parent separately. A proposal with no attached route context requires a trusted global execution context from the caller.
+For certified compact V1 resultless proposals, use `transfer_input::entries_current` for the current profile and `transfer_input::entries` for the historical profile. Each reader validates the block envelope and original header, then locates the ordered external transaction vector. It accepts the global coordinator route and rejects lane merges, DA commitment and pin bundles, and NPoS evidence or penalty actions. From height three it requires a typed parent-service CommitQC for the preceding height. Choose the profile from trusted configuration. The current reader requires a counted 96-byte BLS aggregate and the historical reader requires the fixed array. The node authenticates the original certified proposal and parent separately. A proposal with no attached route context requires a trusted global execution context from the caller.
 
 ### Current commitment accounts
 

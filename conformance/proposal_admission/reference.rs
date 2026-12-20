@@ -194,6 +194,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         assert_eq!(result.is_ok(), expected, "{name} {reason}");
         writeln!(manifest, "{name}\t{}\t{block}", u8::from(result.is_ok()))?;
     }
+    // The first non-genesis proposal has no parent service. Publish it to
+    // exercise the real quorum certificate in the next ordinary proposal.
+    assert_eq!(chain.commit(vec![make(start, maximum, 1)?]), [true]);
+    let tx = make(block, maximum, 61)?;
+    let hash = *tx.hash().as_ref();
+    let next = chain.proposal(None, vec![tx]);
+    assert!(next.npos_consensus_effects().is_some());
+    let time = u64::try_from(next.header().creation_time().as_millis())?;
+    for (name, expected) in [("parent_service", true), ("missing_parent_service", false)] {
+        let mut proposal = next.clone();
+        if !expected {
+            proposal.set_npos_consensus_effects(None);
+        }
+        fs::write(dir.join(format!("{name}.nrt")), payload::encode(&proposal)?)?;
+        fs::write(dir.join(format!("{name}.hashes")), hash)?;
+        let result = chain.begin_proposal(proposal, Default::default());
+        let reason = result.as_ref().err().map_or("accepted", String::as_str);
+        eprintln!("{name} {reason}");
+        assert_eq!(result.is_ok(), expected, "{name} {reason}");
+        writeln!(manifest, "{name}\t{}\t{time}", u8::from(result.is_ok()))?;
+    }
     fs::write(dir.join("network"), network.as_bytes())?;
     Ok(())
 }

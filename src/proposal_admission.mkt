@@ -345,7 +345,12 @@ fn admit(
             return false;
         }
     };
-    let fields = match transfer_input::ordinary_fields(&proposal, used) {
+    let original = if current {
+        transfer_input::ordinary_fields_current(&proposal, used)
+    } else {
+        transfer_input::ordinary_fields(&proposal, used)
+    };
+    let fields = match original {
         Some(s) => s,
         None => {
             return false;
