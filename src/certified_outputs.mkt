@@ -27,6 +27,7 @@ struct Commitment {
 }
 #[derive(Copy)]
 struct Executed {
+    proposal: Span,
     execution: Commitment,
     block_result: Span,
 }
@@ -286,7 +287,7 @@ fn authenticate(data: &[u8], used: usize, height: u64, expected: &[u8; 32]) -> O
     if !same_executed_wire(&data, block_result.end, &execution) {
         return None;
     }
-    Some(Executed { execution: execution, block_result: results })
+    Some(Executed { proposal: proposal, execution: execution, block_result: results })
 }
 
 pub fn world_root(
@@ -989,4 +990,238 @@ pub fn world_extends(
         Some(c) => c.parent_world == expected_parent,
         None => false,
     }
+}
+
+// The signed input vector lives in the authenticated executed wire. Check
+// its shape and count. The peer verifies the actual signatures and root.
+fn network_time(data: &[u8], proposal: Span, height: u64, inputs: Leaves) -> Option<u64> {
+    let mut p = reader(&data, proposal);
+    let header = field(&data, &mut p);
+    let entries = field(&data, &mut p);
+    let mut buf = [0u8; 512];
+    let n = header.end - header.start;
+    if !p.ok || n > buf.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        buf[i] = data[header.start + i];
+        i += 1;
+    }
+    let identity = match block_header::decode(&buf, n) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut list = reader(&data, entries);
+    let size = count(&data, &mut list);
+    if !list.ok
+        || size as u64 != inputs.count
+        || identity.height != height
+        || identity.entry_root != inputs.root {
+        return None;
+    }
+    i = 0;
+    while i < size
+        decreases size - i
+    {
+        let item = field(&data, &mut list);
+        match variant(&data, item, 0) {
+            Some(v) => {
+                if v.start == v.end {
+                    return None;
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if done(&list) { Some(identity.creation_time_ms) } else { None }
+}
+
+// GovernanceBlockStart(6). CastingClockPrelude is an inline enum record.
+// CastingClockEstablished(2) has one framed record containing the scope
+// digest (64 raw bytes), window and closing time, both u64 milliseconds.
+fn casting_clock(data: &[u8], row: Span, height: u64, timestamp: u64) -> bool {
+    if row.start > row.end || row.end - row.start > 1024 {
+        return false;
+    }
+    let inner = match variant(&data, row, 6) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut item = reader(&data, inner);
+    let anchor = field(&data, &mut item);
+    let event = field(&data, &mut item);
+    if !done(&item) || anchor.end - anchor.start < 4 {
+        return false;
+    }
+    let kind = Span { start: anchor.start, end: anchor.start + 4 };
+    let mut prelude = reader(&data, Span { start: kind.end, end: anchor.end });
+    let at = field(&data, &mut prelude);
+    let time = field(&data, &mut prelude);
+    if !done(&prelude)
+        || word(&data, kind, 4) != Some(0)
+        || word(&data, at, 8) != Some(height)
+        || word(&data, time, 8) != Some(timestamp) {
+        return false;
+    }
+    let value = match variant(&data, event, 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut detail = reader(&data, value);
+    let scope = field(&data, &mut detail);
+    let window = field(&data, &mut detail);
+    let closing = field(&data, &mut detail);
+    let duration = match word(&data, window, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    done(&detail)
+        && scope.end - scope.start == 64
+        && duration <= u64::MAX - timestamp
+        && word(&data, closing, 8) == Some(timestamp + duration)
+}
+
+pub fn network_decisions(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    verdicts: &mut [u8],
+) -> Option<NetworkDecisions> {
+    let original = match authenticate(&wire, used, height, &result_hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let inputs = original.execution.inputs;
+    if inputs.count == 0 || inputs.count > verdicts.len() as u64 || inputs.count > u32::MAX as u64 {
+        return None;
+    }
+    let timestamp = match network_time(&wire, original.proposal, height, inputs) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut result_fields = reader(&wire, original.block_result);
+    let rows = field(&wire, &mut result_fields);
+    let tree = field(&wire, &mut result_fields);
+    let fragments = field(&wire, &mut result_fields);
+    let fastpq = field(&wire, &mut result_fields);
+    let axt = field(&wire, &mut result_fields);
+    let policy = field(&wire, &mut result_fields);
+    let spaces = field(&wire, &mut result_fields);
+    if !done(&result_fields)
+        || tree.start == tree.end
+        || policy.start == policy.end
+        || word(&wire, fragments, 8) == None
+        || word(&wire, fastpq, 8) != Some(0)
+        || word(&wire, axt, 8) != Some(0)
+        || word(&wire, spaces, 8) != Some(0) {
+        return None;
+    }
+    let mut r = reader(&wire, rows);
+    let total = count(&wire, &mut r);
+    let n = inputs.count as usize;
+    if !r.ok || total as u64 != original.execution.outputs || total < n || total - n > 1 {
+        return None;
+    }
+    let first = total - n;
+    if first == 1 {
+        let clock = field(&wire, &mut r);
+        if !casting_clock(&wire, clock, height, timestamp) {
+            return None;
+        }
+    }
+    // Validate every source, outcome and effect before writing any verdict.
+    let start = r.at;
+    let mut pass: usize = 0;
+    while pass < 2
+        decreases 2 - pass
+    {
+        r.at = start;
+        let mut i: usize = 0;
+        while i < n
+            decreases n - i
+        {
+            let row = field(&wire, &mut r);
+            let decision = match network_row(&wire, row, i) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if decision.charged {
+                return None;
+            }
+            if pass == 1 {
+                verdicts[i] = decision.decision;
+            }
+            i += 1;
+        }
+        if !done(&r) {
+            return None;
+        }
+        pass += 1;
+    }
+    Some(NetworkDecisions { input_root: inputs.root, count: n, first_output: first })
+}
+
+#[test]
+fn certified_casting_clock_binds_anchor_and_close() {
+    // First output of the pinned c10-mixed height-2 Rust checkpoint.
+    let mut row = [0u8; 117];
+    let encoded = b"06000000701600000000080200000000000000080200000000000000580200000053400303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030308e80300000000000008ea03000000000000";
+    let decoded = hex::decode(&encoded, &mut row);
+    let span = Span { start: 0, end: row.len() };
+    let ok = casting_clock(&row, span, 2, 2);
+    let wrong_height = casting_clock(&row, span, 1, 2);
+    let wrong_time = casting_clock(&row, span, 2, 3);
+    assert decoded == None && ok && !wrong_height && !wrong_time;
+    row[6] = 1;
+    let pass_anchor = casting_clock(&row, span, 2, 2);
+    row[6] = 0;
+    row[29] = 1;
+    let other_event = casting_clock(&row, span, 2, 2);
+    row[29] = 2;
+    row[34] = 63;
+    let short_scope = casting_clock(&row, span, 2, 2);
+    row[34] = 64;
+    row[109] = 233;
+    let wrong_end = casting_clock(&row, span, 2, 2);
+    assert !pass_anchor && !other_event && !short_scope && !wrong_end;
+    let written = payload::write_word(&mut row, 100, 8, u64::MAX);
+    let wrapped = payload::write_word(&mut row, 109, 8, 1);
+    let overflow = casting_clock(&row, span, 2, 2);
+    assert written == Some(108) && wrapped == Some(117) && !overflow;
+}
+
+#[test]
+fn network_positions_follow_the_input_after_a_clock() {
+    let mut row = [0u8; 73];
+    let encoded = b"0700000044090000000004010000002e1901170200000012010000000d0600000008130000000000000008000000000000000001000800000000000000000800000000000000000100";
+    let decoded = hex::decode(&encoded, &mut row);
+    let span = Span { start: 0, end: row.len() };
+    let input = network_outcome(&row, span, 1);
+    let output = network_outcome(&row, span, 2);
+    assert decoded == None && input == Some(0u8) && output == None;
+    let mut untouched = [7u8; 3];
+    let hash = [0u8; 32];
+    let refused = network_decisions(&row, row.len(), 2, &hash, &mut untouched);
+    assert refused == None && untouched == [7u8; 3];
 }

@@ -118,3 +118,29 @@ pub fn world_extends(
     result_hash: [u8; 32],
     expected_parent: [u8; 32],
 ) -> bool;
+
+/// A contiguous projection of certified Network rows. Input i occupies output
+/// first_output + i. The only allowed preceding row is one casting clock.
+#[derive(Copy)]
+pub struct NetworkDecisions {
+    pub input_root: [u8; 32],
+    pub count: usize,
+    pub first_output: usize,
+}
+
+/// Authenticate the same executed SignedBlockWire as verify. Count only
+/// external inputs, bind their root to the header, then require exactly
+/// one ordinary or C10 Network decision in increasing input order. A single
+/// GovernanceBlockStart casting-clock prelude may precede them. Its anchor
+/// names the header height and time and its closing time is the checked sum
+/// of that time and the casting window (governance_pipeline.md, block start).
+/// No additional effects. Write 1 for applied and 0 for rejected, leaving
+/// the destination untouched on refusal. The caller authenticates the
+/// CommitQC and signed inputs independently. This grants no balance authority.
+pub fn network_decisions(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    result_hash: &[u8; 32],
+    verdicts: &mut [u8],
+) -> Option<NetworkDecisions>;
