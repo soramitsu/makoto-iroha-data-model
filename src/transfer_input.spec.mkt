@@ -91,10 +91,14 @@ pub struct CurrentCall {
     end: usize,
 }
 
+/// Up to sixteen 147-byte Int TLVs. Compact framing adds 16 bytes per
+/// Pointer atom and 83 for the record, schema hash and atom vector.
+pub const MAX_SCALAR_RECORD: usize = 2691;
+
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
 /// ContractCall with no attachments or metadata. Accept absent arguments
-/// or a canonical Compact record of one to sixteen Boolean atoms or one
-/// Int pointer under a 32-byte schema hash. For Int retain the whole TLV in its signed byte vector,
+/// or a canonical Compact record of one to sixteen Boolean or Int atoms
+/// in any order under a 32-byte schema hash. Retain each Int TLV in its signed byte vector,
 /// authenticating both the envelope and the minimal signed Norito value.
 /// Require one positive authority-paid Nexus cap and a nonzero gas limit.
 /// The address is canonical Bech32m V1 in Universal. The selector is a

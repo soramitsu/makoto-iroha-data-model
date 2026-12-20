@@ -421,11 +421,8 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
             return None;
         }
     };
-    // The largest supported record holds a 64-byte signed integer.
-    // Multi-Boolean records overlap the Int size range. Use the signed
-    // atom count and discriminants to distinguish these layouts.
     let size = raw.end - raw.start;
-    if raw.end != choice.end || size < 89 || size > 246 {
+    if raw.end != choice.end || size < 89 || size > MAX_SCALAR_RECORD {
         return None;
     }
     let name = b"iroha_data_model::smart_contract::entrypoint::EntrypointArgumentRecordV1";
@@ -447,55 +444,12 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
     if n == 0 || n > 16 {
         return None;
     }
-    if n == 1 && size >= 179 {
-        let item = field(&data, &mut atoms);
-        if !done(&atoms) {
-            return None;
-        }
-        let pointer = match variant(&data, item, 2) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let bytes = match payload::read_bytes(&data, pointer.start, pointer.end, Layout::Compact) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if bytes.end != pointer.end {
-            return None;
-        }
-        let value = match pointer_abi::open_range(&data, bytes.start, bytes.end) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if value.kind != Kind::Int
-            || !numeric_frame::valid(
-                NumericKind::Integer,
-                &data,
-                value.start,
-                value.start + value.length,
-            ) {
-            return None;
-        }
-        return Some(raw);
-    }
     let mut remaining = n;
     while remaining > 0
         decreases remaining
     {
         let item = field(&data, &mut atoms);
-        let value = match variant(&data, item, 1) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if value.end - value.start != 1 || data[value.start] > 1 {
+        if !scalar_atom(&data, item) {
             return None;
         }
         remaining -= 1;
@@ -504,6 +458,45 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
         return None;
     }
     Some(raw)
+}
+
+// The discriminant belongs to each atom. The selected signed program
+// later checks that each position has precisely its declared kind.
+fn scalar_atom(data: &[u8], item: Span) -> bool {
+    match variant(&data, item, 1) {
+        Some(v) => {
+            return v.end - v.start == 1 && data[v.start] <= 1;
+        }
+        None => {}
+    }
+    let pointer = match variant(&data, item, 2) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let bytes = match payload::read_bytes(&data, pointer.start, pointer.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if bytes.end != pointer.end {
+        return false;
+    }
+    let value = match pointer_abi::open_range(&data, bytes.start, bytes.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    value.kind == Kind::Int
+        && numeric_frame::valid(
+            NumericKind::Integer,
+            &data,
+            value.start,
+            value.start + value.length,
+        )
 }
 
 fn single_call(
@@ -1386,6 +1379,24 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     data[66] = 113;
     let checksum = single_call(&data, span, key, source, 407, payer);
     assert checksum == None;
+}
+
+#[test]
+fn current_mixed_arguments_keep_both_pointer_envelopes() {
+    // Rust run(true, 2, 3). Even small integers exceed the old single-value limit.
+    let wire = b"01a6021e010000000000004e525430000087eabd05a0dae4719e421ca815f3444900f600000000000000bb800538c302ae7c0220b9e96eff3144858156fe53edfcacdbc1824a7dfbfa07b00a6edab73a91d2d1e1d30103000000000000000601000000010161020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000003060c775e8934d63000100000002f2bc4bed6a660034ac61b0d1a08545e059f81ee30a5f7bf949ff755ac35a527961020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000005f3f607656df63d0000100000003e344a403b5a1fab95b52be7854b9c22372a92414cb560811ee8be7e61a30772d";
+    let mut bytes = [0u8; 297];
+    let decoded = hex::decode(&wire, &mut bytes);
+    assert decoded == None;
+    let full = Span { start: 0, end: bytes.len() };
+    let record = current_arguments(&bytes, full);
+    assert record == Some(Span { start: 11, end: 297 });
+    let second = Span { start: 200, end: 297 };
+    let valid = scalar_atom(&bytes, second);
+    assert valid;
+    bytes[296] ^= 1;
+    let broken = scalar_atom(&bytes, second);
+    assert !broken;
 }
 
 #[test]
