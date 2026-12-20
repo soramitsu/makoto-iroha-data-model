@@ -421,10 +421,11 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
             return None;
         }
     };
-    // A Bool record is 89 bytes. The canonical Int record ranges from
-    // 179 through 246 bytes including the nested Compact length prefixes.
+    // The largest supported record holds a 64-byte signed integer.
+    // Multi-Boolean records overlap the Int size range. Use the signed
+    // atom count and discriminants to distinguish these layouts.
     let size = raw.end - raw.start;
-    if raw.end != choice.end || (size != 89 && (size < 179 || size > 246)) {
+    if raw.end != choice.end || size < 89 || size > 246 {
         return None;
     }
     let name = b"iroha_data_model::smart_contract::entrypoint::EntrypointArgumentRecordV1";
@@ -443,11 +444,14 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
     }
     let mut atoms = reader(&data, values);
     let n = count(&data, &mut atoms);
-    let item = field(&data, &mut atoms);
-    if !done(&atoms) || n != 1 {
+    if n == 0 || n > 16 {
         return None;
     }
-    if size != 89 {
+    if n == 1 && size >= 179 {
+        let item = field(&data, &mut atoms);
+        if !done(&atoms) {
+            return None;
+        }
         let pointer = match variant(&data, item, 2) {
             Some(v) => v,
             None => {
@@ -480,13 +484,23 @@ fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
         }
         return Some(raw);
     }
-    let value = match variant(&data, item, 1) {
-        Some(v) => v,
-        None => {
+    let mut remaining = n;
+    while remaining > 0
+        decreases remaining
+    {
+        let item = field(&data, &mut atoms);
+        let value = match variant(&data, item, 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if value.end - value.start != 1 || data[value.start] > 1 {
             return None;
         }
-    };
-    if value.end - value.start != 1 || data[value.start] > 1 {
+        remaining -= 1;
+    }
+    if !done(&atoms) {
         return None;
     }
     Some(raw)
@@ -2093,4 +2107,20 @@ fn current_call_retains_the_complete_int_atom() {
     bytes[190] ^= 2;
     let bad = current_arguments(&bytes, whole);
     assert bad == None;
+}
+
+#[test]
+fn signed_boolean_table_is_distinguished_from_an_int_by_its_atoms() {
+    // Pinned Rust V1 schema with 16 fields. The 194-byte record is also
+    // a possible length for a single Int pointer.
+    let original = b"01ca01c2000000000000004e525430000087eabd05a0dae4719e421ca815f34449009a00000000000000f910b9a5426206160220001ac2051c15c43cc807ba7a44d88471d998dee300f02a7c107c8bc473c1dbd178100000000000000006010000000100060100000001000601000000010006010000000100060100000001000601000000010006010000000100060100000001000601000000010006010000000100060100000001000601000000010006010000000100060100000001000601000000010006010000000101";
+    let mut bytes = [0u8; 205];
+    let ok = hex::decode(&original, &mut bytes);
+    let whole = Span { start: 0, end: 205 };
+    let valid = current_arguments(&bytes, whole);
+    let cut = current_arguments(&bytes, Span { start: 0, end: 204 });
+    assert ok == None && valid == Some(Span { start: 11, end: 205 }) && cut == None;
+    bytes[204] = 2;
+    let changed = current_arguments(&bytes, whole);
+    assert changed == None;
 }
