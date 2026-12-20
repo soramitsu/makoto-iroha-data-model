@@ -244,7 +244,7 @@ fn grant_measurement(meter: &MeasuredCall) -> bool {
     meter.completion == Completion::TransferGranted
         && payment_count(&meter) == 1
         && meter.gas > 0
-        && meter.gas <= 7 * transfer_grant_gas()
+        && meter.gas <= 14 * transfer_grant_gas()
         && meter.gas % transfer_grant_gas() == 0
         && meter.fault == no_fault()
         && meter.refusal == no_refusal()
@@ -569,79 +569,78 @@ fn grant_bit(action: AssetGrant) -> u8 {
     }
 }
 
-pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant> {
-    if batch.count == 0
-        || batch.count > 7
-        || batch.remaining != batch.count
-        || batch.fee_limit == quantity::zero() {
-        return None;
+#[derive(Copy)]
+struct GrantSet {
+    grant: TransferGrant,
+    primary: u8,
+    other: u8,
+}
+
+fn initial_grant(item: TransferGrant) -> GrantSet {
+    GrantSet { grant: item, primary: grant_bit(item.operation), other: 0 }
+}
+
+// A permission may recur on a different subject. Only the transaction-wide
+// definition checks combine those rights. Local sets reject every duplicate.
+fn include_scope(set: &mut GrantSet, next: TransferGrant, fee: [u8; 16], combined: bool) -> bool {
+    let bit = grant_bit(next.operation);
+    if next.definition == set.grant.definition {
+        if !combined && set.primary & bit != 0 {
+            return false;
+        }
+        set.primary = set.primary | bit;
+    } else if set.other == 0 || next.definition == set.grant.additional {
+        if !combined && set.other & bit != 0 {
+            return false;
+        }
+        set.grant.additional = next.definition;
+        set.other = set.other | bit;
+    } else {
+        // Only the fee holding can be a third scope. It contributes
+        // exactly one burn per subject, at any position in signed order.
+        if set.grant.secondary != [0u8; 16] {
+            return combined && next.definition == fee && bit == 2;
+        }
+        if set.grant.definition == fee && set.primary == 2 {
+            set.grant.definition = set.grant.additional;
+            set.primary = set.other;
+            set.grant.additional = next.definition;
+            set.other = bit;
+        } else if set.grant.additional == fee && set.other == 2 {
+            set.grant.additional = next.definition;
+            set.other = bit;
+        } else if next.definition != fee || bit != 2 {
+            return false;
+        }
+        set.grant.secondary = fee;
     }
-    let mut items = batch;
-    let first = one_grant(&data, &mut items);
-    let mut grant = match first {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut primary = grant_bit(grant.operation);
-    let mut other = 0u8;
-    let mut i = 1usize;
-    while i < batch.count
-        decreases batch.count - i
-    {
-        let item = one_grant(&data, &mut items);
-        let next = match item {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if next.chain != grant.chain || !same_original(&data, next.subject, grant.subject) {
-            return None;
-        }
-        let bit = grant_bit(next.operation);
-        if next.definition == grant.definition {
-            if primary & bit != 0 {
-                return None;
-            }
-            primary = primary | bit;
-        } else if other == 0 || next.definition == grant.additional {
-            if other & bit != 0 {
-                return None;
-            }
-            grant.additional = next.definition;
-            other = other | bit;
-        } else {
-            // Only the fee holding can be a third scope. It contributes
-            // exactly one burn, at any position in signed order.
-            if grant.secondary != [0u8; 16] {
-                return None;
-            }
-            if grant.definition == batch.fee_asset && primary == 2 {
-                grant.definition = grant.additional;
-                primary = other;
-                grant.additional = next.definition;
-                other = bit;
-            } else if grant.additional == batch.fee_asset && other == 2 {
-                grant.additional = next.definition;
-                other = bit;
-            } else if next.definition != batch.fee_asset || bit != 2 {
-                return None;
-            }
-            grant.secondary = batch.fee_asset;
-        }
-        grant.starts[i] = next.token.start;
-        grant.ends[i] = next.token.end;
-        i += 1;
+    true
+}
+
+fn append_grant(set: &mut GrantSet, index: usize, next: TransferGrant, fee: [u8; 16]) -> bool {
+    if index == 0 || index >= 7 {
+        return false;
     }
+    let added = include_scope(&mut set, next, fee, false);
+    if !added {
+        return false;
+    }
+    set.grant.starts[index] = next.token.start;
+    set.grant.ends[index] = next.token.end;
+    true
+}
+
+fn resolved_grant(set: GrantSet, fee: [u8; 16]) -> Option<TransferGrant> {
+    let mut grant = set.grant;
+    let mut primary = set.primary;
+    let mut other = set.other;
     // A separate burn-only scope on the fee currency has a distinct
     // execution path. Preserve it even when it precedes the first mint.
-    if other != 0 && (grant.definition == batch.fee_asset || grant.additional == batch.fee_asset) {
-        if other == 2 && (grant.additional == batch.fee_asset || primary & 2 == 0) {
+    if other != 0 && (grant.definition == fee || grant.additional == fee) {
+        if other == 2 && (grant.additional == fee || primary & 2 == 0) {
             grant.secondary = grant.additional;
             grant.additional = [0u8; 16];
-        } else if primary == 2 && (grant.definition == batch.fee_asset || other & 2 == 0) {
+        } else if primary == 2 && (grant.definition == fee || other & 2 == 0) {
             grant.secondary = grant.definition;
             grant.definition = grant.additional;
             grant.additional = [0u8; 16];
@@ -655,6 +654,104 @@ pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant> {
     grant.mint = primary & 1 != 0;
     grant.additional_mint = other & 1 != 0;
     Some(grant)
+}
+
+fn grant_groups(data: &[u8], batch: Batch, source: [u8; 32]) -> Option<GrantGroups> {
+    if batch.count == 0
+        || batch.count > 14
+        || batch.remaining != batch.count
+        || batch.fee_limit == quantity::zero() {
+        return None;
+    }
+    let mut items = batch;
+    let start = one_grant(&data, &mut items);
+    let mut first = match start {
+        Some(v) => initial_grant(v),
+        None => {
+            return None;
+        }
+    };
+    let mut first_count = batch.count;
+    let mut second = first;
+    let mut i = 1usize;
+    while i < batch.count
+        decreases batch.count - i
+    {
+        let item = one_grant(&data, &mut items);
+        let next = match item {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if next.chain != first.grant.chain {
+            return None;
+        }
+        if same_original(&data, next.subject, first.grant.subject) {
+            if first_count != batch.count {
+                return None;
+            }
+            let added = append_grant(&mut first, i, next, batch.fee_asset);
+            if !added {
+                return None;
+            }
+        } else {
+            if first_count == batch.count {
+                if resolved_grant(first, batch.fee_asset) == None {
+                    return None;
+                }
+                first_count = i;
+                second = initial_grant(next);
+            } else {
+                if !same_original(&data, next.subject, second.grant.subject) {
+                    return None;
+                }
+                let added = append_grant(&mut second, i - first_count, next, batch.fee_asset);
+                if !added {
+                    return None;
+                }
+            }
+            // Keep the first subject's spans unchanged. Its definition
+            // checks must include any mint granted only to the second.
+            let combined = include_scope(&mut first, next, batch.fee_asset, true);
+            if !combined {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    let all = match resolved_grant(first, batch.fee_asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut other = all;
+    if first_count < batch.count {
+        let grant = match resolved_grant(second, batch.fee_asset) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        other = grant;
+    }
+    Some(GrantGroups {
+        first: CurrentGrant { grant: all, batch: batch, source: source },
+        second: other,
+        first_count: first_count,
+        count: batch.count,
+    })
+}
+
+pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant> {
+    if batch.count > 7 {
+        return None;
+    }
+    match grant_groups(&data, batch, [0u8; 32]) {
+        Some(v) => if v.first_count == v.count { Some(v.first.grant) } else { None },
+        None => None,
+    }
 }
 
 pub fn current_transfer_grant(
@@ -672,13 +769,32 @@ pub fn current_transfer_grant(
 }
 
 fn project_grant(data: &[u8], signed: CurrentInput) -> Option<CurrentGrant> {
+    match project_grant_groups(&data, signed) {
+        Some(v) => if v.first_count == v.count { Some(v.first) } else { None },
+        None => None,
+    }
+}
+
+pub fn second_grant(groups: &GrantGroups) -> Option<CurrentGrant> {
+    if groups.first_count >= groups.count {
+        return None;
+    }
+    Some(CurrentGrant {
+        grant: groups.second,
+        batch: groups.first.batch,
+        source: groups.first.source,
+    })
+}
+
+pub fn current_grant_groups(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantGroups> {
+    match current_input(&data, envelope, network) {
+        Some(v) => project_grant_groups(&data, v),
+        None => None,
+    }
+}
+
+fn project_grant_groups(data: &[u8], signed: CurrentInput) -> Option<GrantGroups> {
     let batch = match projected_batch(&data, signed.body, None, Some(signed.witness)) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let grant = match asset_grants(&data, batch) {
         Some(v) => v,
         None => {
             return None;
@@ -690,7 +806,7 @@ fn project_grant(data: &[u8], signed: CurrentInput) -> Option<CurrentGrant> {
             return None;
         }
     };
-    Some(CurrentGrant { grant: grant, batch: batch, source: source })
+    grant_groups(&data, batch, source)
 }
 
 fn current_key(data: &[u8], auth: Span, witness: Span) -> Option<[u8; 32]> {
@@ -1241,13 +1357,13 @@ pub fn open_measured_current(
         Some(v) => v,
     };
     if meter.completion == Completion::TransferGranted {
-        let signed = match current_transfer_grant(&data, envelope, network) {
+        let signed = match current_grant_groups(&data, envelope, network) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        return settle_grant(signed, &meter);
+        return settle_grant_groups(signed, &meter);
     }
     if meter.completion == Completion::Deployed || meter.completion == Completion::AliasDenied {
         return settle_deployment_current(&data, envelope, network, &meter);
@@ -1268,15 +1384,47 @@ pub fn open_measured_current(
 }
 
 fn settle_grant(signed: CurrentGrant, meter: &MeasuredCall) -> Option<Batch> {
+    let groups = GrantGroups {
+        first: signed,
+        second: signed.grant,
+        first_count: signed.batch.count,
+        count: signed.batch.count,
+    };
+    settle_grant_groups(groups, &meter)
+}
+
+fn exact_grant_count(grant: &TransferGrant, count: usize) -> bool {
+    count > 0
+        && count <= 7
+        && grant_token_at(&grant, count - 1) != None
+        && grant_token_at(&grant, count) == None
+}
+
+fn settle_grant_groups(groups: GrantGroups, meter: &MeasuredCall) -> Option<Batch> {
+    let signed = groups.first;
     let mut grant = signed.batch;
     if signed.source != meter.source
         || !grant_measurement(&meter)
-        || grant.count == 0
-        || grant.count > 7
-        || grant_token_at(&signed.grant, grant.count - 1) == None
-        || grant_token_at(&signed.grant, grant.count) != None
-        || meter.gas != grant.count as u64 * transfer_grant_gas() {
+        || groups.count != grant.count
+        || groups.first_count > groups.count
+        || !exact_grant_count(&signed.grant, groups.first_count)
+        || meter.gas != groups.count as u64 * transfer_grant_gas() {
         return None;
+    }
+    match second_grant(&groups) {
+        Some(next) => {
+            if next.source != signed.source
+                || next.batch != grant
+                || next.grant.chain != signed.grant.chain
+                || !exact_grant_count(&next.grant, groups.count - groups.first_count) {
+                return None;
+            }
+        }
+        None => {
+            if groups.first_count != groups.count {
+                return None;
+            }
+        }
     }
     grant.granted_count = grant.count;
     grant.grant_definition = signed.grant.definition;
@@ -2818,7 +2966,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     }
     if batch.granted_count != 0 {
         if batch.count != batch.granted_count
-            || batch.count > 7
+            || batch.count > 14
             || batch.transfer_completion != Completion::Invocation
             || batch.contract_gas != batch.count as u64 * transfer_grant_gas()
             || batch.fault != no_fault()
@@ -4088,4 +4236,176 @@ fn only_the_first_use_of_a_controller_bills_its_record() {
     first.completion = Completion::TransferGranted;
     let invalid = payment_count(&first);
     assert invalid == 0;
+}
+
+// Rust 84ac1c57eb ledger-cross-targets H3. The peer verifies the
+// signature and resulting permission rows. Use the same signed input,
+// receipt source and per-transaction gas here for the inner projection.
+fn target_grant_wire() -> [u8; 4425] {
+    let wire = b"00000000c3228a018801400000000000000001dc0143016f01ec011a01e801d80133019c017e01a50186011501f3016201b6019e018e014b016701b501d501a20114018d0119012a0160016c0147019201e901af017101b0015c01200167012d01fd01d101120190019c01810158012f0136012f011e01ea01a0012901e601cf016e01bf01d8015c01db018e01c901d7010980212500000000205e2485bdeb548857b308e6ce36a99bede731e7150530292ee7f56414952666433a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c08ef03000000000000b61f00000000b01f0c00000000000000e0020c0b69726f68612e6772616e74d10249010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de002101000000000000b2753d27e825eb2002000000009b02de01161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a223464757a53676a77715561526765666879345451646e7054434d6b46227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990c0020c0b69726f68612e6772616e74b10229010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de0001010000000000001f8f6192ef00406b0200000000fb01be010d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a223464757a53676a77715561526765666879345451646e7054434d6b4623736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990c4020c0b69726f68612e6772616e74b5022d010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de00050100000000000043c50967aaee94650200000000ff01c201111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a223464757a53676a77715561526765666879345451646e7054434d6b4623736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990e0020c0b69726f68612e6772616e74d10249010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de0021010000000000001b181a4053e6f4d002000000009b02de01161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a2234684143327a4a6a4a347459454d6438686f724c6d4c785266786839227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990c0020c0b69726f68612e6772616e74b10229010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de0001010000000000008da3ba9981d7b9170200000000fb01be010d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a2234684143327a4a6a4a347459454d6438686f724c6d4c78526678683923736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990c4020c0b69726f68612e6772616e74b5022d010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de000501000000000000d1e9d26cc4396d190200000000ff01c201111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a2234684143327a4a6a4a347459454d6438686f724c6d4c78526678683923736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400a94abc0ef180353923ba01c1eb1f08ed6c297b6b52b3ebb6a6f9c86603d1a977aafdb3b73e923ddb5de41274fbdc0990e0020c0b69726f68612e6772616e74d10249010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de002101000000000000f521ad8482e45ef302000000009b02de01161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a223464757a53676a77715561526765666879345451646e7054434d6b46227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a5c0020c0b69726f68612e6772616e74b10229010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de00010100000000000058dbf13185c1f5b80200000000fb01be010d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a223464757a53676a77715561526765666879345451646e7054434d6b4623736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a5c4020c0b69726f68612e6772616e74b5022d010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de000501000000000000049199c4c02f21b60200000000ff01c201111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a223464757a53676a77715561526765666879345451646e7054434d6b4623736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a5e0020c0b69726f68612e6772616e74d10249010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de0021010000000000005c4c8ae33927410302000000009b02de01161543616e4d696e744173736574546f4163636f756e74c501c301c1017b226163636f756e74223a22736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459222c2261737365745f646566696e6974696f6e223a2234684143327a4a6a4a347459454d6438686f724c6d4c785266786839227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a5c0020c0b69726f68612e6772616e74b10229010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de000101000000000000caf72a3aeb160cc40200000000fb01be010d0c43616e4275726e4173736574ae01ac01aa017b226173736574223a2234684143327a4a6a4a347459454d6438686f724c6d4c78526678683923736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a5c4020c0b69726f68612e6772616e74b5022d010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de00050100000000000096bd42cfaef8d8ca0200000000ff01c201111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a2234684143327a4a6a4a347459454d6438686f724c6d4c78526678683923736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a32000000000000001400efa91c04a0640c480d243b516d09e46fe08f9aefbc944e910e2d698d0d4e12e48ea7521d3ab0ec102a70c618560ba2a50a010860ea00000000000001004500000000403d0100000000000000340400000000200187015a010d01fb0159019801410167019201b1016e0130018201950137012d0d0703000000a08601040000000001000800000000000000000100010032000000000400000000282000000000000000197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let mut bytes = [0u8; 4425];
+    let decoded = hex::decode(&wire, &mut bytes);
+    assert decoded == None;
+    bytes
+}
+
+fn target_grant_input() -> CurrentInput {
+    CurrentInput { body: Span { start: 148, end: 4372 }, witness: Span { start: 4375, end: 4425 } }
+}
+
+#[test]
+fn two_subjects_keep_signed_positions_and_pay_once_for_all_twelve_grants() {
+    let data = target_grant_wire();
+    let groups = match project_grant_groups(&data, target_grant_input()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let first = groups.first;
+    let second = match second_grant(&groups) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let source = b"\x0e\xc3\x7b\xda\xbd\x80\x91\x93\x4e\xe1\x7b\xa0\xd4\x27\xe3\x98\x73\x63\xdd\x49\x82\x09\xde\x75\x83\x57\x42\xb2\x78\x20\x62\x3d";
+    let cap = quantity::from_u64(100000);
+    assert groups.first_count == 6
+        && groups.count == 12
+        && first.source == source
+        && second.source == source
+        && first.batch == second.batch
+        && first.batch.count == 12
+        && first.batch.remaining == 12
+        && first.batch.fee_limit == cap
+        && first.batch.payload_bytes == 4314;
+    let a = grant_token_at(&first.grant, 5);
+    let b = grant_token_at(&second.grant, 0);
+    let c = grant_token_at(&second.grant, 5);
+    let end = grant_token_at(&first.grant, 6);
+    assert first.grant.subject == Span { start: 566, end: 624 }
+        && second.grant.subject == Span { start: 2570, end: 2628 }
+        && a == Some(Span { start: 2021, end: 2215 })
+        && b == Some(Span { start: 2347, end: 2569 })
+        && c == Some(Span { start: 4025, end: 4219 })
+        && end == None;
+    let mut meter = measured_invocation(source, 1152, no_fault());
+    meter.completion = Completion::TransferGranted;
+    let settled = match settle_grant_groups(groups, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let decision = settled_verdict(settled);
+    let applied = [decision_code::APPLIED];
+    let matched = payments_match(&meter, &applied, 1);
+    let primary = grants_mint(&settled);
+    let other = grants_additional_mint(&settled);
+    let extra = granted_additional_transfer(&settled);
+    assert decision == Some(decision_code::APPLIED)
+        && matched
+        && settled.remaining == 0
+        && settled.contract_gas == 1152
+        && primary
+        && other
+        && extra == Some(second.grant.additional);
+    let incomplete = settle_grant(first, &meter);
+    meter.gas = 1056;
+    let short = settle_grant_groups(groups, &meter);
+    meter.gas = 1248;
+    let over = settle_grant_groups(groups, &meter);
+    meter.gas = 1152;
+    meter.source = [0u8; 32];
+    let stale = settle_grant_groups(groups, &meter);
+    assert incomplete == None && short == None && over == None && stale == None;
+}
+
+// Join complete Rust boxes, retaining all inner checksums. A only
+// receives a transfer. B's mints still require both definition owners.
+#[test]
+fn grants_to_the_second_subject_also_require_mint_authority() {
+    let mut data = target_grant_wire();
+    let input = target_grant_input();
+    let mut batch = match projected_batch(&data, input.body, None, Some(input.witness)) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut i = 0usize;
+    while i < 326
+        decreases 326 - i
+    {
+        data[1948 + i] = data[946 + i];
+        i += 1;
+    }
+    batch.cursor.start = 1948;
+    batch.count = 7;
+    batch.remaining = 7;
+    let source = [3u8; 32];
+    let groups = match grant_groups(&data, batch, source) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut meter = measured_invocation(source, 672, no_fault());
+    meter.completion = Completion::TransferGranted;
+    let settled = match settle_grant_groups(groups, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let primary = grants_mint(&settled);
+    let other = grants_additional_mint(&settled);
+    let singleton = asset_grants(&data, batch);
+    assert groups.first_count == 1 && primary && other && singleton == None;
+}
+
+#[test]
+fn a_subject_cannot_recur_or_repeat_a_permission() {
+    let mut data = target_grant_wire();
+    let input = target_grant_input();
+    let mut batch = match projected_batch(&data, input.body, None, Some(input.witness)) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    // A transfer, B mint, B burn, then A's other transfer.
+    batch.cursor.start = 1948;
+    batch.cursor.end = 3276;
+    batch.count = 4;
+    batch.remaining = 4;
+    let mut i = 0usize;
+    while i < 326
+        decreases 326 - i
+    {
+        data[2950 + i] = data[946 + i];
+        i += 1;
+    }
+    let returned = grant_groups(&data, batch, [3u8; 32]);
+    // B's mint followed by an exact second copy of the same typed box.
+    i = 0;
+    while i < 354
+        decreases 354 - i
+    {
+        data[2628 + i] = data[2274 + i];
+        i += 1;
+    }
+    batch.cursor.end = 2982;
+    batch.count = 3;
+    batch.remaining = 3;
+    let repeated = grant_groups(&data, batch, [3u8; 32]);
+    assert returned == None && repeated == None;
 }

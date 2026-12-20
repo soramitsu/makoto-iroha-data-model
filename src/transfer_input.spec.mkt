@@ -199,6 +199,33 @@ pub fn current_transfer_grant(
     network: [u8; 32],
 ) -> Option<CurrentGrant>;
 
+/// Rust contract_typed::execute_targets signs one native transaction for
+/// two deployed subjects. Both views retain the full unconsumed Batch,
+/// source and fee. The first group contains first_count tokens. The
+/// second group contains count - first_count. Index each from zero.
+/// Only the first view's definition and mint checks cover both groups.
+/// The subject and permission spans always refer to their own group.
+#[derive(Copy)]
+pub struct GrantGroups {
+    pub first: CurrentGrant,
+    second: TransferGrant,
+    pub first_count: usize,
+    pub count: usize,
+}
+
+/// The second subject's own ordered grants under the same signed Batch.
+/// A single-subject transaction has no second view.
+pub fn second_grant(groups: &GrantGroups) -> Option<CurrentGrant>;
+
+/// Authenticate one or two contiguous groups of up to seven direct grants
+/// each. Every token binds the same payer and namespace. Reject a repeated
+/// operation on one definition for one subject, a return to the first
+/// subject or a third subject. Check the combined definition scopes under
+/// the same rules as asset_grants. See ledger-cross-targets H3 (6 + 6)
+/// and ledger-cross-targets-denied H3 (6 + 5). The caller authenticates
+/// both deployed subjects and the definition owners against the World.
+pub fn current_grant_groups(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantGroups>;
+
 /// Rust gas.rs BASE_GRANT, per grant for an already registered signing controller.
 pub fn transfer_grant_gas() -> u64
     ensures result == 96u64;
@@ -605,7 +632,7 @@ pub enum Completion {
     /// The transferred balance would be too low for the actual burn.
     /// Discard the queue and State before burning from the opening balance.
     TransferFeeShort,
-    /// One paid transaction containing up to three GrantBox::Permission instructions.
+    /// One paid transaction of up to seven GrantBox permissions per subject, for one or two subjects.
     TransferGranted,
     Deployed,
     AliasDenied,
