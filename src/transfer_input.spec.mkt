@@ -434,6 +434,8 @@ pub fn settled_verdict(batch: Batch) -> Option<u8>;
 pub struct CallPayments {
     used: usize,
     sources: [u8; 4064],
+    completions: [Completion; 127],
+    missing: [u8; 2032],
     codes: [u8; 4064],
     gas: [u64; 127],
     kinds: [Trap; 127],
@@ -453,6 +455,10 @@ pub fn payment_count(head: &MeasuredCall) -> usize
 /// Rust 9eee2b778e contract_typed block-calls and block-rollback charge the
 /// middle OutOfGas transaction even though the next call sees its rollback.
 /// An atomic Batch occupies one position regardless of invocation count.
+/// Rust ledger-cross-block-funded and ledger-cross-block-denied settle
+/// each post-return rejection under its own source. In ledger-cross-block-missing
+/// a later signature names the exact holding removed by the preceding debit.
+/// A ledger rejection has no VM fault. Only Find::Asset carries a definition.
 pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall>;
 /// A successful append retains one complete independently authenticated source.
 pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool

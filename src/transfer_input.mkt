@@ -2899,6 +2899,8 @@ pub fn empty_payments() -> CallPayments {
     CallPayments {
         used: 0,
         sources: [0u8; 4064],
+        completions: [Completion::Invocation; 127],
+        missing: [0u8; 2032],
         codes: [0u8; 4064],
         gas: [0u64; 127],
         kinds: [Trap::Clear; 127],
@@ -2947,13 +2949,17 @@ fn payment_fault(payments: &CallPayments, i: usize) -> CallFault {
     }
 }
 
+fn invocation_payment(row: &MeasuredCall) -> bool {
+    invocation_completion(row.completion)
+        && valid_missing(row.completion, row.missing_definition)
+        && (row.completion == Completion::Invocation || row.fault == no_fault())
+        && row.refusal == no_refusal()
+        && no_deployment_events(&row.events)
+}
+
 pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
     let count = payment_count(&head);
-    if index >= count
-        || (count > 1
-            && (head.completion != Completion::Invocation
-                || head.refusal != no_refusal()
-                || !no_deployment_events(&head.events))) {
+    if index >= count || (count > 1 && !invocation_payment(&head)) {
         return None;
     }
     if index == 0 {
@@ -2974,13 +2980,22 @@ pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
         j += 1;
     }
     let fault = payment_fault(&head.additional, i);
-    Some(measured_invocation(source, head.additional.gas[i], fault))
+    let mut row = measured_invocation(source, head.additional.gas[i], fault);
+    row.completion = head.additional.completions[i];
+    let mut k = 0usize;
+    while k < 16
+        decreases 16 - k
+    {
+        row.missing_definition[k] = head.additional.missing[16 * i + k];
+        k += 1;
+    }
+    if invocation_payment(&row) { Some(row) } else { None }
 }
 
 pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
     let at = head.additional.used;
-    if head.completion != Completion::Invocation
-        || next.completion != Completion::Invocation
+    if !invocation_payment(&head)
+        || !invocation_payment(&next)
         || payment_count(&head) == 0
         || payment_count(&next) != 1
         || at >= 127
@@ -2996,6 +3011,14 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
         head.additional.codes[at * 32 + j] = next.fault.code[j];
         j += 1;
     }
+    let mut k = 0usize;
+    while k < 16
+        decreases 16 - k
+    {
+        head.additional.missing[16 * at + k] = next.missing_definition[k];
+        k += 1;
+    }
+    head.additional.completions[at] = next.completion;
     head.additional.kinds[at] = next.fault.kind;
     head.additional.positions[at] = next.fault.position;
     head.additional.details[at] = next.fault.detail;
@@ -3015,26 +3038,28 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
             && grant_measurement(&head)
             && outcomes[0] == decision_code::APPLIED;
     }
-    let rejection = transfer_refusal(head.completion);
-    if rejection != None {
-        return count == 1
-            && outcomes.len() > 0
-            && head.additional.used == 0
-            && head.fault == no_fault()
-            && Some(outcomes[0]) == rejection;
-    }
-    if count == 0
-        || count > 128
-        || count > outcomes.len()
-        || head.additional.used != count - 1
-        || invocation_verdict(head.fault) != Some(outcomes[0]) {
+    if count == 0 || count > outcomes.len() || count != payment_count(&head) {
         return false;
     }
     let mut i = 0usize;
-    while i < head.additional.used
-        decreases head.additional.used - i
+    while i < count
+        decreases count - i
     {
-        if invocation_verdict(payment_fault(&head.additional, i)) != Some(outcomes[i + 1]) {
+        let row = match payment_at(&head, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !invocation_payment(&row) {
+            return false;
+        }
+        let expected = if row.completion == Completion::Invocation {
+            invocation_verdict(row.fault)
+        } else {
+            transfer_refusal(row.completion)
+        };
+        if expected != Some(outcomes[i]) {
             return false;
         }
         i += 1;
@@ -4003,4 +4028,30 @@ fn extracting_or_appending_a_payment_never_erases_a_stale_missing_holding() {
     let invalid = payment_at(&head, 1);
     let count = payment_count(&head);
     assert invalid == None && count == 0;
+}
+
+#[test]
+fn each_signature_keeps_its_own_ledger_refusal_and_missing_row() {
+    let mut head = measured_invocation([1u8; 32], 1649, no_fault());
+    head.completion = Completion::BurnDenied;
+    let first = head;
+    let accepted = measured_invocation([2u8; 32], 1649, no_fault());
+    let mut missing = measured_invocation([3u8; 32], 1105, no_fault());
+    missing.completion = Completion::TransferMissing;
+    missing.missing_definition = [9, 9, 9, 9, 9, 9, 64, 9, 128, 9, 9, 9, 9, 9, 9, 9];
+    let kept = append_payment(&mut head, &accepted);
+    let more = append_payment(&mut head, &missing);
+    let original = payment_at(&head, 0);
+    let selected = current_payment(&head, missing.source);
+    let expected = [138u8, 1, 144];
+    let wrong = [144u8, 1, 138];
+    let ok = payments_match(&head, &expected, 3);
+    let swapped = payments_match(&head, &wrong, 3);
+    assert kept && more && original == Some(first) && selected == Some(missing) && ok && !swapped;
+    let mut damaged = head;
+    damaged.additional.kinds[1] = Trap::OutOfGas;
+    let ambiguous = payment_at(&damaged, 2);
+    head.additional.completions[1] = Completion::TransferOverdrawn;
+    let stale = payment_at(&head, 2);
+    assert ambiguous == None && stale == None;
 }
