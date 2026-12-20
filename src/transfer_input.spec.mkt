@@ -8,8 +8,8 @@ pub struct Batch {
     pub count: usize,
     /// For a completed call or deployment this carries its locally measured charge.
     pub contract_gas: u64,
-    /// The protected call succeeded but its subject lacked transfer authority.
-    transfer_denied: bool,
+    /// An authorized guest return may still fail during ledger settlement.
+    transfer_completion: Completion,
     /// Only set after checking a signed direct CanTransferAsset grant.
     transfer_granted: bool,
     pub fault: CallFault,
@@ -480,6 +480,13 @@ pub enum Completion {
     /// Rust executor_initial_permission_authority, queued TransferAsset.
     /// NotPermitted is a post-return refusal, separate from an IVM trap.
     TransferDenied,
+    /// An existing physical source had too little quantity for a queued
+    /// debit, including after earlier debits. Rust Math::NotEnoughQuantity
+    /// rolls back the complete overlay but retains the guest charge.
+    TransferOverdrawn,
+    /// The transferred balance would be too low for the actual burn.
+    /// Discard the queue and State before burning from the opening balance.
+    TransferFeeShort,
     /// A single paid GrantBox::Permission as in Rust ledger-transfer H3.
     TransferGranted,
     Deployed,

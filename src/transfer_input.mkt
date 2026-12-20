@@ -523,7 +523,7 @@ fn paid_batch(
         count: 0,
         contract_gas: gas,
         fault: fault,
-        transfer_denied: false,
+        transfer_completion: Completion::Invocation,
         transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -1109,9 +1109,22 @@ fn settle_deployment_current(
     Some(batch)
 }
 
+fn transfer_refusal(completion: Completion) -> Option<u8> {
+    if completion == Completion::TransferDenied {
+        Some(decision_code::TRANSFER_FOREIGN)
+    } else if completion == Completion::TransferOverdrawn {
+        Some(decision_code::OVERDRAWN)
+    } else if completion == Completion::TransferFeeShort {
+        Some(decision_code::FEE_CUSTODY_SHORT)
+    } else {
+        None
+    }
+}
+
 fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let fault = meter.fault;
-    let denied = meter.completion == Completion::TransferDenied;
+    let refusal = transfer_refusal(meter.completion);
+    let denied = refusal != None;
     if (meter.completion != Completion::Invocation && !denied)
         || (denied && (fault != no_fault() || call.batched || call.repetitions != 1))
         || payment_count(&meter) != 1
@@ -1149,7 +1162,7 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         payer,
         call.end,
     );
-    batch.transfer_denied = denied;
+    batch.transfer_completion = meter.completion;
     Some(batch)
 }
 
@@ -1282,7 +1295,7 @@ fn projected_batch(
     let mut batch = Batch {
         contract_gas: 0,
         fault: no_fault(),
-        transfer_denied: false,
+        transfer_completion: Completion::Invocation,
         transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -2111,7 +2124,7 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     let mut batch = Batch {
         contract_gas: 0,
         fault: no_fault(),
-        transfer_denied: false,
+        transfer_completion: Completion::Invocation,
         transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -2460,7 +2473,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     }
     if batch.transfer_granted {
         if batch.count != 1
-            || batch.transfer_denied
+            || batch.transfer_completion != Completion::Invocation
             || batch.contract_gas != transfer_grant_gas()
             || batch.fault != no_fault()
             || batch.refused != no_refusal()
@@ -2470,11 +2483,11 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
         }
         return Some(decision_code::APPLIED);
     }
-    if batch.transfer_denied {
+    if batch.transfer_completion != Completion::Invocation {
         if batch.count != 0 || batch.fault != no_fault() || batch.refused != no_refusal() {
             return None;
         }
-        return Some(decision_code::TRANSFER_FOREIGN);
+        return transfer_refusal(batch.transfer_completion);
     }
     if batch.count == 0 {
         return invocation_verdict(batch.fault);
@@ -2661,12 +2674,13 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
             && grant_measurement(&head)
             && outcomes[0] == decision_code::APPLIED;
     }
-    if head.completion == Completion::TransferDenied {
+    let rejection = transfer_refusal(head.completion);
+    if rejection != None {
         return count == 1
             && outcomes.len() > 0
             && head.additional.used == 0
             && head.fault == no_fault()
-            && outcomes[0] == decision_code::TRANSFER_FOREIGN;
+            && Some(outcomes[0]) == rejection;
     }
     if count == 0
         || count > 128
@@ -2780,7 +2794,7 @@ fn a_refused_deployment_settles_under_its_registry_code() {
     let mut batch = Batch {
         contract_gas: deployment_gas(),
         fault: no_fault(),
-        transfer_denied: false,
+        transfer_completion: Completion::Invocation,
         transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -2883,6 +2897,27 @@ fn signed_boolean_table_is_distinguished_from_an_int_by_its_atoms() {
     bytes[204] = 2;
     let changed = current_arguments(&bytes, whole);
     assert changed == None;
+}
+
+#[test]
+fn an_overdrawn_instruction_loses_the_entire_queued_sequence() {
+    let mut row = measured_invocation([3u8; 32], 1015, no_fault());
+    row.completion = Completion::TransferOverdrawn;
+    let outcomes = [decision_code::OVERDRAWN];
+    let accepted = [decision_code::APPLIED];
+    let denied = [decision_code::TRANSFER_FOREIGN];
+    let good = payments_match(&row, &outcomes, 1);
+    let wrong = payments_match(&row, &accepted, 1);
+    let other = payments_match(&row, &denied, 1);
+    let fees = [decision_code::FEE_CUSTODY_SHORT];
+    let custody = payments_match(&row, &fees, 1);
+    row.completion = Completion::TransferFeeShort;
+    let covered = payments_match(&row, &fees, 1);
+    assert covered && !custody;
+    row.completion = Completion::TransferOverdrawn;
+    row.fault.kind = Trap::DecodeError;
+    let trapped = payments_match(&row, &outcomes, 1);
+    assert good && !wrong && !other && !trapped;
 }
 
 #[test]
