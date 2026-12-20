@@ -687,6 +687,8 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     }
     let paid = fault.kind == Trap::OutOfGas
         || fault.kind == Trap::Numeric
+        || fault.kind == Trap::Pointer
+        || fault.kind == Trap::HostOutputItemsExceeded
         || fault.kind == Trap::PermissionDenied
         || fault.kind == Trap::CycleLimit
         || fault.kind == Trap::Assertion
@@ -1349,6 +1351,20 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     meter.fault.kind = Trap::CycleLimit;
     let limit = settle_current(call, &meter);
     assert limit != None;
+    meter.fault.kind = Trap::HostOutputItemsExceeded;
+    let item_limit = settle_current(call, &meter);
+    assert item_limit != None;
+    meter.fault.kind = Trap::Pointer;
+    let missing_pointer = settle_current(call, &meter);
+    meter.fault.detail = 12;
+    let bad_pointer = settle_current(call, &meter);
+    meter.fault.detail = 1;
+    let address = settle_current(call, &meter);
+    meter.fault.detail = 4;
+    let wrong_type = settle_current(call, &meter);
+    assert missing_pointer == None && bad_pointer == None;
+    assert address != None && wrong_type != None;
+    meter.fault.detail = 0;
     meter.fault.kind = Trap::HostOutputBytesExceeded;
     let capacity = settle_current(call, &meter);
     assert capacity != None;
