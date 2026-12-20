@@ -685,8 +685,12 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         || !no_deployment_events(&meter.events) {
         return None;
     }
+    let paid = fault.kind == Trap::OutOfGas
+        || fault.kind == Trap::Numeric
+        || fault.kind == Trap::PermissionDenied
+        || fault.kind == Trap::HostOutputBytesExceeded;
     if fault != no_fault()
-        && ((fault.kind != Trap::OutOfGas && fault.kind != Trap::Numeric)
+        && (!paid
             || fault.position != FaultPosition::Execute
             || invocation_verdict(fault) == None
             || fault.code != call.code
@@ -1326,6 +1330,16 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     assert batch.remaining == 0 && batch.count == 0 && batch.payload_bytes == 407;
     let verdict = settled_verdict(batch);
     assert verdict == Some(decision_code::CALL_OUT_OF_GAS);
+    meter.fault.kind = Trap::PermissionDenied;
+    let denied = settle_current(call, &meter);
+    assert denied != None;
+    meter.fault.kind = Trap::HostOutputBytesExceeded;
+    let capacity = settle_current(call, &meter);
+    assert capacity != None;
+    meter.fault.detail = 1;
+    let unexpected_tag = settle_current(call, &meter);
+    assert unexpected_tag == None;
+    meter.fault.detail = 0;
     meter.fault.kind = Trap::Numeric;
     let missing_tag = settle_current(call, &meter);
     meter.fault.detail = 14;

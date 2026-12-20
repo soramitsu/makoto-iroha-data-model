@@ -13,8 +13,8 @@
 /// literally as the success value.
 /// Values 2 to 129 are the issuer-policy refusals, ISSUER_REFUSAL_FIRST plus the
 /// index of the unbound subject (at most 128 accounts).
-/// Unused values: 168, 170 to 179, 192 and 195 to 255; 190 stays free while the
-/// Rust contract example prints it as a label (below).
+/// Unused values: 168, 170 to 179, 192 and 195 to 255; 190 is reserved for
+/// compatibility with historical captures.
 ///
 /// The certified-receipt classification of selected-asset transfers
 /// (transfer_rejection::classify, certified_outputs::verify_transfer_receipts)
@@ -32,20 +32,16 @@
 /// registry, and the ledger's (scalable-role-state) and the contract stream's
 /// (contract-fault-fixtures) example branches must agree on them before either
 /// lands. The ledger's example (843c6ab656) prints this registry's numbers.
-/// Until the contract example is renumbered, its labels differ from these codes
-/// and the contract checkers translate them by one table
-/// (tools/check_contract_state.py, RUST_CONTRACT_LABELS):
-/// - 186 is its label for an InvalidParameter(SmartContract) refusal, which is
-///   ARTIFACT_REFUSED. 187 is its label for any InvariantViolation; in the
-///   contract captures the only one at a deployment's first instruction is the
-///   code cap, CODE_CAP_EXCEEDED.
-/// - 184 is its label for the HostOutputItemsExceeded trap, which Makoto
-///   decides as CALL_TRAPPED (183); the ledger's 184 is ACCOUNT_ROLE_LIMIT.
-/// - 188, 189 and 191 are contract_artifact.rs labels for any other
-///   NotPermitted, InstructionFailed and rejection, and 190 is the
-///   contract_state.rs label for a refused output reservation. None of them
-///   is a Makoto decision code with that meaning: the peer refuses such blocks
-///   locally.
+/// Frozen contract examples from b5d17959ab use their own labels. Only
+/// tools/check_contract_state.py translates those historical captures.
+/// - 186 for InvalidParameter(SmartContract) maps to ARTIFACT_REFUSED.
+///   At deployment the 187 InvariantViolation is CODE_CAP_EXCEEDED.
+/// - 184 denotes HostOutputItemsExceeded and 190 denotes a refused output
+///   reservation. Current captures use CALL_TRAPPED (183) for both output
+///   limits and distinguish them by the signed fault tag and execution site.
+///   The Rust ledger uses 184 for a role limit and 190 for migration failure.
+/// - 188, 189 and 191 represent other NotPermitted, InstructionFailed and
+///   rejection labels that have no general translation.
 
 /// Every instruction applied; Rust commits the transaction.
 pub const APPLIED: u8 = 1;
