@@ -11,7 +11,8 @@ pub struct Batch {
     /// An authorized guest return may still fail during ledger settlement.
     transfer_completion: Completion,
     /// A measured Find::Asset refusal embeds the exact Global source
-    /// definition. The signer supplies the account part of its AssetId.
+    /// definition. The granted source supplies the account part of its
+    /// AssetId, even when another signer pays the fee.
     pub missing_definition: [u8; 16],
     /// Only set after checking all direct grants from the signed envelope.
     granted_count: usize,
@@ -241,6 +242,10 @@ pub struct CurrentCall {
 /// Pointer atom and 83 for the record, schema hash and atom vector.
 pub const MAX_SCALAR_RECORD: usize = 2691;
 
+/// Rust gas.rs account_controller_record_gas, base 64 plus one unit
+/// per canonical byte of the 79-byte Ed25519 AccountController.
+pub const CONTROLLER_GAS: u64 = 143;
+
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
 /// ContractCall with no attachments. A nonempty Batch must
 /// contain identical argument-free items or one Boolean argument per item
@@ -438,6 +443,7 @@ pub struct CallPayments {
     missing: [u8; 2032],
     codes: [u8; 4064],
     gas: [u64; 127],
+    controllers: [bool; 127],
     kinds: [Trap; 127],
     details: [u8; 127],
     positions: [FaultPosition; 127],
@@ -472,6 +478,12 @@ pub struct MeasuredCall {
     pub additional: CallPayments,
     pub source: [u8; 32],
     pub gas: u64,
+    /// True when this invocation first records its Ed25519 signer.
+    /// Its total gas includes the transaction-level controller write,
+    /// retained even on a charged rejection. Only work gas is bounded
+    /// by the signed VM allowance (account_id_commitment section 7.1,
+    /// Rust ledger-cross-payers-gas and ledger-cross-payers-reuse).
+    pub controller: bool,
     pub completion: Completion,
     /// Nonzero only for a queued transfer from an absent holding.
     pub missing_definition: [u8; 16],

@@ -1428,7 +1428,7 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         || (denied && fault != no_fault())
         || payment_count(&meter) != 1
         || meter.source != call.source
-        || meter.gas > call.gas
+        || meter.gas - (if meter.controller { CONTROLLER_GAS } else { 0u64 }) > call.gas
         || meter.refusal != no_refusal()
         || !no_deployment_events(&meter.events) {
         return None;
@@ -2248,6 +2248,16 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
         }
     };
     assert batch.fault == fault && batch.contract_gas == 28 && batch.authority == key;
+    let mut recorded = meter;
+    recorded.gas = 35 + CONTROLLER_GAS;
+    let unproven = settle_current(call, &recorded);
+    recorded.controller = true;
+    let charged = settle_current(call, &recorded);
+    recorded.gas += 1;
+    let exceeded = settle_current(call, &recorded);
+    recorded.gas = CONTROLLER_GAS - 1;
+    let underflow = settle_current(call, &recorded);
+    assert unproven == None && charged != None && exceeded == None && underflow == None;
     assert batch.remaining == 0 && batch.count == 0 && batch.payload_bytes == 407;
     let verdict = settled_verdict(batch);
     assert verdict == Some(decision_code::CALL_OUT_OF_GAS);
@@ -2639,7 +2649,7 @@ pub fn deployment_gas() -> u64 {
 }
 pub fn current_deployment_gas() -> u64 {
     // First Ed25519 authority record, encoded as a 79-byte AccountController.
-    deployment_gas() + 64 + 79
+    deployment_gas() + CONTROLLER_GAS
 }
 fn same_original(data: &[u8], a: Span, b: Span) -> bool {
     if a.end > data.len()
@@ -2871,6 +2881,7 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
         additional: empty_payments(),
         source: source,
         gas: gas,
+        controller: false,
         completion: Completion::Invocation,
         missing_definition: [0u8; 16],
         fault: fault,
@@ -2903,6 +2914,7 @@ pub fn empty_payments() -> CallPayments {
         missing: [0u8; 2032],
         codes: [0u8; 4064],
         gas: [0u64; 127],
+        controllers: [false; 127],
         kinds: [Trap::Clear; 127],
         details: [0u8; 127],
         positions: [FaultPosition::Execute; 127],
@@ -2982,6 +2994,7 @@ pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
     let fault = payment_fault(&head.additional, i);
     let mut row = measured_invocation(source, head.additional.gas[i], fault);
     row.completion = head.additional.completions[i];
+    row.controller = head.additional.controllers[i];
     let mut k = 0usize;
     while k < 16
         decreases 16 - k
@@ -3019,6 +3032,7 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
         k += 1;
     }
     head.additional.completions[at] = next.completion;
+    head.additional.controllers[at] = next.controller;
     head.additional.kinds[at] = next.fault.kind;
     head.additional.positions[at] = next.fault.position;
     head.additional.details[at] = next.fault.detail;
@@ -3108,7 +3122,10 @@ fn current_block_preserves_the_middle_paid_failure_and_its_position() {
 }
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
-    if head.additional.used > 127 || !valid_missing(head.completion, head.missing_definition) {
+    if head.additional.used > 127
+        || (head.controller
+            && (!invocation_completion(head.completion) || head.gas < CONTROLLER_GAS))
+        || !valid_missing(head.completion, head.missing_definition) {
         return 0;
     }
     1 + head.additional.used
@@ -4054,4 +4071,21 @@ fn each_signature_keeps_its_own_ledger_refusal_and_missing_row() {
     head.additional.completions[1] = Completion::TransferOverdrawn;
     let stale = payment_at(&head, 2);
     assert ambiguous == None && stale == None;
+}
+
+#[test]
+fn only_the_first_use_of_a_controller_bills_its_record() {
+    let mut head = measured_invocation([1u8; 32], 1649, no_fault());
+    let mut first = measured_invocation([2u8; 32], 1880, no_fault());
+    first.controller = true;
+    let next = measured_invocation([3u8; 32], 1737, no_fault());
+    let a = append_payment(&mut head, &first);
+    let b = append_payment(&mut head, &next);
+    let row = payment_at(&head, 1);
+    let later = payment_at(&head, 2);
+    assert a && b && row == Some(first) && later == Some(next);
+    first.controller = true;
+    first.completion = Completion::TransferGranted;
+    let invalid = payment_count(&first);
+    assert invalid == 0;
 }
