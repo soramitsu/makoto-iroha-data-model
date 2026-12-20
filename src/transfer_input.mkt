@@ -310,6 +310,17 @@ pub fn granted_secondary_burn(batch: &Batch) -> Option<[u8; 16]> {
     Some(batch.grant_secondary_burn)
 }
 
+pub fn additional_transfer(grant: &TransferGrant) -> Option<[u8; 16]> {
+    if grant.additional == [0u8; 16] { None } else { Some(grant.additional) }
+}
+
+pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]> {
+    if batch.granted_count != 2 || batch.grant_additional_transfer == [0u8; 16] {
+        return None;
+    }
+    Some(batch.grant_additional_transfer)
+}
+
 pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]> {
     if batch.granted_count == 0 {
         return None;
@@ -541,6 +552,7 @@ fn one_grant(data: &[u8], items: &mut Batch) -> Option<TransferGrant> {
         chain: scope.chain,
         definition: scope.definition,
         secondary: [0u8; 16],
+        additional: [0u8; 16],
         second: Span { start: 0, end: 0 },
         third: Span { start: 0, end: 0 },
         mint: operation == AssetGrant::Mint,
@@ -574,13 +586,17 @@ pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant> {
                 return None;
             }
         };
-        if next.operation == grant.operation
-            || next.operation == second
-            || next.chain != grant.chain
-            || !same_original(&data, next.subject, grant.subject) {
+        if next.chain != grant.chain || !same_original(&data, next.subject, grant.subject) {
             return None;
         }
-        if next.definition != grant.definition {
+        if batch.count == 2
+            && grant.operation == AssetGrant::Transfer
+            && next.operation == AssetGrant::Transfer
+            && next.definition != grant.definition {
+            grant.additional = next.definition;
+        } else if next.operation == grant.operation || next.operation == second {
+            return None;
+        } else if next.definition != grant.definition {
             if next.operation == AssetGrant::Burn {
                 grant.secondary = next.definition;
             } else if i == 1 && grant.operation == AssetGrant::Burn {
@@ -731,9 +747,11 @@ fn paid_batch(
         contract_gas: gas,
         fault: fault,
         transfer_completion: Completion::Invocation,
+        missing_definition: [0u8; 16],
         granted_count: 0,
         grant_definition: [0u8; 16],
         grant_secondary_burn: [0u8; 16],
+        grant_additional_transfer: [0u8; 16],
         mint_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -1224,6 +1242,7 @@ fn settle_grant(signed: CurrentGrant, meter: &MeasuredCall) -> Option<Batch> {
     grant.granted_count = grant.count;
     grant.grant_definition = signed.grant.definition;
     grant.grant_secondary_burn = signed.grant.secondary;
+    grant.grant_additional_transfer = signed.grant.additional;
     grant.mint_granted = signed.grant.mint;
     grant.remaining = 0;
     grant.cursor.start = grant.cursor.end;
@@ -1339,6 +1358,8 @@ fn transfer_refusal(completion: Completion) -> Option<u8> {
         Some(decision_code::MINT_DENIED)
     } else if completion == Completion::BurnDenied {
         Some(decision_code::BURN_DENIED)
+    } else if completion == Completion::TransferMissing {
+        Some(decision_code::TRANSFER_SOURCE_MISSING)
     } else if completion == Completion::TransferOverdrawn {
         Some(decision_code::OVERDRAWN)
     } else if completion == Completion::TransferFeeShort {
@@ -1348,11 +1369,20 @@ fn transfer_refusal(completion: Completion) -> Option<u8> {
     }
 }
 
+fn valid_missing(completion: Completion, definition: [u8; 16]) -> bool {
+    if completion == Completion::TransferMissing {
+        valid_definition(definition)
+    } else {
+        definition == [0u8; 16]
+    }
+}
+
 fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let fault = meter.fault;
     let refusal = transfer_refusal(meter.completion);
     let denied = refusal != None;
-    if (meter.completion != Completion::Invocation && !denied)
+    if !valid_missing(meter.completion, meter.missing_definition)
+        || (meter.completion != Completion::Invocation && !denied)
         || (denied && (fault != no_fault() || call.batched || call.repetitions != 1))
         || payment_count(&meter) != 1
         || meter.source != call.source
@@ -1390,6 +1420,7 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         call.end,
     );
     batch.transfer_completion = meter.completion;
+    batch.missing_definition = meter.missing_definition;
     Some(batch)
 }
 
@@ -1523,9 +1554,11 @@ fn projected_batch(
         contract_gas: 0,
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
+        missing_definition: [0u8; 16],
         granted_count: 0,
         grant_definition: [0u8; 16],
         grant_secondary_burn: [0u8; 16],
+        grant_additional_transfer: [0u8; 16],
         mint_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -2355,9 +2388,11 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
         contract_gas: 0,
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
+        missing_definition: [0u8; 16],
         granted_count: 0,
         grant_definition: [0u8; 16],
         grant_secondary_burn: [0u8; 16],
+        grant_additional_transfer: [0u8; 16],
         mint_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -2701,7 +2736,7 @@ pub fn invocation_verdict(fault: CallFault) -> Option<u8> {
 }
 
 pub fn measured_verdict(batch: Batch) -> Option<u8> {
-    if batch.remaining != 0 {
+    if batch.remaining != 0 || !valid_missing(batch.transfer_completion, batch.missing_definition) {
         return None;
     }
     if batch.granted_count != 0 {
@@ -2770,6 +2805,7 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
         source: source,
         gas: gas,
         completion: Completion::Invocation,
+        missing_definition: [0u8; 16],
         fault: fault,
         events: DeploymentEvents {
             code: [0u8; 32],
@@ -2902,6 +2938,9 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
 }
 
 pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool {
+    if !valid_missing(head.completion, head.missing_definition) {
+        return false;
+    }
     if head.completion == Completion::TransferGranted {
         return count == 1
             && outcomes.len() > 0
@@ -3029,9 +3068,11 @@ fn a_refused_deployment_settles_under_its_registry_code() {
         contract_gas: deployment_gas(),
         fault: no_fault(),
         transfer_completion: Completion::Invocation,
+        missing_definition: [0u8; 16],
         granted_count: 0,
         grant_definition: [0u8; 16],
         grant_secondary_burn: [0u8; 16],
+        grant_additional_transfer: [0u8; 16],
         mint_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
@@ -3518,7 +3559,11 @@ fn only_one_burn_can_name_a_second_holding() {
     let primary = granted_asset(&settled);
     let retained = granted_secondary_burn(&settled);
     let issued = grants_mint(&settled);
-    assert primary == Some(signed.grant.definition) && retained == secondary && issued;
+    let additional = granted_additional_transfer(&settled);
+    assert primary == Some(signed.grant.definition)
+        && retained == secondary
+        && issued
+        && additional == None;
 
     // Two otherwise valid burns of different holdings are still a
     // duplicate action. A solitary burn always selects its own asset.
@@ -3604,22 +3649,7 @@ fn grants_bind_the_business_holding_independently_of_fee_and_position() {
 
     // Copy the burn definition into the transfer token. It is valid
     // alone, but extending the pair would split mint and transfer.
-    let alternate = b"4duzSgjwqUaRgefhy4TQdnpTCMkF";
-    i = 0;
-    while i < alternate.len()
-        decreases alternate.len() - i
-    {
-        data[1053 + i] = alternate[i];
-        i += 1;
-    }
-    let crc = match frame::extend_crc_range(0, &data, 1011, 1272) {
-        Some(v) => v,
-        None => {
-            assert false;
-            return;
-        }
-    };
-    let wrote = payload::write_word(&mut data, 1002, 8, crc);
+    let wrote = alternate_transfer(&mut data);
     let mut last = batch;
     last.count = 1;
     last.remaining = 1;
@@ -3633,9 +3663,134 @@ fn grants_bind_the_business_holding_independently_of_fee_and_position() {
     };
     let all = asset_grants(&data, batch);
     let other = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x05";
-    assert wrote == Some(1010usize)
+    assert wrote
         && separate == Some(other)
         && transfer.definition == other
         && transfer.definition != last.fee_asset
         && all == None;
+}
+
+// Change only the definition in the final CanTransferAsset of ledger-mixed
+// H3, then recompute its GrantBox checksum. The original subject is intact.
+fn alternate_transfer(data: &mut [u8; 1419]) -> bool {
+    let alternate = b"4duzSgjwqUaRgefhy4TQdnpTCMkF";
+    let mut i = 0usize;
+    while i < alternate.len()
+        decreases alternate.len() - i
+    {
+        data[1053 + i] = alternate[i];
+        i += 1;
+    }
+    let crc = match frame::extend_crc_range(0, &data, 1011, 1272) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let wrote = payload::write_word(&mut data, 1002, 8, crc);
+    wrote == Some(1010usize)
+}
+
+#[test]
+fn two_transfer_grants_keep_signed_order_and_require_distinct_holdings() {
+    let original = mixed_grant_wire();
+    let input = mixed_grant_input();
+    let mut signed = match project_grant(&original, input) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    // Exercise the inner projection with two copies of the original
+    // transfer. The first copy sorts after the changed one in the World.
+    let mut data = original;
+    let mut i = 0usize;
+    while i < 326
+        decreases 326 - i
+    {
+        data[620 + i] = original[946 + i];
+        i += 1;
+    }
+    let mut pair = signed.batch;
+    pair.cursor.start = 620;
+    pair.count = 2;
+    pair.remaining = 2;
+    let duplicate = asset_grants(&data, pair);
+    let changed = alternate_transfer(&mut data);
+    assert duplicate == None && changed;
+    signed.batch = pair;
+    signed.grant = match asset_grants(&data, pair) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let first = grant_token_at(&signed.grant, 0);
+    let second = grant_token_at(&signed.grant, 1);
+    let other = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let additional = additional_transfer(&signed.grant);
+    let pending = granted_additional_transfer(&pair);
+    let burn = secondary_burn(&signed.grant);
+    assert first == Some(Span { start: 693, end: 887 })
+        && second == Some(Span { start: 1019, end: 1213 })
+        && signed.grant.definition == pair.fee_asset
+        && additional == Some(other)
+        && burn == None
+        && pending == None;
+    let mut meter = measured_invocation(signed.source, 96, no_fault());
+    meter.completion = Completion::TransferGranted;
+    let under = settle_grant(signed, &meter);
+    meter.gas = 192;
+    let settled = match settle_grant(signed, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let primary = granted_asset(&settled);
+    let retained = granted_additional_transfer(&settled);
+    let issued = grants_mint(&settled);
+    let extra = granted_secondary_burn(&settled);
+    let verdict = settled_verdict(settled);
+    assert under == None
+        && verdict == Some(decision_code::APPLIED)
+        && primary == Some(pair.fee_asset)
+        && retained == additional
+        && !issued
+        && extra == None;
+
+    // A valid burn cannot be prepended to the transfer pair.
+    let mut three = pair;
+    three.cursor.start = 298;
+    three.count = 3;
+    three.remaining = 3;
+    i = 0;
+    while i < 322
+        decreases 322 - i
+    {
+        data[298 + i] = original[624 + i];
+        i += 1;
+    }
+    let extended = asset_grants(&data, three);
+    pair.authority[0] ^= 1;
+    let other_payer = asset_grants(&data, pair);
+    assert extended == None && other_payer == None;
+}
+
+#[test]
+fn depleted_transfer_has_a_physical_find_reason() {
+    let mut call = measured_invocation([3u8; 32], 1017, no_fault());
+    let missing = [decision_code::TRANSFER_SOURCE_MISSING];
+    let short = [decision_code::OVERDRAWN];
+    call.completion = Completion::TransferMissing;
+    let unknown = payments_match(&call, &missing, 1);
+    call.missing_definition = [9, 9, 9, 9, 9, 9, 64, 9, 128, 9, 9, 9, 9, 9, 9, 9];
+    let found = payments_match(&call, &missing, 1);
+    let wrong = payments_match(&call, &short, 1);
+    call.completion = Completion::TransferOverdrawn;
+    let stale = payments_match(&call, &short, 1);
+    assert found && !unknown && !wrong && !stale;
 }

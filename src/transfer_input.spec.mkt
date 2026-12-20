@@ -10,10 +10,14 @@ pub struct Batch {
     pub contract_gas: u64,
     /// An authorized guest return may still fail during ledger settlement.
     transfer_completion: Completion,
+    /// A measured Find::Asset refusal embeds the exact Global source
+    /// definition. The signer supplies the account part of its AssetId.
+    pub missing_definition: [u8; 16],
     /// Only set after checking all direct grants from the signed envelope.
     granted_count: usize,
     grant_definition: [u8; 16],
     grant_secondary_burn: [u8; 16],
+    grant_additional_transfer: [u8; 16],
     mint_granted: bool,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
@@ -83,7 +87,7 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
 /// and token. All token spans exclude their outer compact length. Each
 /// retains the exact permission name and Json. The subject retains its
 /// eight-byte account length. The primary definition is the mint or
-/// transfer holding, or the sole burn holding when neither is present.
+/// first transfer holding, or the sole burn holding when neither is present.
 /// Authenticate the chain and each named definition against the opening
 /// World independently of the signed fee currency.
 #[derive(Copy)]
@@ -95,6 +99,7 @@ pub struct TransferGrant {
     pub definition: [u8; 16],
     // The all-zero value is outside the set of canonical UUIDv4 IDs.
     secondary: [u8; 16],
+    additional: [u8; 16],
     second: Span,
     third: Span,
     mint: bool,
@@ -116,6 +121,10 @@ pub fn grants_mint(batch: &Batch) -> bool;
 /// the same payer's holding. Never grants mint or transfer rights.
 pub fn secondary_burn(grant: &TransferGrant) -> Option<[u8; 16]>;
 
+/// For a pair of distinct CanTransferAsset grants only, return the second
+/// signed Global definition. The first is always grant.definition.
+pub fn additional_transfer(grant: &TransferGrant) -> Option<[u8; 16]>;
+
 /// Return the primary definition only after checking the signed grants
 /// and consuming every instruction under the exact measured gas.
 pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
@@ -123,6 +132,10 @@ pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
 /// The distinct burn definition from the same consumed grant transaction.
 /// Unsettled, single-definition and non-grant batches have no second ID.
 pub fn granted_secondary_burn(batch: &Batch) -> Option<[u8; 16]>;
+
+/// The additional transfer definition only after consuming both grants
+/// in one checked transaction. Independent of the burn and fee definitions.
+pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]>;
 
 /// Position in signed instruction order, independent of set storage order.
 pub fn grant_token_at(grant: &TransferGrant, index: usize) -> Option<Span>;
@@ -155,12 +168,13 @@ pub fn transfer_token(
 /// The definition in the token must be the transaction's fee definition.
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
-/// Accept one to three unconsumed direct grants. Each action occurs at
-/// most once. The issuer, subject and account namespace must agree across
-/// every instruction. Mint and transfer must name the same Global holding.
-/// A single exact burn can name a second definition of that payer, even
-/// if the burn comes first. Preserve the original signed instruction order.
-/// Duplicate actions stay outside this path, including across definitions.
+/// Accept one to three unconsumed direct grants from the same issuer to
+/// the same protocol subject in a single account namespace. Each action
+/// may occur once. Mint and transfer name the same Global holding. A burn
+/// can name a second definition of that payer, even if it comes first.
+/// The sole repeated action supported is the ledger-routes H3 pair of
+/// exactly two CanTransferAsset grants for distinct definitions. Preserve
+/// signed order independently of the canonical permission set order.
 pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
 #[derive(Copy)]
@@ -384,6 +398,11 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
         Some(v) => v == decision_code::APPLIED
             || v == decision_code::CALL_OUT_OF_GAS
             || v == decision_code::TRANSFER_FOREIGN
+            || v == decision_code::TRANSFER_SOURCE_MISSING
+            || v == decision_code::MINT_DENIED
+            || v == decision_code::BURN_DENIED
+            || v == decision_code::OVERDRAWN
+            || v == decision_code::FEE_CUSTODY_SHORT
             || v == decision_code::DEPLOYMENT_ALIAS_DENIED
             || v == decision_code::CALL_PERMISSION_DENIED
             || v == decision_code::CALL_TRAPPED,
@@ -437,6 +456,8 @@ pub struct MeasuredCall {
     pub source: [u8; 32],
     pub gas: u64,
     pub completion: Completion,
+    /// Nonzero only for a queued transfer from an absent holding.
+    pub missing_definition: [u8; 16],
     pub fault: CallFault,
     pub events: DeploymentEvents,
     pub refusal: ArtifactRefusal,
@@ -548,6 +569,10 @@ pub enum Completion {
     /// debit, including after earlier debits. Rust Math::NotEnoughQuantity
     /// rolls back the complete overlay but retains the guest charge.
     TransferOverdrawn,
+    /// Rust ledger-routes-drain H5 and ledger-routes-missing H4.
+    /// A previous full debit removes the physical holding. A further
+    /// permitted transfer fails with Find::Asset even within one queue.
+    TransferMissing,
     /// The transferred balance would be too low for the actual burn.
     /// Discard the queue and State before burning from the opening balance.
     TransferFeeShort,
