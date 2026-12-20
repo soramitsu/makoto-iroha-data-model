@@ -1423,7 +1423,9 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let denied = refusal != None;
     if !valid_missing(meter.completion, meter.missing_definition)
         || (meter.completion != Completion::Invocation && !denied)
-        || (denied && (fault != no_fault() || call.batched || call.repetitions != 1))
+        || call.repetitions == 0
+        || (!call.batched && call.repetitions != 1)
+        || (denied && fault != no_fault())
         || payment_count(&meter) != 1
         || meter.source != call.source
         || meter.gas > call.gas
@@ -2080,6 +2082,26 @@ fn current_batch_checks_the_entire_signed_executable() {
         Some(call) => {
             assert call.repetitions == 2 && call.end == 230;
             assert call.source == source && call.payload_bytes == 530 && call.gas == 200000;
+            // The final decision and gas refer to the entire signature.
+            let mut meter = measured_invocation(source, 3000, no_fault());
+            meter.completion = Completion::TransferOverdrawn;
+            let rejected = match settle_current(call, &meter) {
+                Some(v) => v,
+                None => {
+                    assert false;
+                    return;
+                }
+            };
+            let verdict = settled_verdict(rejected);
+            meter.completion = Completion::BurnDenied;
+            let denied = settle_current(call, &meter);
+            meter.fault.kind = Trap::OutOfGas;
+            let conflicting = settle_current(call, &meter);
+            meter.fault = no_fault();
+            meter.source[0] ^= 1;
+            let changed = settle_current(call, &meter);
+            assert verdict == Some(decision_code::OVERDRAWN) && denied != None;
+            assert conflicting == None && changed == None;
         }
         None => {
             assert false;

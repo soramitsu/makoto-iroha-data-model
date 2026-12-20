@@ -252,7 +252,10 @@ pub const MAX_SCALAR_RECORD: usize = 2691;
 /// complete signed transaction (Iroha executor.rs, Executable::Batch).
 /// The block owner checks the governed item limit separately. A batch
 /// uses one payment position regardless of its item count, as in Rust
-/// batch-argument-many with 129 calls and one fee.
+/// batch-argument-many with 129 calls and one fee. In ledger-cross-batch-funded
+/// the second item overdraws a holding. Its refusal applies to the entire
+/// signature, using gas through that item. As in ledger-cross-batch-denied,
+/// a settlement refusal must have a clear VM fault and the same signed source.
 /// With arguments the four-field
 /// unaliased review may accompany a direct call. Bind the address, code hash,
 /// entrypoint and payload to the accepted argument before measurement
