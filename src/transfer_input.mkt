@@ -397,7 +397,7 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
     let billed = (signed.body.end - signed.body.start) as u64
         + 40
         + (signed.witness.end - signed.witness.start) as u64;
-    let mut call = match single_call(&data, fields.exec, key, source, billed, payer) {
+    let mut call = match current_executable(&data, fields.exec, key, source, billed, payer) {
         Some(v) => v,
         None => {
             return None;
@@ -513,6 +513,53 @@ fn scalar_atom(data: &[u8], item: Span) -> bool {
         )
 }
 
+fn current_executable(
+    data: &[u8],
+    exec: Span,
+    key: [u8; 32],
+    source: [u8; 32],
+    billed: u64,
+    payer: Limit,
+) -> Option<CurrentCall> {
+    let items = match variant(&data, exec, 4) {
+        Some(v) => v,
+        None => {
+            return single_call(&data, exec, key, source, billed, payer);
+        }
+    };
+    let mut sequence = reader(&data, items);
+    let n = count(&data, &mut sequence);
+    if n == 0 {
+        return None;
+    }
+    let first = field(&data, &mut sequence);
+    let mut call = match single_call(&data, first, key, source, billed, payer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if call.arguments.start != call.arguments.end {
+        return None;
+    }
+    let mut i = 1usize;
+    while i < n
+        decreases n - i
+    {
+        let next = field(&data, &mut sequence);
+        if !sequence.ok || !same_original(&data, first, next) {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&sequence) {
+        return None;
+    }
+    call.repetitions = n;
+    call.end = exec.end;
+    Some(call)
+}
+
 fn single_call(
     data: &[u8],
     exec: Span,
@@ -564,6 +611,7 @@ fn single_call(
         return None;
     }
     Some(CurrentCall {
+        repetitions: 1,
         authority: key,
         source: source,
         address: address,
@@ -1308,6 +1356,45 @@ fn offsets_tags_and_complete_readers() {
     let reversed = reader(&input, Span { start: 7, end: 5 });
     let reverse_ok = done(&reversed);
     assert !reverse_ok;
+}
+
+#[test]
+fn current_batch_checks_the_entire_signed_executable() {
+    // Rust 9eee2b778e, batch-items 2, height 3, Executable::Batch.
+    let encoded = b"04000000e00102000000000000006b01000000663d3c69726f686163317179717171717171717171717171723667787a6b7067743635666a74753575703564666c7563367268363565737163796330636176209c4a2d0d529054250346e7f2188183e79375dd0699507e5f1f81bf12ec8287dd040372756e01006b01000000663d3c69726f686163317179717171717171717171717171723667787a6b7067743635666a74753575703564666c7563367268363565737163796330636176209c4a2d0d529054250346e7f2188183e79375dd0699507e5f1f81bf12ec8287dd040372756e0100";
+    let mut wire = [0u8; 230];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    let key = [8u8; 32];
+    let source = [7u8; 32];
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    let whole = Span { start: 0, end: 230 };
+    let parsed = current_executable(&wire, whole, key, source, 530, payer);
+    match parsed {
+        Some(call) => {
+            assert call.repetitions == 2 && call.end == 230;
+            assert call.source == source && call.payload_bytes == 530 && call.gas == 200000;
+        }
+        None => {
+            assert false;
+        }
+    }
+    // A second selector, a native item, an unclaimed tail and a missing
+    // last item all prevent using the first item's binding for the batch.
+    wire[227] = 99;
+    let other = current_executable(&wire, whole, key, source, 530, payer);
+    assert other == None;
+    wire[227] = 110;
+    wire[123] = 0;
+    let native = current_executable(&wire, whole, key, source, 530, payer);
+    assert native == None;
+    wire[123] = 1;
+    wire[6] = 1;
+    let extra = current_executable(&wire, whole, key, source, 530, payer);
+    assert extra == None;
+    wire[6] = 3;
+    let missing = current_executable(&wire, whole, key, source, 530, payer);
+    assert missing == None;
 }
 
 #[test]

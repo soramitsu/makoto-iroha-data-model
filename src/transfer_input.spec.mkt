@@ -76,6 +76,9 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
 /// identifier without its length. Gas is the signed cap, before any VM work.
 #[derive(Copy)]
 pub struct CurrentCall {
+    /// Number of byte-identical invocations in the signed executable.
+    /// A direct ContractCall runs once.
+    pub repetitions: usize,
     pub authority: [u8; 32],
     pub source: [u8; 32],
     pub address: Span,
@@ -99,7 +102,13 @@ pub struct CurrentCall {
 pub const MAX_SCALAR_RECORD: usize = 2691;
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
-/// ContractCall with no attachments. With arguments the four-field
+/// ContractCall with no attachments. Also accept a nonempty Batch of
+/// identical argument-free ContractCall items. Check every compact
+/// extent and compare the full item bytes before sharing one binding.
+/// The source, billed size, cap and final measurement refer to the
+/// complete signed transaction (Iroha executor.rs, Executable::Batch).
+/// The block owner separately checks the governed item limit.
+/// With arguments the four-field
 /// unaliased review may accompany the call. Bind the address, code hash,
 /// entrypoint and payload to the accepted argument before measurement
 /// (Iroha f97cf37652 contract_typed::argument_review). Accept absent arguments
