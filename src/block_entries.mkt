@@ -12,16 +12,33 @@ pub fn start(deployment: Deployment) -> Entries {
         deployment: deployment,
         signed: signed_payload::start(deployment),
         signature: [0u8; 138],
+        commitment: false,
+        witness_len: 0,
+        witness: [0u8; 8277],
         tree: iroha_merkle::empty(),
         failed: false,
     }
+}
+
+pub fn start_current(deployment: Deployment) -> Entries {
+    let mut e = start(deployment);
+    e.commitment = true;
+    e
+}
+
+pub fn uses_commitments(entries: &Entries) -> bool {
+    entries.commitment
 }
 
 fn complete(e: &mut Entries) -> bool {
     if e.left != 0 || e.count == 0 {
         return false;
     }
-    let authentic = signed_payload::verify(&e.signed, &e.signature);
+    let authentic = if e.commitment {
+        signed_payload::verify_current(&e.signed, &e.signature, &e.witness, 0, e.witness_len)
+    } else {
+        signed_payload::verify(&e.signed, &e.signature)
+    };
     if !authentic {
         return false;
     }
@@ -65,7 +82,11 @@ fn length(e: &mut Entries, byte: u8) -> bool {
         e.left = n;
         e.span = 4;
         e.hash = blake2::start();
-        e.signed = signed_payload::start(e.deployment);
+        e.signed = if e.commitment {
+            signed_payload::start_current(e.deployment)
+        } else {
+            signed_payload::start(e.deployment)
+        };
         e.part = Part::Tag;
         return true;
     }
@@ -80,17 +101,23 @@ fn length(e: &mut Entries, byte: u8) -> bool {
         e.part = Part::Signature;
     } else if e.part == Part::PayloadLength {
         e.part = Part::Payload;
+    } else if e.part == Part::ExtraLength {
+        if n != 1 || (!e.commitment && n != e.left) {
+            return false;
+        }
+        e.part = Part::ExtraTag;
     } else {
         if n != e.left {
             return false;
         }
         if e.part == Part::EnvelopeLength {
             e.part = Part::SignatureLength;
-        } else if e.part == Part::ExtraLength {
-            if n != 1 {
+        } else if e.part == Part::WitnessLength {
+            if n > e.witness.len() as u64 {
                 return false;
             }
-            e.part = Part::ExtraTag;
+            e.witness_len = n as usize;
+            e.part = Part::Witness;
         } else {
             return false;
         }
@@ -132,7 +159,22 @@ fn consume(e: &mut Entries, byte: u8) -> bool {
         if byte != 0 {
             return false;
         }
+        if e.commitment {
+            e.part = Part::WitnessLength;
+            return true;
+        }
         return complete(&mut e);
+    }
+    if e.part == Part::Witness {
+        if e.span == 0 {
+            return false;
+        }
+        e.witness[e.witness_len - (e.span as usize)] = byte;
+        e.span -= 1;
+        if e.span == 0 {
+            return complete(&mut e);
+        }
+        return true;
     }
     if e.part == Part::Tag || e.part == Part::Signature || e.part == Part::Payload {
         if e.span == 0 {
@@ -197,6 +239,14 @@ fn field(data: &[u8], at: usize, end: usize) -> Option<payload::Span> {
 }
 
 pub fn typed(data: &[u8], start: usize, end: usize) -> bool {
+    typed_sequence(&data, start, end, false)
+}
+
+pub fn typed_current(data: &[u8], start: usize, end: usize) -> bool {
+    typed_sequence(&data, start, end, true)
+}
+
+fn typed_sequence(data: &[u8], start: usize, end: usize, current: bool) -> bool {
     if start > end || end > data.len() {
         return false;
     }
@@ -212,7 +262,7 @@ pub fn typed(data: &[u8], start: usize, end: usize) -> bool {
     while i < count
         decreases count - i
     {
-        // [len][u32 tag][len][[len 138][signature][len][payload][len 1][option tag]]
+        // The signed payload is the second field in both envelope layouts.
         let item = match field(&data, at, end) {
             Some(v) => v,
             None => {
@@ -240,7 +290,14 @@ pub fn typed(data: &[u8], start: usize, end: usize) -> bool {
                 return false;
             }
         };
-        if envelope.end != item.end || !schema_table::payload(&data, body.start, body.end) {
+        if envelope.end != item.end {
+            return false;
+        }
+        if current {
+            if !schema_current::payload(&data, body.start, body.end) {
+                return false;
+            }
+        } else if !schema_table::payload(&data, body.start, body.end) {
             return false;
         }
         at = item.end;

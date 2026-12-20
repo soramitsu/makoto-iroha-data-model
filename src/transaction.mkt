@@ -1,3 +1,4 @@
+use version_wire::Kind;
 use signed_payload::Deployment;
 use signed_payload::optional_nonzero;
 use hex::LetterCase;
@@ -441,4 +442,90 @@ pub fn external_hash(data: &[u8], body: Span) -> Option<[u8; 32]> {
     let mut digest = blake2::finish(&state);
     digest[31] |= 1;
     Some(digest)
+}
+
+pub fn authenticated_current_payload(
+    envelope: &[u8],
+    span: Span,
+    network: [u8; 32],
+) -> Option<Span> {
+    let mut fields = compact_record::reader(&envelope, span);
+    let sig = compact_record::field(&envelope, &mut fields);
+    let body = compact_record::field(&envelope, &mut fields);
+    let multi = compact_record::field(&envelope, &mut fields);
+    let witness = compact_record::field(&envelope, &mut fields);
+    if !compact_record::done(&fields)
+        || sig.end - sig.start != 138
+        || compact_record::word(&envelope, multi, 1) != Some(0)
+        || !schema_current::payload(&envelope, body.start, body.end) {
+        return None;
+    }
+    let mut signature = [0u8; 138];
+    let mut i: usize = 0;
+    while i < signature.len()
+        decreases signature.len() - i
+    {
+        signature[i] = envelope[sig.start + i];
+        i += 1;
+    }
+    let mut v = signed_payload::start_current(Deployment { genesis: false, network: network });
+    i = body.start;
+    while i < body.end
+        decreases body.end - i
+    {
+        let ok = signed_payload::push(&mut v, envelope[i]);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    let ok = signed_payload::verify_current(&v, &signature, &envelope, witness.start, witness.end);
+    if ok { Some(body) } else { None }
+}
+
+fn authenticate(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Current> {
+    match authenticated_current_payload(&data, envelope, network) {
+        Some(body) => Some(Current { envelope: envelope, body: body }),
+        None => None,
+    }
+}
+
+pub fn authenticated_current_frame(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current> {
+    let name = b"iroha_data_model::transaction::signed::model::SignedTransaction";
+    let schema = sha256::schema_hash(&name);
+    match compact_record::compact_frame(&data, wire, &schema) {
+        Some(envelope) => authenticate(&data, envelope, network),
+        None => None,
+    }
+}
+
+pub fn authenticated_current_wire(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current> {
+    let v = version_wire::open(&data, wire);
+    if v.kind != Kind::V1 {
+        return None;
+    }
+    authenticate(&data, v.bytes, network)
+}
+
+pub fn authenticated_current_entry(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current> {
+    let v = version_wire::open(&data, wire);
+    if v.kind != Kind::V1 {
+        return None;
+    }
+    match compact_record::variant(&data, v.bytes, 0) {
+        Some(envelope) => authenticate(&data, envelope, network),
+        None => None,
+    }
+}
+
+#[test]
+fn current_formats_refuse_missing_or_extra_bytes() {
+    let short = [1u8, 0, 0, 0, 0, 0, 1];
+    let network = [1u8; 32];
+    let wire = Span { start: 0, end: 7 };
+    let a = authenticated_current_frame(&short, wire, network);
+    let b = authenticated_current_wire(&short, wire, network);
+    let c = authenticated_current_entry(&short, wire, network);
+    let d = authenticated_current_entry(&short, Span { start: 1, end: 8 }, network);
+    assert a == None && b == None && c == None && d == None;
 }

@@ -1,3 +1,5 @@
+// Historical embedded-controller layout. Current identity and authority
+// witnesses use account_commitment and must never fall back to this reader.
 /// Extract the public key of a domainless AccountId with a single Ed25519 controller.
 /// Pass exactly the authority field contents in data[0..used], excluding its
 /// outer length. This checks framing. Point and signature checks belong to the verifier.

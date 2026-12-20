@@ -1,0 +1,335 @@
+fn valid_class(header: u8, curve: u8) -> bool {
+    (header == 4 && curve != 0) || ((header == 12 || header == 20) && curve == 0)
+}
+
+pub fn parse(data: &[u8], start: usize, end: usize) -> Option<[u8; 50]> {
+    if end > data.len()
+        || start > end
+        || end - start != 50
+        || !valid_class(data[start], data[start + 1]) {
+        return None;
+    }
+    let mut id = [0u8; 50];
+    let mut i: usize = 0;
+    while i < id.len()
+        decreases id.len() - i
+    {
+        id[i] = data[start + i];
+        i += 1;
+    }
+    Some(id)
+}
+
+pub fn read(data: &[u8], start: usize, end: usize, layout: Layout) -> Option<[u8; 50]> {
+    let body = match payload::read_bytes(&data, start, end, layout) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if body.end != end {
+        return None;
+    }
+    parse(&data, body.start, end)
+}
+
+pub fn write(out: &mut [u8], at: usize, layout: Layout, id: &[u8; 50]) -> Option<usize> {
+    if !valid_class(id[0], id[1]) {
+        return None;
+    }
+    payload::write_bytes(&mut out, at, layout, &id)
+}
+
+// Indexed by Algorithm wire tag. The digest transcript uses the independent
+// curve registry. SM2 has a variable-width distinguishing identifier.
+fn curve(tag: u8, data: &[u8], start: usize, end: usize) -> Option<u8> {
+    let curves = [1u8, 4, 3, 5, 2, 10, 11, 12, 13, 14, 15, 16, 17];
+    let lengths = [32usize, 33, 48, 96, 1952, 64, 64, 64, 128, 128, 0, 2592, 1312];
+    if start > end || end > data.len() || tag as usize >= curves.len() {
+        return None;
+    }
+    let n = end - start;
+    if tag == 10 {
+        if n < 67 || n > 8258 {
+            return None;
+        }
+        let size = (data[start] as usize) * 256 + data[start + 1] as usize;
+        if n != size + 67
+            || data[end - 65] != 4
+            || !simdutf8::valid_utf8(&data, start + 2, end - 65) {
+            return None;
+        }
+    } else if n != lengths[tag as usize] || (tag == 1 && data[start] != 2 && data[start] != 3) {
+        return None;
+    }
+    Some(curves[tag as usize])
+}
+
+fn identity(header: u8, curve_id: u8, state: &blake2::Stream384) -> [u8; 50] {
+    let digest = blake2::finish384(&state);
+    let mut id = [0u8; 50];
+    id[0] = header;
+    id[1] = curve_id;
+    let mut i: usize = 0;
+    while i < digest.len()
+        decreases digest.len() - i
+    {
+        id[2 + i] = digest[i];
+        i += 1;
+    }
+    id
+}
+
+pub fn single_id(tag: u8, data: &[u8], start: usize, end: usize) -> Option<[u8; 50]> {
+    let code = match curve(tag, &data, start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"iroha:acct:id:v1";
+    let mut state = blake2::start384_personal(&domain);
+    let n = end - start;
+    let mut head = [4u8, 0, code, n as% u8, 0];
+    let mut size: usize = 4;
+    if n > 255 {
+        head[1] = 2;
+        head[3] = (n / 256) as u8;
+        head[4] = n as% u8;
+        size = 5;
+    }
+    let prefix = blake2::update384(&mut state, &head, 0, size);
+    let key = blake2::update384(&mut state, &data, start, end);
+    if !prefix || !key {
+        return None;
+    }
+    Some(identity(4, code, &state))
+}
+
+fn key_fields(data: &[u8], start: usize, end: usize, layout: Layout) -> Option<Key> {
+    let algorithm = match payload::read_field(&data, start, end, layout) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let tag = match payload::read_tag(&data, algorithm.start, algorithm.end, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.next != algorithm.end || tag.value > 12 {
+        return None;
+    }
+    let field = match payload::read_field(&data, algorithm.end, end, layout) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let key = match payload::read_bytes(&data, field.start, field.end, layout) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if key.end != field.end {
+        return None;
+    }
+    Some(Key { tag: tag.value as u8, bytes: key })
+}
+
+fn matches_id(id: &[u8; 50], candidate: &[u8; 50]) -> bool {
+    let mut i: usize = 0;
+    while i < id.len()
+        decreases id.len() - i
+    {
+        if id[i] != candidate[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn single_witness(
+    id: &[u8; 50],
+    data: &[u8],
+    start: usize,
+    end: usize,
+    layout: Layout,
+) -> Option<Key> {
+    if id[0] != 4 {
+        return None;
+    }
+    let variant = match payload::read_tag(&data, start, end, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if variant.value != 0 {
+        return None;
+    }
+    let key = match key_fields(&data, variant.next, end, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if key.bytes.end != end {
+        return None;
+    }
+    let actual = match single_id(key.tag, &data, key.bytes.start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if matches_id(&id, &actual) { Some(key) } else { None }
+}
+
+#[test]
+fn commitment_and_witness_must_agree() {
+    // V1 in Rust fixtures/account/id_commitment_vectors.json (RFC 8032 test 1).
+    let id: [u8; 50] = [
+        4,
+        1,
+        232,
+        232,
+        133,
+        121,
+        60,
+        248,
+        248,
+        201,
+        180,
+        139,
+        44,
+        6,
+        65,
+        76,
+        202,
+        220,
+        140,
+        169,
+        73,
+        10,
+        190,
+        47,
+        173,
+        121,
+        124,
+        121,
+        110,
+        1,
+        4,
+        225,
+        119,
+        83,
+        97,
+        86,
+        214,
+        166,
+        45,
+        146,
+        48,
+        19,
+        136,
+        44,
+        35,
+        7,
+        188,
+        72,
+        110,
+        16,
+    ];
+    let mut witness: [u8; 50] = [
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        40,
+        32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        215,
+        90,
+        152,
+        1,
+        130,
+        177,
+        10,
+        183,
+        213,
+        75,
+        254,
+        211,
+        201,
+        100,
+        7,
+        58,
+        14,
+        225,
+        114,
+        243,
+        218,
+        166,
+        35,
+        37,
+        175,
+        2,
+        26,
+        104,
+        247,
+        7,
+        81,
+        26,
+    ];
+    let actual = single_id(0, &witness, 18, 50);
+    assert actual == Some(id);
+    let accepted = single_witness(&id, &witness, 0, 50, Layout::Compact);
+    assert accepted != None;
+    let trailing = single_witness(&id, &witness, 0, 49, Layout::Compact);
+    assert trailing == None;
+    witness[49] = witness[49] ^ 1;
+    let changed = single_witness(&id, &witness, 0, 50, Layout::Compact);
+    assert changed == None;
+}
+
+#[test]
+fn bare_account_has_an_exact_layout_specific_count() {
+    let mut id = [0u8; 50];
+    id[0] = 4;
+    id[1] = 255;
+    let mut out = [0u8; 60];
+    let wrote = write(&mut out, 1, Layout::Compact, &id);
+    let compact = read(&out, 1, 59, Layout::Compact);
+    let fixed = read(&out, 1, 59, Layout::Fixed);
+    let extra = read(&out, 1, 60, Layout::Compact);
+    let shifted = read(&out, 1, 59, Layout::Dense);
+    assert wrote == Some(59) && compact == Some(id) && fixed == compact;
+    assert extra == None && shifted == None;
+    id[0] = 12;
+    let invalid = write(&mut out, 0, Layout::Dense, &id);
+    assert invalid == None;
+    id[1] = 0;
+    let short = write(&mut out, 10, Layout::Dense, &id);
+    let dense = write(&mut out, 0, Layout::Dense, &id);
+    let found = read(&out, 0, 51, Layout::Dense);
+    assert short == None && dense == Some(51) && found == Some(id);
+    out[1] = 10;
+    let retired = read(&out, 0, 51, Layout::Dense);
+    assert retired == None;
+}

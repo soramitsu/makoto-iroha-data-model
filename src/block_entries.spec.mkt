@@ -14,6 +14,8 @@ pub enum Part {
     Payload,
     ExtraLength,
     ExtraTag,
+    WitnessLength,
+    Witness,
 }
 
 /// Compact external transaction sequence. Storage is independent of payload size.
@@ -28,12 +30,21 @@ pub struct Entries {
     deployment: Deployment,
     signed: Verifier,
     signature: [u8; 138],
+    commitment: bool,
+    witness_len: usize,
+    witness: [u8; 8277],
     hash: Stream,
     tree: Frontier,
     failed: bool,
 }
 
+/// Historical embedded-controller transactions.
 pub fn start(deployment: Deployment) -> Entries;
+/// Current four-field transactions. AuthorityWitness follows the absent
+/// bundle. Its maximum supported SM2 single key takes 8258 + 19 bytes.
+/// Like the signature, it is outside the external entrypoint projection.
+pub fn start_current(deployment: Deployment) -> Entries;
+pub fn uses_commitments(entries: &Entries) -> bool;
 pub fn push(entries: &mut Entries, byte: u8) -> bool;
 
 /// Require exact exhaustion and equality to the optional header commitment.
@@ -47,3 +58,6 @@ pub fn root(entries: &Entries) -> Option<[u8; 32]>;
 /// check transaction::authenticated_payload applies at admission. Refuses any
 /// sequence push would refuse for its framing.
 pub fn typed(data: &[u8], start: usize, end: usize) -> bool;
+
+/// Type-check current payloads on the sequence that push authenticated.
+pub fn typed_current(data: &[u8], start: usize, end: usize) -> bool;

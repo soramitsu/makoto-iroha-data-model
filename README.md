@@ -1,8 +1,21 @@
 # Iroha 3 transaction projections and streaming block checks
 
-Check the deployment identity and read creation time, lifetime and nonce. Compare the embedded payload of a signed envelope with a separately framed payload and encode the compact external-entrypoint hash input. Stream compact signed blocks, check external entrypoint roots and directly hashed bundles, and reconstruct header hashes. For compact external transactions, the reader accepts single Ed25519 and secp256k1 authorities. The ECDSA path applies Iroha’s SHA-256 message hash to the marked payload digest and requires a compressed key and low-S signature. It verifies the signature over the marked BLAKE2b-256 digest of the bare payload, separate from the entrypoint hash. Pass a `Deployment` to `block_wire::begin` with `genesis` true only for height one and `network` set to the independently pinned genesis header hash. Check ancestry and that pin separately. Use `transaction::verify_single` for an ordinary standalone frame.
+For Rust revision `a1fce15b31`, [account_commitment](src/account_commitment.spec.mkt) decodes the 50-byte identity and checks the separate single-key AuthorityWitness. Select the format before reading any transaction bytes. The current readers never fall back to historical embedded controllers.
 
-The streaming signature check interprets the deployment, authority, signature, creation time, TTL, nonce and top-level field boundaries. TTL and nonce carry a canonical optional nonzero word. A missing TTL can be decoded and receives its rejection at transaction admission. Multisignature bundles and other algorithms are rejected. Complete typed decoding, authorization, execution and consensus authentication remain open. The public verification arithmetic has no independent audit.
+| Bytes supplied by the caller | Current transaction API |
+| --- | --- |
+| Bare Compact SignedTransaction | `transaction::authenticated_current_payload` |
+| Compact Norito SignedTransaction frame | `transaction::authenticated_current_frame` |
+| Stock V1 SignedTransaction wire | `transaction::authenticated_current_wire` |
+| Stock V1 TransactionEntrypoint wire, external variant | `transaction::authenticated_current_entry` |
+
+Each API takes the original bytes, the exact input span and the independently pinned 32-byte genesis hash. The bare reader returns the authenticated payload span. The other three return both the signed envelope span and that payload span. Pass the latter to `transaction::external_hash` for the signed intent or `transaction::timing_at` with Compact layout for the creation time, lifetime and nonce. These functions support single Ed25519, secp256k1 and SM2 signatures. ECDSA uses Iroha’s SHA-256 message hash on the marked BLAKE2b-256 payload digest and requires a compressed key and low-S signature.
+
+To stream a signed block, use `block_wire::begin_current` with `Deployment.genesis` true only at height one and `Deployment.network` equal to the pinned genesis hash. Supply the remaining bytes to `push` and call `finish_typed` on the same immutable bytes. This verifies transaction signatures, the external entrypoint root, direct bundle hashes and the supported typed payload rules in [schema_current](src/schema_current.spec.mkt). The separate [SettleAtomic decoder](src/atomic_settlement.spec.mkt) checks ordered movements and escrows after typed validation.
+
+The historical `account_id`, `transaction::verify_single`, `transaction::authenticated_payload`, `block_wire::begin` and `schema_table` paths remain available for old captures. The application still enforces TTL, resource and algorithm policy, authorization and execution. Block signatures, ancestry, the genesis pin and consensus certificates require independent authentication. Unsupported semantic leaves, multisignature bundles and other signature algorithms are refused. The public verification arithmetic has no independent audit.
+
+The [account and envelope conformance check](conformance/account_commitment/README.md) generates accepted and refused cases from the pinned Rust implementation. It can also compare full captured blocks.
 
 The [timing conformance test](conformance/timing/compare.py) uses the Rust transfer fixture to compare the three fields against the complete Rust transaction payload decoder. From the node checkout, pass the dependency directory of a build of `iroha_data_model` from the selected Rust revision.
 
@@ -50,6 +63,7 @@ For an ordinary direct transfer, pass the independently authenticated proposal t
 - [certified_outputs](src/certified_outputs.spec.mkt) · [implementation](src/certified_outputs.mkt)
 - [compact_record](src/compact_record.spec.mkt) · [implementation](src/compact_record.mkt)
 - [transfer_input](src/transfer_input.spec.mkt) · [implementation](src/transfer_input.mkt)
+- [account_commitment](src/account_commitment.spec.mkt) · [implementation](src/account_commitment.mkt)
 - [account_id](src/account_id.spec.mkt) · [implementation](src/account_id.mkt)
 - [signed_payload](src/signed_payload.spec.mkt) · [implementation](src/signed_payload.mkt)
 - [transaction](src/transaction.spec.mkt) · [implementation](src/transaction.mkt)

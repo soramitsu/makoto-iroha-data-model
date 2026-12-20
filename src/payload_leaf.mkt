@@ -17,6 +17,12 @@ pub fn check(id: usize, data: &[u8], start: usize, end: usize, depth: u32) -> bo
     if start > end || end > data.len() {
         return false;
     }
+    if id == 101 {
+        return atomic_settlement::valid(&data, start, end);
+    }
+    if id == 100 {
+        return account_commitment::read(&data, start, end, Layout::Compact) != None;
+    }
     if id == 0 {
         return asset_definition_id(&data, start, end);
     }

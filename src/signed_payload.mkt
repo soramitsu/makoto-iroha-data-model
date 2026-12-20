@@ -2,6 +2,7 @@ pub fn start(deployment: Deployment) -> Verifier {
     Verifier {
         deployment: deployment,
         hash: blake2::start(),
+        commitment: false,
         authority: [0u8; 16533],
         authority_len: 0,
         prefix: [0u8; 10],
@@ -10,6 +11,12 @@ pub fn start(deployment: Deployment) -> Verifier {
         left: 0,
         failed: false,
     }
+}
+
+pub fn start_current(deployment: Deployment) -> Verifier {
+    let mut v = start(deployment);
+    v.commitment = true;
+    v
 }
 
 pub fn optional_nonzero(
@@ -68,7 +75,11 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
     }
     if v.field == 1 {
         // SM2 can carry an 8191-byte identity in the single controller.
-        if n != 79 && n != 81 && (n < 150 || n > v.authority.len() as u64) {
+        if v.commitment {
+            if n != 58 {
+                return false;
+            }
+        } else if n != 79 && n != 81 && (n < 150 || n > v.authority.len() as u64) {
             return false;
         }
         v.authority_len = n as usize;
@@ -175,7 +186,7 @@ pub fn complete(v: &Verifier) -> bool {
 }
 
 pub fn verify(v: &Verifier, signature: &[u8]) -> bool {
-    if !complete(&v) {
+    if v.commitment || !complete(&v) {
         return false;
     }
     let sig = match decode_signature(&signature) {
@@ -273,4 +284,69 @@ fn timing_option_storage_resets_between_fields_and_failure_sticks() {
     let retry = push(&mut w, 1);
     let finished = complete(&w);
     assert !retry && !finished;
+}
+
+pub fn verify_current(
+    v: &Verifier,
+    signature: &[u8],
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> bool {
+    if !v.commitment || !complete(&v) {
+        return false;
+    }
+    let id = match account_commitment::read(&v.authority, 0, v.authority_len, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let key = match account_commitment::single_witness(&id, &data, start, end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let sig = match decode_signature(&signature) {
+        Some(s) => s,
+        None => {
+            return false;
+        }
+    };
+    let mut digest = blake2::finish(&v.hash);
+    digest[31] |= 1;
+    let mut i: usize = 0;
+    if key.tag == 0 {
+        let mut ed = [0u8; 32];
+        while i < ed.len()
+            decreases ed.len() - i
+        {
+            ed[i] = data[key.bytes.start + i];
+            i += 1;
+        }
+        return ed25519_dalek::verify_prime_order(&ed, &sig, &digest);
+    }
+    if key.tag == 1 {
+        let mut secp = [0u8; 33];
+        while i < secp.len()
+            decreases secp.len() - i
+        {
+            secp[i] = data[key.bytes.start + i];
+            i += 1;
+        }
+        return iroha_secp256k1::verify(&secp, &digest, &sig);
+    }
+    if key.tag == 10 {
+        let mut sm = [0u8; 8258];
+        let n = key.bytes.end - key.bytes.start;
+        while i < n
+            decreases n - i
+        {
+            sm[i] = data[key.bytes.start + i];
+            i += 1;
+        }
+        return sm2_verify::verify(&sm, n, &digest, 0, 32, &sig, 64);
+    }
+    false
 }

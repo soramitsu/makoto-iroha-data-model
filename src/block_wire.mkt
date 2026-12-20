@@ -45,6 +45,17 @@ pub fn begin(prefix: &[u8], deployment: Deployment) -> Option<Decoder> {
     })
 }
 
+pub fn begin_current(prefix: &[u8], deployment: Deployment) -> Option<Decoder> {
+    let mut d = match begin(&prefix, deployment) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    d.entries = block_entries::start_current(deployment);
+    Some(d)
+}
+
 pub fn remaining(d: &Decoder) -> usize {
     d.left
 }
@@ -296,7 +307,11 @@ pub fn finish_typed(d: &Decoder, wire: &[u8], base: usize) -> Option<Identity> {
     if base > wire.len() || wire.len() - base < span.end {
         return None;
     }
-    if !block_entries::typed(&wire, base + span.start, base + span.end) {
+    if block_entries::uses_commitments(&d.entries) {
+        if !block_entries::typed_current(&wire, base + span.start, base + span.end) {
+            return None;
+        }
+    } else if !block_entries::typed(&wire, base + span.start, base + span.end) {
         return None;
     }
     Some(identity)

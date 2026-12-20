@@ -510,7 +510,8 @@ pub fn has_len(t: &[u32], ty: usize, data: &[u8], start: usize, end: usize) -> b
     if kind == 15 {
         let id = word(&t, ty + 1);
         // Hash (2) and AssetDefinitionId (0) are fixed-width byte runs.
-        return id != 2 && id != 0;
+        // AccountId (100) has a fixed u64 count even in Compact.
+        return id != 2 && id != 0 && id != 100;
     }
     if kind == 8 {
         let found = match tag(&data, start, end) {
@@ -629,6 +630,15 @@ pub fn order(t: &[u32], ty: usize, data: &[u8], a: Span, b: Span, depth: u32) ->
         let mut levels: u32 = 1;
         if kind == 15 {
             let id = word(&t, ty + 1);
+            // Current AccountId order is the raw identity bytes. Both
+            // validated runs have the same eight-byte count prefix.
+            if id == 100 {
+                if !payload_leaf::check(100, &data, a.start, a.end, depth)
+                    || !payload_leaf::check(100, &data, b.start, b.end, depth) {
+                    return 2;
+                }
+                return compare_bytes(&data, a, b);
+            }
             // Json (3) is a string inside a string; Name (4) is one string.
             if id == 3 {
                 levels = 2;

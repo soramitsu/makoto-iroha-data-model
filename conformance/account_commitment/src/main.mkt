@@ -1,0 +1,191 @@
+use payload::Layout;
+use payload::Span;
+
+fn check(data: &[u8], end: usize) -> bool {
+    let mode = data[0];
+    let layout = if mode == 1 || mode == 4 {
+        Layout::Fixed
+    } else if mode == 2 || mode == 5 {
+        Layout::Compact
+    } else {
+        Layout::Dense
+    };
+    if mode >= 1 && mode <= 3 {
+        let id = match account_commitment::read(&data, 1, end, layout) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut out = [0u8; 59];
+        let wrote = account_commitment::write(&mut out, 1, layout, &id);
+        if wrote != Some(end) {
+            return false;
+        }
+        let mut i: usize = 1;
+        while i < end
+            decreases end - i
+        {
+            if data[i] != out[i] {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    if mode >= 4 && mode <= 6 {
+        let id = match account_commitment::parse(&data, 1, 51) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return account_commitment::single_witness(&id, &data, 51, end, layout) != None;
+    }
+    if mode == 11 {
+        let ty = [15u32, 100];
+        let a = Span { start: 1, end: 59 };
+        let b = Span { start: 59, end: end };
+        return !schema_walk::has_len(&ty, 0, &data, a.start, a.end)
+            && schema_walk::order(&ty, 0, &data, a, b, 32) == -1;
+    }
+    if end < 65 {
+        return false;
+    }
+    let mut network = [0u8; 32];
+    let mut expected = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        network[i] = data[1 + i];
+        expected[i] = data[33 + i];
+        i += 1;
+    }
+    if mode == 7 {
+        let span = Span { start: 65, end: end };
+        let body = match transaction::authenticated_current_payload(&data, span, network) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        // On a Rust refusal, any Makoto acceptance must be visible.
+        return expected == [0u8; 32]
+            || (transaction::authenticated_payload(&data, span, network) == None
+                && transaction::external_hash(&data, body) == Some(expected));
+    }
+    if mode >= 12 && mode <= 14 {
+        let span = Span { start: 65, end: end };
+        let verified = if mode == 12 {
+            transaction::authenticated_current_frame(&data, span, network)
+        } else if mode == 13 {
+            transaction::authenticated_current_wire(&data, span, network)
+        } else {
+            transaction::authenticated_current_entry(&data, span, network)
+        };
+        return match verified {
+            Some(v) => expected == [0u8; 32]
+                || (v.envelope.end == end
+                    && transaction::external_hash(&data, v.body) == Some(expected)),
+            None => false,
+        };
+    }
+    if mode == 10 {
+        let live = signed_payload::Deployment { genesis: false, network: network };
+        let mut entries = block_entries::start_current(live);
+        i = 65;
+        while i < end
+            decreases end - i
+        {
+            let ok = block_entries::push(&mut entries, data[i]);
+            if !ok {
+                return false;
+            }
+            i += 1;
+        }
+        if !block_entries::typed_current(&data, 65, end) {
+            return false;
+        }
+        return match block_entries::root(&entries) {
+            Some(hash) => expected == [0u8; 32] || hash == expected,
+            None => false,
+        };
+    }
+    if end < 106 || (mode != 8 && mode != 9) {
+        return false;
+    }
+    let deployment = signed_payload::Deployment { genesis: mode == 9, network: network };
+    let mut prefix = [0u8; 41];
+    i = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        prefix[i] = data[65 + i];
+        i += 1;
+    }
+    let mut d = match block_wire::begin_current(&prefix, deployment) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    i = 106;
+    while i < end
+        decreases end - i
+    {
+        let ok = block_wire::push(&mut d, data[i]);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    match block_wire::finish_typed(&d, &data, 106) {
+        Some(v) => expected == [0u8; 32] || v.hash == expected,
+        None => false,
+    }
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut data = [0u8; 65535];
+    let mut cases: usize = 0;
+    while cases < 65536
+        decreases 65536 - cases
+    {
+        let lo = match read_byte() {
+            Some(v) => v,
+            None => {
+                return 0;
+            }
+        };
+        let hi = match read_byte() {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        let n = lo as usize + 256 * hi as usize;
+        if n == 0 {
+            return 1;
+        }
+        let mut i: usize = 0;
+        while i < n
+            decreases n - i
+        {
+            data[i] = match read_byte() {
+                Some(v) => v,
+                None => {
+                    return 1;
+                }
+            };
+            i += 1;
+        }
+        let ok = check(&data, n);
+        print_uint(if ok { 1 } else { 0 });
+        println();
+        cases += 1;
+    }
+    2
+}

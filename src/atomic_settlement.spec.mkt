@@ -1,0 +1,14 @@
+// SettleAtomic, tag 6 of iroha.settlement, Rust a1fce15b31
+// (crates/iroha_data_model/src/isi/settlement/atomic.rs).
+//
+// After schema_walk verifies the six compact fields and every nested value, check
+// the rules shared by the two decode paths. A settlement must debit its ID owner
+// at least once. Up to 255 movements in strictly increasing (source, recipient)
+// order transfer positive quantities to a different account. A source orders by
+// account commitment, UUID, then scope (Global first, then numeric dataspace ID).
+// Up to 16 escrows in strictly increasing escrow ID order each debit a positive
+// quantity from a Global source. The lists may each be empty but not both.
+//
+// Execution still has to check the network, expiry at the current height, replay,
+// owner consent, balances, permissions and routing before changing any state.
+pub fn valid(data: &[u8], start: usize, end: usize) -> bool;

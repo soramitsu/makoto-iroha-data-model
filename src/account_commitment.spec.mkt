@@ -1,0 +1,46 @@
+use payload::Layout;
+use payload::Span;
+
+/// A bound raw key in the original authority witness. The tag is the
+/// PublicKey wire tag, distinct from the AccountId curve identifier.
+/// The verifier still checks the active algorithm policy, key and signature.
+#[derive(Copy)]
+pub struct Key {
+    pub tag: u8,
+    pub bytes: Span,
+}
+
+/// specs/account_id_commitment.md §§2.1–2.3. The identity is exactly
+/// header, curve and 48 opaque bytes. Single key (0x04) requires a nonzero
+/// curve, including unassigned curves. Multisig (0x0c) and protocol (0x14)
+/// require zero. Retired embedded-controller forms are never interpreted here.
+pub fn parse(data: &[u8], start: usize, end: usize) -> Option<[u8; 50]>;
+
+/// One complete bare AccountId payload, including the byte-string count.
+/// The count is fixed u64 LE under both minor-0 layouts and a minimal
+/// varint for dense. The caller owns the enclosing field length.
+pub fn read(data: &[u8], start: usize, end: usize, layout: Layout) -> Option<[u8; 50]>;
+
+/// Encode one valid bare AccountId and return the exclusive end offset.
+pub fn write(out: &mut [u8], at: usize, layout: Layout, id: &[u8; 50]) -> Option<usize>;
+
+/// Sections 3.1, 3.2 and 5.7. Require a structurally valid raw key before
+/// computing its 48-byte digest with personalization iroha:acct:id:v1.
+/// The preimage is 04, form (0 short or 2 long), curve ID, key length
+/// (u8 through 255, u16 BE above), and the exact key. A secp256k1
+/// compressed point must begin with 02 or 03. SM2 carries a big-endian
+/// 2-byte UTF-8 ID length through 8191, the ID and an uncompressed
+/// 65-byte SEC1 point beginning with 04. No point decoding at this step.
+pub fn single_id(tag: u8, data: &[u8], start: usize, end: usize) -> Option<[u8; 50]>;
+
+/// Sections 5.2–5.3. Parse the separate single-key AuthorityWitness and
+/// require its commitment to match every authority byte before exposing
+/// its key. The caller enforces transaction limits and bundle absence.
+/// The signature preimage excludes the entire witness.
+pub fn single_witness(
+    id: &[u8; 50],
+    data: &[u8],
+    start: usize,
+    end: usize,
+    layout: Layout,
+) -> Option<Key>;

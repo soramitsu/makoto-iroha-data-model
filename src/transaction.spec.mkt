@@ -51,3 +51,35 @@ pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> 
 /// Return Rust's marked ExternalEntrypointRef hash of the supplied bare Compact payload.
 /// This is the signed intent identifier; callers authenticate the signature or pinned entrypoint root.
 pub fn external_hash(data: &[u8], body: Span) -> Option<[u8; 32]>;
+
+/// Current compact single-key SignedTransaction. There are exactly four
+/// fields, with a separate AuthorityWitness after an absent multisig bundle.
+/// The caller supplies the pinned deployment and enforces resource limits
+/// and algorithm policy. Historical envelopes use authenticated_payload.
+pub fn authenticated_current_payload(
+    envelope: &[u8],
+    span: Span,
+    network: [u8; 32],
+) -> Option<Span>;
+
+/// Bare SignedTransaction and TransactionPayload ranges within the caller's
+/// original buffer. The four-field envelope retains the controller witness.
+#[derive(Copy)]
+pub struct Current {
+    pub envelope: Span,
+    pub body: Span,
+}
+
+/// Authenticate a complete unversioned Compact Norito SignedTransaction
+/// frame, including its schema, length and CRC. No V1 byte on this path.
+pub fn authenticated_current_frame(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current>;
+
+/// SignedTransaction::encode_wire_v1 is version 1 and a bare Compact
+/// SignedTransaction. Reject unsupported versions and any extra input.
+pub fn authenticated_current_wire(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current>;
+
+/// TransactionEntrypoint::encode_wire_v1 for an external transaction:
+/// version 1, external tag zero, one length-prefixed bare SignedTransaction.
+/// The envelope is authenticated against the supplied genesis hash. For
+/// the signed intent use external_hash on the returned body span.
+pub fn authenticated_current_entry(data: &[u8], wire: Span, network: [u8; 32]) -> Option<Current>;

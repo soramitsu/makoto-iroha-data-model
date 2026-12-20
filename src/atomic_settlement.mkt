@@ -1,0 +1,186 @@
+use payload::Span;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use compact_record::word;
+use compact_record::variant;
+
+// Compact AccountId, AssetDefinitionId and EscrowId have fixed-length frames.
+// Within each kind, lexicographic order therefore ignores the length prefixes.
+fn compare(data: &[u8], a: Span, b: Span) -> i32 {
+    if a.start > a.end
+        || a.end > data.len()
+        || b.start > b.end
+        || b.end > data.len()
+        || a.end - a.start != b.end - b.start {
+        return 2;
+    }
+    let n = a.end - a.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return if data[a.start + i] < data[b.start + i] { -1 } else { 1 };
+        }
+        i += 1;
+    }
+    0
+}
+
+#[derive(Copy)]
+struct Leg {
+    debit: Span,
+    key: Span,
+    global: bool,
+    space: u64,
+    recipient: Span,
+}
+
+fn increasing(data: &[u8], a: Leg, b: Leg) -> bool {
+    let order = compare(&data, a.key, b.key);
+    if order != 0 {
+        return order == -1;
+    }
+    if a.global != b.global {
+        return a.global;
+    }
+    if a.space != b.space {
+        return a.space < b.space;
+    }
+    compare(&data, a.recipient, b.recipient) == -1
+}
+
+fn leg(data: &[u8], item: Span, escrow: bool) -> Option<Leg> {
+    let mut record = reader(&data, item);
+    let source = field(&data, &mut record);
+    let target = field(&data, &mut record);
+    if escrow {
+        let beneficiary = field(&data, &mut record);
+        if beneficiary.start == beneficiary.end {
+            return None;
+        }
+    }
+    let amount = field(&data, &mut record);
+    let mut numeric = reader(&data, amount);
+    let mantissa = field(&data, &mut numeric);
+    // Quantity is already nonnegative and canonical. A zero mantissa consists
+    // of the four-byte count alone.
+    if !numeric.ok || mantissa.end - mantissa.start <= 4 {
+        return None;
+    }
+    let mut asset = reader(&data, source);
+    let debit = field(&data, &mut asset);
+    let definition = field(&data, &mut asset);
+    let scope = field(&data, &mut asset);
+    if !done(&asset) {
+        return None;
+    }
+    let global = word(&data, scope, 4) == Some(0);
+    if escrow {
+        if !global {
+            return None;
+        }
+        return Some(Leg {
+            debit: debit,
+            key: target,
+            global: true,
+            space: 0,
+            recipient: Span { start: 0, end: 0 },
+        });
+    }
+    if compare(&data, debit, target) == 0 {
+        return None;
+    }
+    let mut space: u64 = 0;
+    if !global {
+        let id = match variant(&data, scope, 1) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut r = reader(&data, id);
+        let value = field(&data, &mut r);
+        space = match word(&data, value, 8) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !done(&r) {
+            return None;
+        }
+    }
+    Some(Leg {
+        debit: debit,
+        key: Span { start: debit.start, end: definition.end },
+        global: global,
+        space: space,
+        recipient: target,
+    })
+}
+
+// None for a malformed list. Some(true) records a debit by the settlement owner.
+fn list(data: &[u8], span: Span, owner: Span, escrow: bool) -> Option<bool> {
+    let mut outer = reader(&data, span);
+    let items = field(&data, &mut outer);
+    let mut r = reader(&data, items);
+    let n = count(&data, &mut r);
+    if !done(&outer) || !r.ok || n > 255 || (escrow && n > 16) {
+        return None;
+    }
+    let mut previous: Option<Leg> = None;
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = field(&data, &mut r);
+        let current = match leg(&data, item, escrow) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        match previous {
+            Some(prior) => {
+                if !increasing(&data, prior, current) {
+                    return None;
+                }
+            }
+            None => {}
+        }
+        if compare(&data, current.debit, owner) == 0 {
+            found = true;
+        }
+        previous = Some(current);
+        i += 1;
+    }
+    if done(&r) { Some(found) } else { None }
+}
+
+pub fn valid(data: &[u8], start: usize, end: usize) -> bool {
+    let mut r = reader(&data, Span { start: start, end: end });
+    let network = field(&data, &mut r);
+    let id = field(&data, &mut r);
+    let movements = field(&data, &mut r);
+    let escrows = field(&data, &mut r);
+    let mut business = reader(&data, id);
+    let owner = field(&data, &mut business);
+    if !r.ok || !business.ok || network.start == network.end || owner.start == owner.end {
+        return false;
+    }
+    let a = list(&data, movements, owner, false);
+    let b = list(&data, escrows, owner, true);
+    a != None && b != None && (a == Some(true) || b == Some(true))
+}
+
+#[test]
+fn empty_lists_cannot_bind_an_owner() {
+    let data = [8u8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let empty = list(&data, Span { start: 0, end: 9 }, Span { start: 0, end: 0 }, false);
+    let short = list(&data, Span { start: 0, end: 8 }, Span { start: 0, end: 0 }, true);
+    assert empty == Some(false) && short == None;
+}

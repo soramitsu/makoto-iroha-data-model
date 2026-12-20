@@ -42,6 +42,8 @@
 //  22                  codec_leaf::hash_wire32 (the governance hash newtypes)
 //  23-27               CHECKED: codec_leaf::multisig_policy, multisig_member and
 //                        sccp_bytes with limits 4096, 1 MiB and 8 MiB
+// 100 AccountId          50-byte commitment in a compact counted byte string.
+// 101 SettleAtomic       CHECKED after typed field validation by schema_current.
 
 /// Check data[start..end] as one value of leaf `id`. `depth` is the remaining
 /// decode-nesting budget at the value. Unknown identifiers refuse.
