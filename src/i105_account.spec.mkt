@@ -2,3 +2,10 @@
 /// chain discriminator. Verify the Bech32m digits, minimal radix-105 representation
 /// and exact first-release controller header. The caller validates key membership.
 pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]>;
+
+/// Current I105 AccountId, specs/account_id_commitment.md §§2.3–2.4.
+/// Decode exactly text[start..end] under the selected chain sentinel.
+/// Require a minimal 50-byte commitment, six Bech32m checksum digits for
+/// HRP snx and a valid single, multisig or protocol class. The address
+/// commits to a controller. Its ownership requires a separate witness.
+pub fn commitment(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 50]>;

@@ -49,7 +49,7 @@ fn optional_word(data: &[u8], s: Span, width: usize, required: bool) -> bool {
 }
 
 pub fn valid_definition(id: [u8; 16]) -> bool {
-    id[6] >> 4 == 4 && (id[8] & 192) == 128
+    asset_literal::valid_definition(id)
 }
 
 pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
@@ -236,6 +236,202 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
     }
 }
 
+pub fn transfer_grant_gas() -> u64 {
+    96
+}
+
+fn grant_measurement(meter: &MeasuredCall) -> bool {
+    meter.completion == Completion::TransferGranted
+        && payment_count(&meter) == 1
+        && meter.gas == transfer_grant_gas()
+        && meter.fault == no_fault()
+        && meter.refusal == no_refusal()
+        && no_deployment_events(&meter.events)
+}
+
+// Custom n<decimal> sentinels have no delimiter. Match the entire
+// commitment and reject a second valid interpretation of the boundary.
+fn grant_chain(data: &[u8], owner: Span, id: [u8; 50]) -> Option<u16> {
+    if owner.start >= owner.end || owner.end > data.len() {
+        return None;
+    }
+    let lead = data[owner.start];
+    if lead != 110 {
+        let preset = if lead == 115 {
+            753u16
+        } else if lead == 116 {
+            369u16
+        } else if lead == 100 {
+            0u16
+        } else {
+            return None;
+        };
+        if i105_account::commitment(&data, owner.start, owner.end, preset) == Some(id) {
+            return Some(preset);
+        }
+        return None;
+    }
+    let mut at = owner.start + 1;
+    let mut value = 0u32;
+    let mut found: Option<u16> = None;
+    while at < owner.end && at - owner.start <= 5 && data[at] >= 48 && data[at] <= 57
+        decreases owner.end - at
+    {
+        value = value * 10 + (data[at] - 48) as u32;
+        if value > 65535 {
+            return found;
+        }
+        let candidate = value as u16;
+        if i105_account::commitment(&data, owner.start, owner.end, candidate) == Some(id) {
+            if found != None {
+                return None;
+            }
+            found = Some(candidate);
+        }
+        at += 1;
+    }
+    found
+}
+
+fn token_chain(data: &[u8], token: Span, payer: [u8; 32], definition: [u8; 16]) -> Option<u16> {
+    let mut permission = reader(&data, token);
+    let name = field(&data, &mut permission);
+    let value = field(&data, &mut permission);
+    let expected = b"\x10CanTransferAsset";
+    if !done(&permission) || !equal(&data, name, &expected) {
+        return None;
+    }
+    // The Permission Json and its contained string each have a length.
+    let mut json = reader(&data, value);
+    let inner = field(&data, &mut json);
+    let mut string = reader(&data, inner);
+    let text = field(&data, &mut string);
+    let prefix = b"{\"asset\":\"";
+    if !done(&json)
+        || !done(&string)
+        || text.end - text.start <= prefix.len() + 3
+        || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix)
+        || data[text.end - 2] != 34
+        || data[text.end - 1] != 125 {
+        return None;
+    }
+    let start = text.start + prefix.len();
+    let end = text.end - 2;
+    let mut at = start;
+    while at < end && data[at] != 35
+        decreases end - at
+    {
+        at += 1;
+    }
+    if at == end
+        || asset_literal::definition(&data, Span { start: start, end: at }) != Some(definition) {
+        return None;
+    }
+    let id = match account_commitment::single_id(0, &payer, 0, 32) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    grant_chain(&data, Span { start: at + 1, end: end }, id)
+}
+
+pub fn transfer_token(
+    data: &[u8],
+    token: Span,
+    chain: u16,
+    payer: [u8; 32],
+    definition: [u8; 16],
+) -> bool {
+    token_chain(&data, token, payer, definition) == Some(chain)
+}
+
+pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant> {
+    if batch.count != 1 || batch.remaining != 1 || batch.fee_limit == quantity::zero() {
+        return None;
+    }
+    let mut items = batch;
+    let next = next_box(&data, &mut items);
+    let wrapped = match next {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wire_id = b"\x0biroha.grant";
+    let schema = b"iroha_data_model::isi::GrantBox";
+    let box = match typed_box(&data, wrapped, &wire_id, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let permission = match variant(&data, box, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut fields = reader(&data, permission);
+    let token = field(&data, &mut fields);
+    let subject = field(&data, &mut fields);
+    if !done(&fields) {
+        return None;
+    }
+    let id = match account_commitment::read(&data, subject.start, subject.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if id[0] != 20 {
+        return None;
+    }
+    let chain = match token_chain(&data, token, batch.authority, batch.fee_asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(TransferGrant { token: token, subject: subject, chain: chain })
+}
+
+pub fn current_transfer_grant(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+) -> Option<CurrentGrant> {
+    let signed = match current_input(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    project_grant(&data, signed)
+}
+
+fn project_grant(data: &[u8], signed: CurrentInput) -> Option<CurrentGrant> {
+    let batch = match projected_batch(&data, signed.body, None, Some(signed.witness)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let grant = match transfer_grant(&data, batch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = match transaction::external_hash(&data, signed.body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(CurrentGrant { grant: grant, batch: batch, source: source })
+}
+
 fn current_key(data: &[u8], auth: Span, witness: Span) -> Option<[u8; 32]> {
     let id = match account_commitment::read(&data, auth.start, auth.end, Layout::Compact) {
         Some(v) => v,
@@ -327,6 +523,8 @@ fn paid_batch(
         count: 0,
         contract_gas: gas,
         fault: fault,
+        transfer_denied: false,
+        transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         payload_bytes: billed,
@@ -775,6 +973,15 @@ pub fn open_measured_current(
         }
         Some(v) => v,
     };
+    if meter.completion == Completion::TransferGranted {
+        let signed = match current_transfer_grant(&data, envelope, network) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return settle_grant(signed, &meter);
+    }
     if meter.completion == Completion::Deployed || meter.completion == Completion::AliasDenied {
         return settle_deployment_current(&data, envelope, network, &meter);
     }
@@ -791,6 +998,18 @@ pub fn open_measured_current(
         }
     };
     settle_current(call, &selected)
+}
+
+fn settle_grant(signed: CurrentGrant, meter: &MeasuredCall) -> Option<Batch> {
+    if signed.source != meter.source || !grant_measurement(&meter) {
+        return None;
+    }
+    let mut grant = signed.batch;
+    grant.transfer_granted = true;
+    grant.remaining = 0;
+    grant.cursor.start = grant.cursor.end;
+    grant.contract_gas = meter.gas;
+    Some(grant)
 }
 
 fn current_payment(head: &MeasuredCall, source: [u8; 32]) -> Option<MeasuredCall> {
@@ -892,7 +1111,9 @@ fn settle_deployment_current(
 
 fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let fault = meter.fault;
-    if meter.completion != Completion::Invocation
+    let denied = meter.completion == Completion::TransferDenied;
+    if (meter.completion != Completion::Invocation && !denied)
+        || (denied && (fault != no_fault() || call.batched || call.repetitions != 1))
         || payment_count(&meter) != 1
         || meter.source != call.source
         || meter.gas > call.gas
@@ -920,7 +1141,16 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         return None;
     }
     let payer = Limit { id: call.fee_asset, max: call.fee_limit, gas: call.gas };
-    Some(paid_batch(call.authority, meter.gas, fault, call.payload_bytes, payer, call.end))
+    let mut batch = paid_batch(
+        call.authority,
+        meter.gas,
+        fault,
+        call.payload_bytes,
+        payer,
+        call.end,
+    );
+    batch.transfer_denied = denied;
+    Some(batch)
 }
 
 fn projected_batch(
@@ -962,7 +1192,9 @@ fn projected_batch(
                 fault = payment_fault(&call.additional, i);
                 Some(call.additional.gas[i])
             } else if call.completion != Completion::Invocation {
-                if call.fault.kind != Trap::Clear || call.gas != deployment_gas() {
+                if call.completion == Completion::TransferGranted
+                    || call.fault.kind != Trap::Clear
+                    || call.gas != deployment_gas() {
                     return None;
                 }
                 None
@@ -1050,6 +1282,8 @@ fn projected_batch(
     let mut batch = Batch {
         contract_gas: 0,
         fault: no_fault(),
+        transfer_denied: false,
+        transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: key,
@@ -1877,6 +2111,8 @@ fn typed_asset_instruction_rejects_unsupported_or_incomplete_legs_atomically() {
     let mut batch = Batch {
         contract_gas: 0,
         fault: no_fault(),
+        transfer_denied: false,
+        transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: [0u8; 32],
@@ -2222,6 +2458,24 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     if batch.remaining != 0 {
         return None;
     }
+    if batch.transfer_granted {
+        if batch.count != 1
+            || batch.transfer_denied
+            || batch.contract_gas != transfer_grant_gas()
+            || batch.fault != no_fault()
+            || batch.refused != no_refusal()
+            || batch.denied_alias.start != 0
+            || batch.denied_alias.end != 0 {
+            return None;
+        }
+        return Some(decision_code::APPLIED);
+    }
+    if batch.transfer_denied {
+        if batch.count != 0 || batch.fault != no_fault() || batch.refused != no_refusal() {
+            return None;
+        }
+        return Some(decision_code::TRANSFER_FOREIGN);
+    }
     if batch.count == 0 {
         return invocation_verdict(batch.fault);
     }
@@ -2401,6 +2655,19 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
 }
 
 pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool {
+    if head.completion == Completion::TransferGranted {
+        return count == 1
+            && outcomes.len() > 0
+            && grant_measurement(&head)
+            && outcomes[0] == decision_code::APPLIED;
+    }
+    if head.completion == Completion::TransferDenied {
+        return count == 1
+            && outcomes.len() > 0
+            && head.additional.used == 0
+            && head.fault == no_fault()
+            && outcomes[0] == decision_code::TRANSFER_FOREIGN;
+    }
     if count == 0
         || count > 128
         || count > outcomes.len()
@@ -2513,6 +2780,8 @@ fn a_refused_deployment_settles_under_its_registry_code() {
     let mut batch = Batch {
         contract_gas: deployment_gas(),
         fault: no_fault(),
+        transfer_denied: false,
+        transfer_granted: false,
         denied_alias: Span { start: 0, end: 0 },
         refused: no_refusal(),
         authority: [0u8; 32],
@@ -2614,4 +2883,129 @@ fn signed_boolean_table_is_distinguished_from_an_int_by_its_atoms() {
     bytes[204] = 2;
     let changed = current_arguments(&bytes, whole);
     assert changed == None;
+}
+
+#[test]
+fn a_post_return_refusal_never_replaces_a_guest_fault() {
+    let mut row = measured_invocation([1u8; 32], 828, no_fault());
+    row.completion = Completion::TransferDenied;
+    let outcomes = [decision_code::TRANSFER_FOREIGN];
+    let good = payments_match(&row, &outcomes, 1);
+    let accepted = [decision_code::APPLIED];
+    let wrong = payments_match(&row, &accepted, 1);
+    row.fault.kind = Trap::DecodeError;
+    let trapped = payments_match(&row, &outcomes, 1);
+    assert good && !wrong && !trapped;
+}
+
+#[test]
+fn current_grant_preserves_the_subject_and_consumes_only_the_signed_permission() {
+    // Rust 7365a1a9c3 ledger-transfer H3 input-0.bare, gas-0.txt and
+    // execution.json. Exercise the exact body and witness after signature
+    // authentication. Peer replay checks the full signed envelope.
+    let mut data = [0u8; 743];
+    let original = b"00000000e1058a018801400000000000000001b701f30189017801c40142019601c00153019c01750157010201b60114019201ee0154017b011901ac01c30159010001c1017901b3019001870144016a012801ad014c01b401e30183017a0129012101b701a0017501ca01e601fe0126012f011301fa0138012801f901fb01be017501a801ef01de018401c0016a01b901019e0425000000002061c0e5b36037eaff5521909ba8d047cc3c08c26e5035a87fe7499feac9ac6fa93a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c08ef03000000000000d40200000000ce020100000000000000c4020c0b69726f68612e6772616e74b5022d010000000000004e52543000000ff2ef6b29cba22cc60985135bec47de000501000000000000da753850bb8a4f4e0200000000ff01c201111043616e5472616e736665724173736574ae01ac01aa017b226173736574223a22365445414a716262386f45506d4c6e636f4e694d52624c454b36747723736f726151efbe8c38645059efbdb8efbdb3366546efbe85efbe956a777473efbe9b73efbe9038efbe846fefbe8ce383b157efbdb2efbdbfefbe894b4aefbe8158efbe8aefbdbae383b1efbdb6efbe9470efbe8256efbda6efbe8b6aefbdb6766befbe9b456d6144efbdbfefbdb979efbdbaefbe92efbe81e383b04a3235383459227d3a3200000000000000140048592ff7120d4eb1b87a703a93095e0bc0c52807a2221ec1dbf794806049f33a1ac994e8848eb58a2c7b9ae7031d1d060a010860ea00000000000001004500000000403d0100000000000000340400000000200187015a010d01fb0159019801410167019201b1016e0130018201950137012d0d0703000000a08601040000000001000800000000000000000100010032000000000400000000282000000000000000197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let decoded = hex::decode(&original, &mut data);
+    assert decoded == None;
+    let input = CurrentInput {
+        body: Span { start: 148, end: 690 },
+        witness: Span { start: 693, end: 743 },
+    };
+    let signed = match project_grant(&data, input) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let source = b"\x59\x1c\x48\x09\xfa\x8d\x89\x18\x1c\xf7\x5b\xe8\x25\xdf\xf7\xb7\xbf\x9c\x8a\xdf\x13\x14\x1c\xd3\x8c\xfe\x2e\x02\x4d\x57\x04\x5b";
+    let token = Span { start: 343, end: 537 };
+    let subject = Span { start: 538, end: 596 };
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let definition = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let cap = quantity::from_u64(100000);
+    assert signed.source == source && signed.grant.chain == 753;
+    assert signed.grant.token == token && signed.grant.subject == subject;
+    assert signed.batch.authority == payer && signed.batch.fee_asset == definition;
+    assert signed.batch.payload_bytes == 632 && signed.batch.fee_limit == cap;
+    let raw = measured_verdict(signed.batch);
+    let mut meter = measured_invocation(source, 96, no_fault());
+    let invocation = settle_grant(signed, &meter);
+    meter.completion = Completion::TransferGranted;
+    let grant = match settle_grant(signed, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let verdict = settled_verdict(grant);
+    let consumed = transfer_grant(&data, grant);
+    let applied = [decision_code::APPLIED];
+    let matches = payments_match(&meter, &applied, 1);
+    assert raw == None && invocation == None && matches;
+    assert verdict == Some(decision_code::APPLIED) && consumed == None;
+    assert grant.remaining == 0 && grant.count == 1 && grant.contract_gas == 96;
+    meter.source[0] ^= 1;
+    let other = settle_grant(signed, &meter);
+    meter.source = source;
+    meter.gas = 95;
+    let short = settle_grant(signed, &meter);
+    let unpaid = payments_match(&meter, &applied, 1);
+    meter.gas = 96;
+    meter.events.code = source;
+    let extra = settle_grant(signed, &meter);
+    meter.events.code = [0u8; 32];
+    meter.fault.kind = Trap::PermissionDenied;
+    let faulted = settle_grant(signed, &meter);
+    assert other == None && short == None && !unpaid && extra == None && faulted == None;
+
+    let canonical = transfer_token(&data, token, 753, payer, definition);
+    let wrong_chain = transfer_token(&data, token, 369, payer, definition);
+    let wrong_owner = transfer_token(&data, token, 753, source, definition);
+    let mut alternate = definition;
+    alternate[0] ^= 1;
+    let wrong_asset = transfer_token(&data, token, 753, payer, alternate);
+    assert canonical && !wrong_chain && !wrong_owner && !wrong_asset;
+    let mut batch = signed.batch;
+    batch.count = 2;
+    let multiple = transfer_grant(&data, batch);
+    batch.count = 1;
+    batch.fee_asset = alternate;
+    let mismatch = transfer_grant(&data, batch);
+    assert multiple == None && mismatch == None;
+    data[345] ^= 1;
+    let name = transfer_token(&data, token, 753, payer, definition);
+    data[345] ^= 1;
+    data[406] = 110;
+    data[407] = 55;
+    data[408] = 53;
+    data[409] = 52;
+    let custom = transfer_token(&data, token, 754, payer, definition);
+    data[409] = 51;
+    let reserved = transfer_token(&data, token, 753, payer, definition);
+    assert !name && custom && !reserved;
+
+    // Recompute the framed checksum so rejection tests the GrantBox arm
+    // and destination class independently of the framing check.
+    let restored = hex::decode(&original, &mut data);
+    assert restored == None;
+    let mut i = 0usize;
+    while i < 2
+        decreases 2 - i
+    {
+        data[335] = if i == 0 { 1u8 } else { 0u8 };
+        data[546] = if i == 0 { 20u8 } else { 12u8 };
+        let crc = match frame::extend_crc_range(0, &data, 335, 596) {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        let written = payload::write_word(&mut data, 326, 8, crc);
+        let unsupported = transfer_grant(&data, signed.batch);
+        assert written == Some(334) && unsupported == None;
+        i += 1;
+    }
 }

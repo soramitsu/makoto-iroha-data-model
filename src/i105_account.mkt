@@ -75,44 +75,51 @@ fn read_digit(text: &[u8], at: usize, end: usize) -> Option<u8> {
     None
 }
 
-pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]> {
+// Decode into a fresh zeroed historical controller or current commitment.
+// The caller selects the representation and checks its class after decoding.
+fn decode(text: &[u8], start: usize, end: usize, discriminant: u16, bytes: &mut [u8]) -> bool {
     let mut label = [0u8; 6];
     let prefix = sentinel(discriminant, &mut label);
-    if start > end || end > text.len() || end - start <= prefix || end - start > prefix + 150 {
-        return None;
+    let limit = if bytes.len() == 36 { 50usize } else { 66usize };
+    if start > end
+        || end > text.len()
+        || end - start <= prefix
+        || end - start > prefix + 3 * limit {
+        return false;
     }
     let mut i: usize = 0;
     while i < prefix
         decreases prefix - i
     {
         if text[start + i] != label[i] {
-            return None;
+            return false;
         }
         i += 1;
     }
     let mut at = start + prefix;
-    let mut values = [0u8; 50];
+    let mut values = [0u8; 66];
     let mut n: usize = 0;
     while at < end
         decreases end - at
     {
-        if n >= values.len() {
-            return None;
+        if n >= limit {
+            return false;
         }
         let digit = match read_digit(&text, at, end) {
             Some(v) => v,
             None => {
-                return None;
+                return false;
             }
         };
         values[n] = digit;
         n += 1;
         at += if digit < 58 { 1usize } else { 3usize };
     }
-    if n <= 6 || values[0] == 0 {
-        return None;
+    // No leading zero digits. A current class header needs 59 or 60
+    // payload digits in addition to the six checksum digits.
+    if n <= 6 || values[0] == 0 || (bytes.len() == 50 && n < 65) {
+        return false;
     }
-    let mut bytes = [0u8; 36];
     i = 0;
     while i < n - 6
         decreases n - 6 - i
@@ -128,18 +135,15 @@ pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> 
             carry = total >> 8;
         }
         if carry != 0 {
-            return None;
+            return false;
         }
         i += 1;
     }
-    if bytes[0] != 2 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 32 {
-        return None;
-    }
     let hrp = b"snx";
-    let checksum = match bech32_checksum::digits(Variant::Bech32m, &hrp, 3, &bytes, 36) {
+    let checksum = match bech32_checksum::digits(Variant::Bech32m, &hrp, 3, &bytes, bytes.len()) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
     i = 0;
@@ -147,12 +151,30 @@ pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> 
         decreases 6 - i
     {
         if values[n - 6 + i] != checksum[i] {
-            return None;
+            return false;
         }
         i += 1;
     }
+    true
+}
+
+pub fn commitment(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 50]> {
+    let mut bytes = [0u8; 50];
+    let valid = decode(&text, start, end, discriminant, &mut bytes);
+    if !valid {
+        return None;
+    }
+    account_commitment::parse(&bytes, 0, 50)
+}
+
+pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]> {
+    let mut bytes = [0u8; 36];
+    let valid = decode(&text, start, end, discriminant, &mut bytes);
+    if !valid || bytes[0] != 2 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 32 {
+        return None;
+    }
     let mut key = [0u8; 32];
-    i = 0;
+    let mut i = 0usize;
     while i < key.len()
         decreases key.len() - i
     {
@@ -180,4 +202,45 @@ fn rust_ed25519_vector_and_minimal_network_prefixes() {
     let zero = b"sora1u\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1";
     let extra = ed25519_key(&zero, 0, zero.len(), 753);
     assert extra == None;
+}
+
+#[test]
+fn rust_commitments_preserve_classes_and_require_the_exact_original_range() {
+    // Rust 7365a1a9c3, fixtures/account/id_commitment_vectors.json.
+    let mut single = b"[soraQ\xef\xbd\xbaK1\xef\xbd\xbdev\xe3\x83\xb0h\xef\xbe\x84\xe3\x83\xb0K\xef\xbd\xb1C\xef\xbe\x80pF\xef\xbe\x8as\xef\xbd\xbeW3m\xe3\x83\xb1SPJ\xef\xbe\x9aq\xef\xbd\xa6\xef\xbe\x96\xef\xbd\xbeB2\xef\xbe\x89\xef\xbd\xbfWe\xef\xbe\x94\xef\xbe\x8ahp\xef\xbe\x92fQq\xef\xbe\x93\xef\xbd\xb7Sc\xef\xbd\xba\xef\xbd\xbd\xef\xbd\xb6d\xef\xbe\x9c\xef\xbe\x96\xef\xbd\xbd\xef\xbe\x87\xef\xbe\x82YQFBX1]";
+    let expected = b"\x04\x01\xe8\xe8\x85\x79\x3c\xf8\xf8\xc9\xb4\x8b\x2c\x06\x41\x4c\xca\xdc\x8c\xa9\x49\x0a\xbe\x2f\xad\x79\x7c\x79\x6e\x01\x04\xe1\x77\x53\x61\x56\xd6\xa6\x2d\x92\x30\x13\x88\x2c\x23\x07\xbc\x48\x6e\x10";
+    let end = single.len() - 1;
+    let id = commitment(&single, 1, end, 753);
+    let other = commitment(&single, 1, end, 369);
+    let extra = commitment(&single, 1, end + 1, 753);
+    let cut = commitment(&single, 1, end - 1, 753);
+    let reversed = commitment(&single, end, 1, 753);
+    let outside = commitment(&single, 1, end + 2, 753);
+    let embedded = ed25519_key(&single, 1, end, 753);
+    assert id == Some(expected) && other == None && extra == None && cut == None;
+    assert reversed == None && outside == None && embedded == None;
+
+    // N11 replaces Bech32m with the plain Bech32 checksum.
+    let plain = b"BCX7U3";
+    let mut i = 0usize;
+    while i < 6
+        decreases 6 - i
+    {
+        single[end - 6 + i] = plain[i];
+        i += 1;
+    }
+    let wrong = commitment(&single, 1, end, 753);
+    // N7 is the retired single-key spelling. Only the historical decoder accepts it.
+    let retired = b"sorau\xef\xbe\x9b1P\xef\xbd\xbafM\xef\xbe\x87\xef\xbe\x98\xef\xbd\xbe\xef\xbe\x84o\xef\xbe\x82\xef\xbe\x8a\xef\xbe\x94H7Zd\xef\xbe\x98h\xef\xbe\x9amA\xef\xbd\xb8dn\xef\xbd\xb3u1\xef\xbd\xb1\xef\xbe\x841\xef\xbd\xba\xef\xbe\x8buS\xef\xbe\x91\xef\xbe\x80\xef\xbe\x87\xef\xbe\x90uHEB5DP";
+    let historic = ed25519_key(&retired, 0, retired.len(), 753);
+    let current = commitment(&retired, 0, retired.len(), 753);
+    assert wrong == None && historic != None && current == None;
+
+    let multisig = b"[test\xef\xbd\xb6qQ\xef\xbd\xbamJ\xef\xbe\x8aV\xef\xbd\xbc\xef\xbd\xb8\xef\xbe\x92xPw\xef\xbe\x8emce\xef\xbd\xb4\xef\xbd\xbc43\xef\xbd\xb91gW\xef\xbe\x9ad\xef\xbe\x84X\xef\xbd\xa6j\xef\xbd\xbeiz\xef\xbe\x9a\xef\xbe\x892j\xef\xbe\x80MzNFP\xef\xbe\x93\xef\xbe\x82B\xef\xbe\x86k\xef\xbd\xb6TXUseAU\xe3\x83\xb1694ABA]";
+    let v5 = b"\x0c\x00\xb2\x91\xae\x61\xe5\x41\x2a\x13\x7f\x0f\x10\x38\x1d\x4f\xb2\xe2\xc7\xc4\x23\x57\xd7\x14\x84\x25\xd2\x04\xc3\x90\x04\x2c\xe0\xd4\xd6\x76\x82\xb1\x3a\x50\xd0\x36\x49\xf1\xff\x5a\x86\xb7\xcc\x92";
+    let protocol = b"[sora2FAkNj\xef\xbd\xb1\xef\xbd\xb1\xef\xbe\x8fa\xef\xbe\x921mA5\xef\xbe\x89\xef\xbe\x81\xe3\x83\xb04eG\xef\xbe\x8awp\xef\xbe\x9a\xef\xbe\x8aEu\xef\xbe\x89\xef\xbd\xbc\xef\xbd\xb7c\xef\xbe\x89Ck\xef\xbe\x83\xef\xbd\xbf\xef\xbe\x88\xef\xbe\x8cvvR\xef\xbe\x87t\xef\xbe\x88\xef\xbe\x90f\xef\xbe\x90\xe3\x83\xb13\xef\xbe\x9bTS3\xef\xbe\x86\xef\xbd\xb5V1\xe3\x83\xb0\xef\xbe\x8eHWDX8Q]";
+    let v7 = b"\x14\x00\xc4\x35\x71\xbe\x6a\x78\xde\x4d\x2f\xc2\x73\xcc\x67\x18\x00\x8f\x0d\x8d\x55\x89\x60\x59\x94\x4e\x7e\xe6\x46\xc3\x3a\xc4\x2f\x2b\x05\xd9\x8e\x40\x91\xde\xbe\xf1\xa9\x84\xaf\x56\xfb\x1d\xfe\xd3";
+    let group = commitment(&multisig, 1, multisig.len() - 1, 369);
+    let subject = commitment(&protocol, 1, protocol.len() - 1, 753);
+    assert group == Some(v5) && subject == Some(v7);
 }

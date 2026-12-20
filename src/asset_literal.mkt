@@ -1,3 +1,7 @@
+pub fn valid_definition(id: [u8; 16]) -> bool {
+    id[6] >> 4 == 4 && (id[8] & 192) == 128
+}
+
 // The Rust address is base58(version || uuid || blake3(version || uuid)[..4]).
 pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]> {
     let alphabet = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -56,7 +60,7 @@ pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]> {
         }
         i += 1;
     }
-    if transfer_input::valid_definition(uuid) { Some(uuid) } else { None }
+    if valid_definition(uuid) { Some(uuid) } else { None }
 }
 
 #[test]

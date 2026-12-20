@@ -8,6 +8,10 @@ pub struct Batch {
     pub count: usize,
     /// For a completed call or deployment this carries its locally measured charge.
     pub contract_gas: u64,
+    /// The protected call succeeded but its subject lacked transfer authority.
+    transfer_denied: bool,
+    /// Only set after checking a signed direct CanTransferAsset grant.
+    transfer_granted: bool,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
     pub denied_alias: Span,
@@ -70,6 +74,54 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 /// invocations and historical envelopes are outside this path. The caller
 /// checks all instructions against its supported execution rules.
 pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
+
+/// One native GrantBox::Permission from the signed payer to a protocol
+/// account. Both spans retain bare compact values, excluding the outer field
+/// length. The subject includes its eight-byte account length. The token
+/// includes its permission name and the exact Json. Compare chain with the
+/// authenticated ledger context before granting any authority.
+#[derive(Copy)]
+pub struct TransferGrant {
+    pub token: Span,
+    pub subject: Span,
+    pub chain: u16,
+}
+
+/// Validate the canonical CanTransferAsset token for exactly the payer's
+/// Global holding of definition. The Json carries an AssetDefinitionId,
+/// '#', then the payer's I105 commitment in the selected namespace.
+pub fn transfer_token(
+    data: &[u8],
+    token: Span,
+    chain: u16,
+    payer: [u8; 32],
+    definition: [u8; 16],
+) -> bool;
+
+/// Require one unconsumed native instruction from open_current, a direct
+/// nonzero fee limit, a protocol subject and a unique canonical namespace.
+/// The definition in the token must be the transaction's fee definition.
+pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
+
+#[derive(Copy)]
+pub struct CurrentGrant {
+    pub grant: TransferGrant,
+    pub batch: Batch,
+    pub source: [u8; 32],
+}
+/// Authenticate the signed input before projecting the original token and
+/// subject. The caller must verify the existing authority record, transfer
+/// rights, deployed subject, Global definition and fee policy in the World.
+/// The returned batch retains the unconsumed instruction and signed fee.
+pub fn current_transfer_grant(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+) -> Option<CurrentGrant>;
+
+/// Rust gas.rs BASE_GRANT for an already registered signing controller.
+pub fn transfer_grant_gas() -> u64
+    ensures result == 96u64;
 
 /// A signed direct invocation on the ordinary Universal ledger. Address
 /// is the full compact string including its length. Selector is the raw
@@ -174,6 +226,9 @@ pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 /// The execution owner authenticates the image, the absence of an authority
 /// record, grants, roles, events and rollback against the opening World.
 /// It also checks the available payer balance and the fee schedule.
+/// TransferGranted is reserved for the direct signed grant above. A
+/// matching single-source measurement consumes its one billable native
+/// instruction, charges 96 gas and carries no deployment fields or fault.
 pub fn open_measured_current(
     data: &[u8],
     envelope: Span,
@@ -268,6 +323,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
     ensures match result {
         Some(v) => v == decision_code::APPLIED
             || v == decision_code::CALL_OUT_OF_GAS
+            || v == decision_code::TRANSFER_FOREIGN
             || v == decision_code::DEPLOYMENT_ALIAS_DENIED
             || v == decision_code::CALL_PERMISSION_DENIED
             || v == decision_code::CALL_TRAPPED,
@@ -421,6 +477,11 @@ pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> Meas
 
 pub enum Completion {
     Invocation,
+    /// Rust executor_initial_permission_authority, queued TransferAsset.
+    /// NotPermitted is a post-return refusal, separate from an IVM trap.
+    TransferDenied,
+    /// A single paid GrantBox::Permission as in Rust ledger-transfer H3.
+    TransferGranted,
     Deployed,
     AliasDenied,
     ArtifactRefused,
