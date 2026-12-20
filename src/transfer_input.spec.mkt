@@ -84,6 +84,9 @@ pub struct CurrentCall {
     /// Empty for None. Otherwise the original canonical Norito
     /// EntrypointArgumentRecordV1 frame, without option or vector lengths.
     pub arguments: Span,
+    /// Optional signed review map. The execution owner verifies all four
+    /// identities against the selected callable and its original argument.
+    pub review: Span,
     pub gas: u64,
     pub fee_asset: [u8; 16],
     pub fee_limit: Quantity,
@@ -96,7 +99,10 @@ pub struct CurrentCall {
 pub const MAX_SCALAR_RECORD: usize = 2691;
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
-/// ContractCall with no attachments or metadata. Accept absent arguments
+/// ContractCall with no attachments. With arguments the four-field
+/// unaliased review may accompany the call. Bind the address, code hash,
+/// entrypoint and payload to the accepted argument before measurement
+/// (Iroha f97cf37652 contract_typed::argument_review). Accept absent arguments
 /// or a canonical Compact record of one to sixteen Boolean or Int atoms
 /// in any order under a 32-byte schema hash. Retain each Int TLV in its signed byte vector,
 /// authenticating both the envelope and the minimal signed Norito value.

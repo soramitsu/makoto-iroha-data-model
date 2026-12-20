@@ -391,13 +391,27 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
             return None;
         }
     };
-    if payer.max == quantity::zero() || word(&data, fields.metadata, 8) != Some(0) {
+    if payer.max == quantity::zero() {
         return None;
     }
     let billed = (signed.body.end - signed.body.start) as u64
         + 40
         + (signed.witness.end - signed.witness.start) as u64;
-    single_call(&data, fields.exec, key, source, billed, payer)
+    let mut call = match single_call(&data, fields.exec, key, source, billed, payer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if word(&data, fields.metadata, 8) != Some(0) {
+        let mut map = reader(&data, fields.metadata);
+        let rows = count(&data, &mut map);
+        if rows != 4 || call.arguments.start == call.arguments.end {
+            return None;
+        }
+        call.review = fields.metadata;
+    }
+    Some(call)
 }
 
 // The signed executable carries an optional byte vector. Keep the original
@@ -556,6 +570,7 @@ fn single_call(
         code: code,
         selector: selector,
         arguments: arguments,
+        review: Span { start: 0, end: 0 },
         gas: payer.gas,
         fee_asset: payer.id,
         fee_limit: payer.max,
