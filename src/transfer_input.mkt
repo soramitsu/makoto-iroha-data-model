@@ -276,6 +276,7 @@ pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) ->
 #[derive(Copy)]
 struct BatchFields {
     auth: Span,
+    creation_time_ms: u64,
     exec: Span,
     intent: Span,
     metadata: Span,
@@ -292,14 +293,25 @@ fn batch_fields(data: &[u8], body: Span) -> Option<BatchFields> {
     let intent = field(&data, &mut r);
     let metadata = field(&data, &mut r);
     let attachments = field(&data, &mut r);
+    let created = match word(&data, time, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if !done(&r)
-        || word(&data, time, 8) == None
         || !optional_word(&data, ttl, 8, true)
         || !optional_word(&data, nonce, 4, false)
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
-    Some(BatchFields { auth: auth, exec: exec, intent: intent, metadata: metadata })
+    Some(BatchFields {
+        auth: auth,
+        creation_time_ms: created,
+        exec: exec,
+        intent: intent,
+        metadata: metadata,
+    })
 }
 
 fn paid_batch(
@@ -411,6 +423,7 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
         }
         call.review = fields.metadata;
     }
+    call.creation_time_ms = fields.creation_time_ms;
     Some(call)
 }
 
@@ -611,6 +624,7 @@ fn single_call(
         return None;
     }
     Some(CurrentCall {
+        creation_time_ms: 0,
         repetitions: 1,
         authority: key,
         source: source,
@@ -2330,6 +2344,15 @@ fn current_authority_and_witness_fee_basis() {
     let ok = hex::decode(&encoded, &mut data);
     let body = Span { start: 0, end: 293 };
     let witness = Span { start: 293, end: 343 };
+    let fields = batch_fields(&data, body);
+    match fields {
+        Some(v) => {
+            assert v.creation_time_ms == 42;
+        }
+        None => {
+            assert false;
+        }
+    }
     let mut key = [0u8; 32];
     let signer = b"197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
     let read_key = hex::decode(&signer, &mut key);

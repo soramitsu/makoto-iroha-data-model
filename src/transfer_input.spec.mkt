@@ -76,6 +76,10 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
 /// identifier without its length. Gas is the signed cap, before any VM work.
 #[derive(Copy)]
 pub struct CurrentCall {
+    /// Authenticated creation time from the signed payload, field 2.
+    /// Both time syscalls in an ordinary invocation use this per-source
+    /// value, including all items of a Batch (specs/ivm_syscalls.md, 0xa8).
+    pub creation_time_ms: u64,
     /// Number of byte-identical invocations in the signed executable.
     /// A direct ContractCall runs once.
     pub repetitions: usize,
