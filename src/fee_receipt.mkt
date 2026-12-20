@@ -3,6 +3,7 @@ use compact_record::field;
 use compact_record::done;
 use compact_record::word;
 use compact_record::variant;
+use payload::Layout;
 
 fn singleton_zero(data: &[u8], field_value: Span, width: usize) -> bool {
     let mut r = reader(&data, field_value);
@@ -118,13 +119,16 @@ fn schedule(
     charge_metered(rates, payload_bytes, instructions, metered)
 }
 
-fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) -> Option<u64> {
+fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) -> bool {
     let mut r = reader(&proposal, envelope);
     let signature = field(&proposal, &mut r);
     let start = r.at;
     let body = field(&proposal, &mut r);
-    if !r.ok || source.end - source.start != 32 {
-        return None;
+    if !r.ok
+        || source.end > wire.len()
+        || source.start > source.end
+        || source.end - source.start != 32 {
+        return false;
     }
     // Hash the external enum's four-byte tag and the original length-prefixed bare payload.
     let mut hash = blake2::start();
@@ -151,11 +155,25 @@ fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) ->
         decreases 32 - i
     {
         if wire[source.start + i] != digest[i] {
-            return None;
+            return false;
         }
         i += 1;
     }
-    Some((body.end - body.start) as u64 + 40)
+    true
+}
+
+fn payer_matches(wire: &[u8], payer: Span, key: [u8; 32], current: bool) -> bool {
+    if !current {
+        return account_id::ed25519_key_at(&wire, payer.start, payer.end) == Some(key);
+    }
+    // The key comes from the authenticated witness, never from the receipt.
+    let id = match account_commitment::single_id(0, &key, 0, key.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    account_commitment::read(&wire, payer.start, payer.end, Layout::Compact) == Some(id)
 }
 
 pub fn matches(
@@ -166,7 +184,7 @@ pub fn matches(
     network: [u8; 32],
     height: u64,
 ) -> bool {
-    present(&receipt_wire, receipt, &proposal, entry, network, height, None)
+    check(&receipt_wire, Some(receipt), &proposal, entry, network, height, None, false)
 }
 
 pub fn governed(
@@ -178,44 +196,55 @@ pub fn governed(
     height: u64,
     policy: Schedule,
 ) -> bool {
-    match receipt {
-        Some(s) => present(&receipt_wire, s, &proposal, entry, network, height, Some(policy)),
-        None => {
-            let zero = quantity::zero();
-            if policy.base != zero
-                || policy.per_byte != zero
-                || policy.per_instruction != zero
-                || policy.per_gas != zero {
-                return false;
-            }
-            let envelope = match transfer_input::envelope(&proposal, entry) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            match transfer_input::open(&proposal, envelope, network) {
-                Some(b) => b.count > 0 && asset_amount_isi::batch_gas(&proposal, b) != None,
-                None => false,
-            }
-        }
-    }
+    check(&receipt_wire, receipt, &proposal, entry, network, height, Some(policy), false)
 }
 
-fn present(
+pub fn governed_current(
     receipt_wire: &[u8],
-    receipt: Span,
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
+) -> bool {
+    check(&receipt_wire, receipt, &proposal, entry, network, height, Some(policy), true)
+}
+
+fn check(
+    receipt_wire: &[u8],
+    supplied: Option<Span>,
     proposal: &[u8],
     entry: Span,
     network: [u8; 32],
     height: u64,
     policy: Option<Schedule>,
+    current: bool,
 ) -> bool {
-    if receipt.start >= receipt.end
-        || receipt.end > receipt_wire.len()
-        || height == 0
-        || receipt.end - receipt.start > 16384 - 40 {
-        return false;
+    match supplied {
+        Some(s) => {
+            if s.start >= s.end
+                || s.end > receipt_wire.len()
+                || height == 0
+                || s.end - s.start > 16384 - 40 {
+                return false;
+            }
+        }
+        None => {
+            let rates = match policy {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let zero = quantity::zero();
+            if rates.base != zero
+                || rates.per_byte != zero
+                || rates.per_instruction != zero
+                || rates.per_gas != zero {
+                return false;
+            }
+        }
     }
     let envelope = match transfer_input::envelope(&proposal, entry) {
         Some(v) => v,
@@ -223,10 +252,32 @@ fn present(
             return false;
         }
     };
-    let batch = match transfer_input::open(&proposal, envelope, network) {
+    let authenticated = if current {
+        transfer_input::open_current(&proposal, envelope, network)
+    } else {
+        transfer_input::open(&proposal, envelope, network)
+    };
+    let batch = match authenticated {
         Some(v) => v,
         None => {
             return false;
+        }
+    };
+    let gas = if current {
+        asset_amount_isi::batch_gas_current(&proposal, batch)
+    } else {
+        asset_amount_isi::batch_gas(&proposal, batch)
+    };
+    let metered = match gas {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let receipt = match supplied {
+        Some(s) => s,
+        None => {
+            return batch.count > 0;
         }
     };
     let mut r = reader(&receipt_wire, receipt);
@@ -258,7 +309,7 @@ fn present(
             return false;
         }
     };
-    if account_id::ed25519_key_at(&receipt_wire, payer.start, payer.end) != Some(batch.authority)
+    if !payer_matches(&receipt_wire, payer, batch.authority, current)
         || transfer_input::asset(&receipt_wire, asset) != Some(batch.fee_asset) {
         return false;
     }
@@ -279,19 +330,47 @@ fn present(
     if amount == quantity::zero() || !quantity::at_most(amount, batch.fee_limit) {
         return false;
     }
-    let n = match source_matches(&receipt_wire, source, &proposal, envelope) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let metered = match asset_amount_isi::batch_gas(&proposal, batch) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    schedule(&receipt_wire, rates, n, batch.count as u64, metered, policy) == Some(amount)
+    // The external entry hash omits the witness. The current fee basis includes
+    // its bare length, as measured by open_current on the original envelope.
+    source_matches(&receipt_wire, source, &proposal, envelope)
+        && schedule(&receipt_wire, rates, batch.payload_bytes, batch.count as u64, metered, policy)
+            == Some(amount)
+}
+
+#[test]
+fn committed_payer_binds_the_authenticated_key() {
+    // Authority and witness key in the Rust a1fce15b31 signed template.
+    let key = b"\x62\xa6\x11\xb4\x72\xd8\x9b\x0e\x5f\xc9\x3c\x06\x9b\x9f\x70\x0b\x4c\x55\x2d\x55\xbc\x0e\x87\xb5\x60\x08\xef\x17\xb6\xb2\xbe\xbe";
+    let mut account = [0u8; 58];
+    let raw = b"3200000000000000040135200d61ac3b7411b89a4325c529f2f8490140227be4b80511120c49f493e5559906f458cf03287315c45f8277897eae";
+    let decoded = hex::decode(&raw, &mut account);
+    assert decoded == None;
+    let payer = Span { start: 0, end: account.len() };
+    let valid = payer_matches(&account, payer, key, true);
+    let historical = payer_matches(&account, payer, key, false);
+    account[57] ^= 1;
+    let changed = payer_matches(&account, payer, key, true);
+    account[57] ^= 1;
+    account[0] = 49;
+    let wrong_count = payer_matches(&account, payer, key, true);
+    assert valid && !historical && !changed && !wrong_count;
+}
+
+#[test]
+fn current_schedule_counts_the_bare_witness() {
+    // Rust log_replay_vectors.rs log_only. 281 payload bytes, 40 frame bytes
+    // and 50 witness bytes. Even with a zero per-byte rate the count is bound.
+    let raw = b"0873010000000000000801000000000000000808000000000000000a040000000004000000000a040000000004000000000b05010000000104000000000b0501000000010400000000";
+    let mut bytes = [0u8; 73];
+    let decoded = hex::decode(&raw, &mut bytes);
+    assert decoded == None;
+    let span = Span { start: 0, end: bytes.len() };
+    let expected = quantity::from_u64(9);
+    let cost = schedule(&bytes, span, 371, 1, 8, None);
+    let missing = schedule(&bytes, span, 321, 1, 8, None);
+    let framed = schedule(&bytes, span, 372, 1, 8, None);
+    let wrong_gas = schedule(&bytes, span, 371, 1, 9, None);
+    assert cost == Some(expected) && missing == None && framed == None && wrong_gas == None;
 }
 
 #[test]

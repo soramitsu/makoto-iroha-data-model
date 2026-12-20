@@ -35,6 +35,25 @@ pub fn governed(
     policy: Schedule,
 ) -> bool;
 
+/// Current direct-burn receipt for an external Ed25519 Mint, Burn or Log batch.
+/// Authenticate the four-field envelope on the selected network even when the
+/// governed rates are all zero and the receipt is absent. The debit account
+/// must equal the 50-byte commitment of the authenticated single-key witness.
+/// The signed entrypoint hash covers the external tag and framed bare payload.
+/// The fee basis is the payload frame plus the bare witness, excluding its
+/// field length, signature and multisig bundle (account_id_commitment.md §5.8).
+/// Bind the height, Global route, fee asset, cap, all four rates and measured gas.
+/// A missing receipt requires a supported nonempty batch and four zero rates.
+pub fn governed_current(
+    receipt_wire: &[u8],
+    receipt: Option<Span>,
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: Schedule,
+) -> bool;
+
 /// Price a signed nonempty native transfer from its complete payload frame size,
 /// instruction count and the parent State's rates. Each transfer instruction uses 180 gas.
 pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity>;
