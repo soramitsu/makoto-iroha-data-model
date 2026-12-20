@@ -19,6 +19,7 @@ pub struct Batch {
     grant_secondary_burn: [u8; 16],
     grant_additional_transfer: [u8; 16],
     mint_granted: bool,
+    additional_mint_granted: bool,
     pub fault: CallFault,
     /// The exact alias text for a fully authenticated missing-grant outcome.
     pub denied_alias: Span,
@@ -100,9 +101,10 @@ pub struct TransferGrant {
     // The all-zero value is outside the set of canonical UUIDv4 IDs.
     secondary: [u8; 16],
     additional: [u8; 16],
-    second: Span,
-    third: Span,
+    starts: [usize; 6],
+    ends: [usize; 6],
     mint: bool,
+    additional_mint: bool,
 }
 
 /// The contract subject needs the specific privilege for this operation.
@@ -116,13 +118,16 @@ pub enum AssetGrant {
 /// The executor must check the definition owner for a mint grant at any
 /// position in the signed transaction.
 pub fn grants_mint(batch: &Batch) -> bool;
+/// Rust ledger-cross grants mint separately for each definition. A
+/// second mint requires a second independently proven definition owner.
+pub fn grants_additional_mint(batch: &Batch) -> bool;
 
 /// The other Global definition, only for an explicit CanBurnAsset on
 /// the same payer's holding. Never grants mint or transfer rights.
 pub fn secondary_burn(grant: &TransferGrant) -> Option<[u8; 16]>;
 
-/// For a pair of distinct CanTransferAsset grants only, return the second
-/// signed Global definition. The first is always grant.definition.
+/// Return the second business definition for transfers or supply changes.
+/// The first is always grant.definition. An explicit fee burn stays separate.
 pub fn additional_transfer(grant: &TransferGrant) -> Option<[u8; 16]>;
 
 /// Return the primary definition only after checking the signed grants
@@ -133,7 +138,7 @@ pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
 /// Unsettled, single-definition and non-grant batches have no second ID.
 pub fn granted_secondary_burn(batch: &Batch) -> Option<[u8; 16]>;
 
-/// The additional transfer definition only after consuming both grants
+/// The additional business definition only after consuming all grants
 /// in one checked transaction. Independent of the burn and fee definitions.
 pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]>;
 
@@ -168,13 +173,12 @@ pub fn transfer_token(
 /// The definition in the token must be the transaction's fee definition.
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
-/// Accept one to three unconsumed direct grants from the same issuer to
-/// the same protocol subject in a single account namespace. Each action
-/// may occur once. Mint and transfer name the same Global holding. A burn
-/// can name a second definition of that payer, even if it comes first.
-/// The sole repeated action supported is the ledger-routes H3 pair of
-/// exactly two CanTransferAsset grants for distinct definitions. Preserve
-/// signed order independently of the canonical permission set order.
+/// Accept one to six unconsumed direct grants for one payer and one
+/// contract subject on the same chain. Match the complete operation and
+/// Global definition. The two business definitions in ledger-cross have
+/// distinct mint, burn and transfer rights and a separate fee currency.
+/// A ledger-dual burn may name the fee holding even in first position.
+/// Keep signed token order independently of canonical World set order.
 pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
 #[derive(Copy)]
