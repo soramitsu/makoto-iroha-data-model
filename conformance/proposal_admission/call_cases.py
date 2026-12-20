@@ -9,6 +9,7 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "calls-a1fce15b31.json.gz"
+BOOL_FIXTURE = HERE / "bool-calls-a1fce15b31.json.gz"
 REVISION = "a1fce15b3107a013076970f0cba0b91b6e4fe681"
 DRIVER = "431517d7432cce8ce86b9539fd0f92e5c831c5df"
 
@@ -19,6 +20,7 @@ def capture(root):
         corpus[source] = (root / source).read_bytes().hex()
     # The example signs the H2 deployment and both invocations with keys[0].
     corpus["2.signer"] = json.loads((root / "opening.json").read_text())["accounts"][0]["key"]
+    boolean = (root / "true.record").exists()
     for height in (2, 3, 4):
         folder = root if height == 2 else root / f"fresh-height-{height}"
         manifest = json.loads((folder / "manifest.json").read_text())
@@ -35,6 +37,12 @@ def capture(root):
         else:
             assert "Invalid" in (folder / "missing-parent-service.txt").read_text()
             files.append("missing-parent-service.nrt")
+            if boolean:
+                name = "true" if height == 3 else "false"
+                item["record"] = (root / f"{name}.record").read_bytes().hex()
+                if height == 3:
+                    files.extend(["wrong-atom.nrt", "wrong-atom.hash"])
+                    item["refusal"] = (folder / "wrong-atom.txt").read_text()
         for source in files:
             item[source] = (folder / source).read_bytes().hex()
         corpus[str(height)] = item
@@ -47,9 +55,13 @@ def check(native, corpus):
     code = bytes.fromhex(corpus["2.artifact.bare"])[-32:]
     address = bytes.fromhex(corpus["2.address.bare"])
     assert len(signer) == 32 and len(address) == 61
-    for height, cap, decision, gas in [(2, 0, 1, 719), (3, 1000, 1, 36), (4, 35, 180, 28)]:
-        billed, count = (2591, 3) if height == 2 else (407, 0)
-        mode = 3 if height == 2 else 2
+    boolean = "record" in corpus["3"]
+    cases = ([(2, 0, 1, 719, 2715), (3, 1000, 1, 253, 507), (4, 294, 1, 253, 507)]
+             if boolean else
+             [(2, 0, 1, 719, 2591), (3, 1000, 1, 36, 407), (4, 35, 180, 28, 407)])
+    for height, cap, decision, gas, billed in cases:
+        count = 3 if height == 2 else 0
+        mode = 3 if height == 2 else 4 if boolean else 2
         leaves = bytes.fromhex("".join(corpus[str(height)].get("events", [])))
         assert len(leaves) == (128 if height == 2 else 0)
         item = corpus[str(height)]
@@ -58,6 +70,10 @@ def check(native, corpus):
         network, source = bytes.fromhex(item["network_id"]), bytes.fromhex(item["source"])
         params = bytes.fromhex(item["parameters.bare"])
         original = bytes.fromhex(item["block.nrt"])
+        record = bytes.fromhex(item.get("record", ""))
+        if mode == 4:
+            assert len(record) == 89 and record[-1] == (height == 3)
+            assert record in original
         receipt = bytes.fromhex(item["receipt-0.bare"])
         output = bytes.fromhex(item["output-0.bare"])
         # The worker validates the original fee receipt against the exact
@@ -71,8 +87,8 @@ def check(native, corpus):
                 deploy=network, limits=params, events=leaves):
             sizes = pack("<4Q", item["block_time_ms"], len(limits), len(proposal), 32)
             inputs = bytes([profile]) + deploy + sizes + limits + proposal + intent
-            if profile in (2, 3):
-                inputs += signer + code + address + pack("<3QB", cap, used, billed, decision) + events
+            if profile in (2, 3, 4):
+                inputs += signer + code + address + pack("<3QB", cap, used, billed, decision) + events + record
             result = subprocess.run([native], input=inputs, timeout=30)
             assert result.returncode == int(not ok), (height, label, result.returncode)
 
@@ -92,8 +108,16 @@ def check(native, corpus):
             run("missing service", False, bytes.fromhex(item["missing-parent-service.nrt"]))
             run("above gas cap", False, used=cap + 1)
             run("unmeasured", False, profile=1)
-    print("Rust H2 deployment and two instruction limits, H3 completed and H4 paid OutOfGas "
-          "calls, two missing-parent refusals and 17 local binding controls matched.")
+            if boolean and height == 3:
+                assert "invalid contract argument record: instruction decode error" in item["refusal"]
+                assert item["refusal"].endswith("receipt=None")
+                # Give the measured admission checker this specific signed
+                # sibling's own input hash, preserving every valid binding.
+                run("wrong atom", False, bytes.fromhex(item["wrong-atom.nrt"]),
+                    intent=bytes.fromhex(item["wrong-atom.hash"]))
+    calls = "Bool true/false and signed wrong-atom refusal" if boolean else "Unit success and paid OutOfGas"
+    print(f"Rust deployment and two instruction limits, {calls}, "
+          "two missing-parent refusals and 17 local binding controls matched.")
 
 
 if __name__ == "__main__":
@@ -109,7 +133,13 @@ if __name__ == "__main__":
         if not args.capture:
             parser.error("--limits requires --capture")
         subprocess.run([args.limits.resolve(strict=True), args.capture], check=True)
-    data = capture(args.capture) if args.capture else json.loads(decompress(FIXTURE.read_bytes()))
-    check(args.native.resolve(strict=True), data)
-    if args.write_fixture:
-        FIXTURE.write_bytes(compress(json.dumps(data, sort_keys=True).encode(), mtime=0))
+    native = args.native.resolve(strict=True)
+    if args.capture:
+        data = capture(args.capture)
+        check(native, data)
+        if args.write_fixture:
+            path = BOOL_FIXTURE if "record" in data["3"] else FIXTURE
+            path.write_bytes(compress(json.dumps(data, sort_keys=True).encode(), mtime=0))
+    else:
+        for path in (FIXTURE, BOOL_FIXTURE):
+            check(native, json.loads(decompress(path.read_bytes())))

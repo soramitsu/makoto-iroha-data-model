@@ -81,6 +81,9 @@ pub struct CurrentCall {
     pub address: Span,
     pub code: [u8; 32],
     pub selector: Span,
+    /// Empty for None. Otherwise the original canonical Norito
+    /// EntrypointArgumentRecordV1 frame, without option or vector lengths.
+    pub arguments: Span,
     pub gas: u64,
     pub fee_asset: [u8; 16],
     pub fee_limit: Quantity,
@@ -89,14 +92,17 @@ pub struct CurrentCall {
 }
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
-/// ContractCall with no arguments, attachments or metadata. Require one
-/// positive authority-paid Nexus cap and a nonzero gas limit. The address
-/// is canonical Bech32m V1 in Universal, and the selector is a Kotodama
-/// identifier of at most 63 bytes. The execution owner verifies the live
+/// ContractCall with no attachments or metadata. Accept absent arguments
+/// or one canonical Compact Boolean atom under a 32-byte schema hash.
+/// Require one positive authority-paid Nexus cap and a nonzero gas limit.
+/// The address is canonical Bech32m V1 in Universal. The selector is a
+/// Kotodama identifier of at most 63 bytes. The execution owner verifies the live
 /// binding, owner, ABI, transaction authorization and selected code against
-/// the authenticated World before supplying any measurements.
-/// Rust iroha_core executor.rs resolve_contract_invocation and
-/// execute_resolved_contract_invocation, account_id_commitment.md §5.
+/// the authenticated World. Before reporting a measurement it checks the
+/// record's presence and exact schema against that program and enforces
+/// its argument preparation budget (Rust iroha_core executor.rs
+/// prepare_validated_contract_argument_record, resolve_contract_invocation
+/// and execute_resolved_contract_invocation, account_id_commitment.md §5).
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
 
 /// None selects open_current. Bind a single measured operation to the

@@ -398,6 +398,63 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
     single_call(&data, fields.exec, key, source, billed, payer)
 }
 
+// The signed executable carries an optional byte vector. Keep the original
+// complete frame for schema binding and metering by the selected program.
+fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
+    let choice = match payload::read_option(&data, encoded.start, encoded.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if choice.end != encoded.end {
+        return None;
+    }
+    if choice.tag == 0 {
+        return Some(Span { start: encoded.end, end: encoded.end });
+    }
+    let raw = match payload::read_bytes(&data, choice.start, choice.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // A 40-byte Compact header, 33-byte schema field and 16-byte atom vector.
+    if raw.end != choice.end || raw.end - raw.start != 89 {
+        return None;
+    }
+    let name = b"iroha_data_model::smart_contract::entrypoint::EntrypointArgumentRecordV1";
+    let schema = sha256::schema_hash(&name);
+    let body = match compact_frame(&data, raw, &schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let hash = field(&data, &mut r);
+    let values = field(&data, &mut r);
+    if !done(&r) || hash.end - hash.start != 32 || (data[hash.end - 1] & 1) == 0 {
+        return None;
+    }
+    let mut atoms = reader(&data, values);
+    let n = count(&data, &mut atoms);
+    let item = field(&data, &mut atoms);
+    if !done(&atoms) || n != 1 {
+        return None;
+    }
+    let value = match variant(&data, item, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if value.end - value.start != 1 || data[value.start] > 1 {
+        return None;
+    }
+    Some(raw)
+}
+
 fn single_call(
     data: &[u8],
     exec: Span,
@@ -416,13 +473,16 @@ fn single_call(
     let address = field(&data, &mut r);
     let hash = field(&data, &mut r);
     let entry = field(&data, &mut r);
-    let arguments = field(&data, &mut r);
-    if !done(&r)
-        || !universal(&data, address)
-        || hash.end - hash.start != 32
-        || word(&data, arguments, 1) != Some(0) {
+    let encoded = field(&data, &mut r);
+    if !done(&r) || !universal(&data, address) || hash.end - hash.start != 32 {
         return None;
     }
+    let arguments = match current_arguments(&data, encoded) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let selector = match payload::read_string(&data, entry.start, entry.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -451,6 +511,7 @@ fn single_call(
         address: address,
         code: code,
         selector: selector,
+        arguments: arguments,
         gas: payer.gas,
         fee_asset: payer.id,
         fee_limit: payer.max,
@@ -1182,6 +1243,7 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     let named = equal(&data, call.selector, &selector);
     assert named;
     assert call.address.start == 6 && call.address.end == 67;
+    assert call.arguments.start == call.arguments.end;
     let fault = CallFault {
         kind: Trap::OutOfGas,
         position: FaultPosition::Execute,
@@ -1238,6 +1300,36 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     data[66] = 113;
     let checksum = single_call(&data, span, key, source, 407, payer);
     assert checksum == None;
+}
+
+#[test]
+fn current_argument_preserves_the_original_norito_frame() {
+    // Signed true and Tag(true) siblings from Rust's Bool identity worker.
+    let original = b"016159000000000000004e525430000087eabd05a0dae4719e421ca815f3444900310000000000000084e96b8ef32f70980220479c7873e83c9300370a2e58725f7c427193389c18b9a3633a51328f6cad29e30f010000000000000006010000000101";
+    let wrong = b"016159000000000000004e525430000087eabd05a0dae4719e421ca815f34449003100000000000000428e79fcacfaf4f90220479c7873e83c9300370a2e58725f7c427193389c18b9a3633a51328f6cad29e30f010000000000000006000000000101";
+    let mut data = [0u8; 99];
+    let full = Span { start: 0, end: 99 };
+    let decoded = hex::decode(&original, &mut data);
+    assert decoded == None;
+    let record = current_arguments(&data, full);
+    assert record == Some(Span { start: 10, end: 99 });
+    let cut = current_arguments(&data, Span { start: 0, end: 98 });
+    assert cut == None;
+    data[0] = 0;
+    let trailing = current_arguments(&data, full);
+    assert trailing == None;
+    data[0] = 1;
+    data[2] = 88;
+    let short = current_arguments(&data, full);
+    assert short == None;
+    data[2] = 89;
+    data[98] = 0;
+    let checksum = current_arguments(&data, full);
+    assert checksum == None;
+    let changed = hex::decode(&wrong, &mut data);
+    assert changed == None;
+    let atom = current_arguments(&data, full);
+    assert atom == None;
 }
 
 #[test]
