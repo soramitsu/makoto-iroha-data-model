@@ -532,7 +532,7 @@ pub fn open_measured_current(
         }
         Some(v) => v,
     };
-    if meter.completion == Completion::Deployed {
+    if meter.completion == Completion::Deployed || meter.completion == Completion::AliasDenied {
         return settle_deployment_current(&data, envelope, network, &meter);
     }
     let call = match current_call(&data, envelope, network) {
@@ -544,16 +544,41 @@ pub fn open_measured_current(
     settle_current(call, &meter)
 }
 
+fn no_deployment_events(events: &DeploymentEvents) -> bool {
+    events.code == [0u8; 32]
+        && events.account == [0u8; 32]
+        && events.activation == [0u8; 32]
+        && events.nonce == [0u8; 32]
+}
+
 fn deployment_measurement(meter: &MeasuredCall) -> bool {
+    if payment_count(&meter) != 1
+        || meter.gas != current_deployment_gas()
+        || meter.fault != no_fault()
+        || meter.refusal != no_refusal() {
+        return false;
+    }
+    if meter.completion == Completion::AliasDenied {
+        return no_deployment_events(&meter.events);
+    }
     meter.completion == Completion::Deployed
-        && payment_count(&meter) == 1
-        && meter.gas == current_deployment_gas()
-        && meter.fault == no_fault()
-        && meter.refusal == no_refusal()
         && (meter.events.code[31] & 1) == 1
         && (meter.events.account[31] & 1) == 1
         && (meter.events.activation[31] & 1) == 1
         && (meter.events.nonce[31] & 1) == 1
+}
+
+fn denied_alias(data: &[u8], encoded: Span) -> Option<Span> {
+    let alias = match payload::read_string(&data, encoded.start, encoded.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if alias.end != encoded.end || alias.start == alias.end || alias.end - alias.start > 63 {
+        return None;
+    }
+    Some(alias)
 }
 
 fn settle_deployment_current(
@@ -592,6 +617,14 @@ fn settle_deployment_current(
         || (data[item.hash.end - 1] & 1) == 0 {
         return None;
     }
+    if meter.completion == Completion::AliasDenied {
+        batch.denied_alias = match denied_alias(&data, item.alias) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
     batch.contract_gas = meter.gas;
     batch.remaining = 0;
     batch.cursor.start = batch.cursor.end;
@@ -605,10 +638,7 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
         || meter.source != call.source
         || meter.gas > call.gas
         || meter.refusal != no_refusal()
-        || meter.events.code != [0u8; 32]
-        || meter.events.account != [0u8; 32]
-        || meter.events.activation != [0u8; 32]
-        || meter.events.nonce != [0u8; 32] {
+        || !no_deployment_events(&meter.events) {
         return None;
     }
     if fault != no_fault()
@@ -770,23 +800,12 @@ fn projected_batch(
                 }
             };
             if call.completion == Completion::AliasDenied {
-                let alias = match payload::read_string(
-                    &data,
-                    item.alias.start,
-                    item.alias.end,
-                    Layout::Compact,
-                ) {
+                batch.denied_alias = match denied_alias(&data, item.alias) {
                     Some(v) => v,
                     None => {
                         return None;
                     }
                 };
-                if alias.end != item.alias.end
-                    || alias.start == alias.end
-                    || alias.end - alias.start > 63 {
-                    return None;
-                }
-                batch.denied_alias = alias;
             }
             if call.completion == Completion::ArtifactRefused {
                 let entry = call.refusal.entry;
@@ -1746,10 +1765,15 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
     if batch.count == 3
         && batch.contract_gas == current_deployment_gas()
         && batch.fault == no_fault()
-        && batch.denied_alias.start == 0
-        && batch.denied_alias.end == 0
         && batch.refused == no_refusal() {
-        return Some(decision_code::APPLIED);
+        let alias = batch.denied_alias;
+        if alias.start == 0 && alias.end == 0 {
+            return Some(decision_code::APPLIED);
+        }
+        if alias.start < alias.end && alias.end - alias.start <= 63 {
+            return Some(decision_code::DEPLOYMENT_ALIAS_DENIED);
+        }
+        return None;
     }
     if batch.count != 3
         || batch.contract_gas != deployment_gas()
@@ -1930,8 +1954,17 @@ fn a_current_first_deployment_requires_the_controller_write_and_four_events() {
     assert !failed;
     meter.fault = no_fault();
     meter.completion = Completion::AliasDenied;
+    let retained = deployment_measurement(&meter);
+    assert !retained;
+    let deployment_events = meter.events;
+    let empty = measured_invocation(meter.source, 719, no_fault());
+    meter.events = empty.events;
     let denied = deployment_measurement(&meter);
-    assert !denied;
+    assert denied;
+    meter.events.nonce[0] = 1;
+    let incomplete = deployment_measurement(&meter);
+    assert !incomplete;
+    meter.events = deployment_events;
     meter.completion = Completion::Deployed;
     meter.refusal.kind = RefusalKind::CodeCap;
     let refused = deployment_measurement(&meter);

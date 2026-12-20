@@ -115,12 +115,16 @@ fn call_case(
         fault.position = FaultPosition::Execute;
         fault.code = code;
         fault.pc = 36;
-    } else if decision != Some(1u8) {
+    } else if decision != Some(1u8) && !(deploy && decision == Some(181u8)) {
         return 2;
     }
     let mut meter = transfer_input::measured_invocation(source, gas, fault);
     if deploy {
-        meter.completion = Completion::Deployed;
+        meter.completion = if decision == Some(181u8) {
+            Completion::AliasDenied
+        } else {
+            Completion::Deployed
+        };
         meter.events = events;
     }
     let mut actual = [0u8; 2048];
@@ -240,6 +244,23 @@ fn call_case(
             return 2;
         }
     };
+    if decision == Some(181u8) {
+        let text = b"state_probe::universal";
+        if paid.denied_alias.end - paid.denied_alias.start != text.len() {
+            return 2;
+        }
+        i = 0;
+        while i < text.len()
+            decreases text.len() - i
+        {
+            if proposal[paid.denied_alias.start + i] != text[i] {
+                return 2;
+            }
+            i += 1;
+        }
+    } else if paid.denied_alias.start != paid.denied_alias.end {
+        return 2;
+    }
     let expected_items: usize = if deploy { 3 } else { 0 };
     if paid.authority != key
         || paid.contract_gas != gas

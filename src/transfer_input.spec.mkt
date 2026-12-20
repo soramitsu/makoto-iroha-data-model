@@ -109,13 +109,16 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
 /// signed external payload hash and a positive authority-paid Nexus limit.
 /// An invocation has zero native instructions, a signed gas cap and either
 /// a clear completion or a paid execution OutOfGas at a word boundary.
-/// A successful first deployment has exactly three consumed instructions
-/// under deployment(), a Universal address, a valid alias, no gas cap,
-/// current_deployment_gas() and four locally derived EventBox hashes with
-/// the Iroha hash marker. No partial deployment, refusal or batch of calls.
-/// The execution owner establishes the missing authority record, authenticates
-/// the image and these events against the World and checks permissions,
-/// the available payer balance and the fee schedule.
+/// A first deployment has exactly three consumed instructions under
+/// deployment(), a Universal address, a valid alias, no gas cap and
+/// current_deployment_gas(). Success has four EventBox hashes with the
+/// Iroha hash marker. A missing alias grant on the last instruction
+/// rolls back all four events. Require four zero digests and preserve the
+/// exact signed alias text of up to 63 bytes for DEPLOYMENT_ALIAS_DENIED.
+/// No other deployment refusals or batched calls are supported here.
+/// The execution owner authenticates the image, the absence of an authority
+/// record, grants, roles, events and rollback against the opening World.
+/// It also checks the available payer balance and the fee schedule.
 pub fn open_measured_current(
     data: &[u8],
     envelope: Span,

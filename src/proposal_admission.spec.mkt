@@ -74,10 +74,11 @@ pub fn measured(
 ) -> bool;
 
 /// As ordinary_current for None. With a measured outcome require exactly
-/// one current invocation or successful first deployment under
+/// one current invocation or first deployment under
 /// open_measured_current, retaining all time, size, route and parent-service
 /// checks. Count the three native deployment instructions even after they
-/// have completed. Successful and paid out-of-gas calls enter the intent index.
+/// have completed. A paid alias denial retains those instructions and enters
+/// the intent index, as do successful and paid out-of-gas calls.
 pub fn measured_current(
     proposal: &[u8],
     used: usize,
