@@ -116,8 +116,10 @@ pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Cu
 /// An invocation has zero native instructions, a signed gas cap and either
 /// a clear completion or a paid execution fault at a word boundary.
 /// Rust CoreHost charges the failed write on a reserved namespace or
-/// exhausted output allowance. Accept PermissionDenied, HostOutputBytesExceeded
-/// and OutOfGas only without detail. Numeric retains the exact ABI
+/// exhausted output allowance. Permission, output bytes, gas, cycle,
+/// decode, assertion and protected control-flow failures have no detail.
+/// ControlFlow is an execution failure whose baseline executor wire
+/// projection is IvmAdmission(BytecodeDecodingFailed). Numeric retains the exact ABI
 /// discriminant from 1 through 13 inside the IVM fault, even when the
 /// local verdict groups such outcomes together as CALL_TRAPPED.
 /// A first deployment has exactly three consumed instructions under
@@ -187,6 +189,7 @@ pub enum Trap {
     Assertion,
     HostOutputItemsExceeded,
     HostOutputBytesExceeded,
+    ControlFlow,
 }
 
 pub enum FaultPosition {

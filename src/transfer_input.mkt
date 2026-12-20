@@ -688,6 +688,10 @@ fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let paid = fault.kind == Trap::OutOfGas
         || fault.kind == Trap::Numeric
         || fault.kind == Trap::PermissionDenied
+        || fault.kind == Trap::CycleLimit
+        || fault.kind == Trap::Assertion
+        || fault.kind == Trap::ControlFlow
+        || fault.kind == Trap::DecodeError
         || fault.kind == Trap::HostOutputBytesExceeded;
     if fault != no_fault()
         && (!paid
@@ -1333,6 +1337,18 @@ fn current_direct_call_checks_the_original_selector_and_measured_source() {
     meter.fault.kind = Trap::PermissionDenied;
     let denied = settle_current(call, &meter);
     assert denied != None;
+    meter.fault.kind = Trap::ControlFlow;
+    let control = settle_current(call, &meter);
+    assert control != None;
+    meter.fault.kind = Trap::DecodeError;
+    let decode = settle_current(call, &meter);
+    assert decode != None;
+    meter.fault.kind = Trap::Assertion;
+    let abort = settle_current(call, &meter);
+    assert abort != None;
+    meter.fault.kind = Trap::CycleLimit;
+    let limit = settle_current(call, &meter);
+    assert limit != None;
     meter.fault.kind = Trap::HostOutputBytesExceeded;
     let capacity = settle_current(call, &meter);
     assert capacity != None;

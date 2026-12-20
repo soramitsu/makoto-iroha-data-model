@@ -141,8 +141,8 @@ pub const CALL_OUT_OF_GAS: u8 = 180;
 pub const DEPLOYMENT_ALIAS_DENIED: u8 = 181;
 /// A contract invocation trapped with IvmFault PermissionDenied.
 pub const CALL_PERMISSION_DENIED: u8 = 182;
-/// A contract invocation that trapped with any other typed IvmFault, including
-/// HostOutputItemsExceeded and HostOutputBytesExceeded.
+/// Any other paid invocation trap, including both output limits and a
+/// protected control-flow failure projected as a baseline admission error.
 pub const CALL_TRAPPED: u8 = 183;
 /// IF InvariantViolation "account role limit exceeded" (the 65th role).
 pub const ACCOUNT_ROLE_LIMIT: u8 = 184;
