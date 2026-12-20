@@ -1,4 +1,5 @@
 use payload::Layout;
+use bech32_checksum::Variant;
 use sumeragi::VoteKind;
 
 use compact_record::Reader;
@@ -90,6 +91,7 @@ pub fn amount(data: &[u8], span: Span) -> Option<Quantity> {
 struct Limit {
     id: [u8; 16],
     max: Quantity,
+    gas: u64,
 }
 
 fn fee(data: &[u8], s: Span) -> Option<Limit> {
@@ -110,6 +112,7 @@ fn measured_fee(data: &[u8], s: Span, consumed: Option<u64>) -> Option<Limit> {
     if !done(&r) {
         return None;
     }
+    let mut cap_value = 0u64;
     match consumed {
         None => {
             if !equal(&data, gas, &absent) {
@@ -132,6 +135,7 @@ fn measured_fee(data: &[u8], s: Span, consumed: Option<u64>) -> Option<Limit> {
                     return None;
                 }
             };
+            cap_value = limit;
             if limit == 0 || used > limit {
                 return None;
             }
@@ -141,7 +145,7 @@ fn measured_fee(data: &[u8], s: Span, consumed: Option<u64>) -> Option<Limit> {
     let n = count(&data, &mut sequence);
     if n == 0 {
         if done(&sequence) {
-            return Some(Limit { id: [0u8; 16], max: quantity::zero() });
+            return Some(Limit { id: [0u8; 16], max: quantity::zero(), gas: cap_value });
         }
         return None;
     }
@@ -166,7 +170,7 @@ fn measured_fee(data: &[u8], s: Span, consumed: Option<u64>) -> Option<Limit> {
         }
     };
     match amount(&data, max) {
-        Some(maximum) => Some(Limit { id: id, max: maximum }),
+        Some(maximum) => Some(Limit { id: id, max: maximum, gas: cap_value }),
         None => None,
     }
 }
@@ -200,7 +204,13 @@ pub fn open_measured(
     payload_batch(&data, body, measured)
 }
 
-pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+#[derive(Copy)]
+struct CurrentInput {
+    body: Span,
+    witness: Span,
+}
+
+fn current_input(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentInput> {
     let body = match transaction::authenticated_current_payload(&data, envelope, network) {
         Some(v) => v,
         None => {
@@ -214,7 +224,14 @@ pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Ba
     if !done(&tail) || word(&data, bundle, 1) != Some(0) {
         return None;
     }
-    projected_batch(&data, body, None, Some(witness))
+    Some(CurrentInput { body: body, witness: witness })
+}
+
+pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+    match current_input(&data, envelope, network) {
+        Some(v) => projected_batch(&data, v.body, None, Some(v.witness)),
+        None => None,
+    }
 }
 
 fn current_key(data: &[u8], auth: Span, witness: Span) -> Option<[u8; 32]> {
@@ -254,12 +271,15 @@ pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) ->
     projected_batch(&data, body, measured, None)
 }
 
-fn projected_batch(
-    data: &[u8],
-    body: Span,
-    measured: Option<MeasuredCall>,
-    witness: Option<Span>,
-) -> Option<Batch> {
+#[derive(Copy)]
+struct BatchFields {
+    auth: Span,
+    exec: Span,
+    intent: Span,
+    metadata: Span,
+}
+
+fn batch_fields(data: &[u8], body: Span) -> Option<BatchFields> {
     let mut r = reader(&data, body);
     let domain = field(&data, &mut r);
     let auth = field(&data, &mut r);
@@ -277,6 +297,230 @@ fn projected_batch(
         || word(&data, attachments, 1) != Some(0) {
         return None;
     }
+    Some(BatchFields { auth: auth, exec: exec, intent: intent, metadata: metadata })
+}
+
+fn paid_batch(
+    key: [u8; 32],
+    gas: u64,
+    fault: CallFault,
+    billed: u64,
+    payer: Limit,
+    end: usize,
+) -> Batch {
+    Batch {
+        authority: key,
+        count: 0,
+        contract_gas: gas,
+        fault: fault,
+        denied_alias: Span { start: 0, end: 0 },
+        refused: no_refusal(),
+        payload_bytes: billed,
+        remaining: 0,
+        fee_asset: payer.id,
+        fee_limit: payer.max,
+        cursor: Span { start: end, end: end },
+    }
+}
+
+// The ordinary ledger supports a canonical V1 address in Universal only.
+// Check the exact spelling, including padding, before indexing the World.
+fn universal(data: &[u8], address: Span) -> bool {
+    let text = match payload::read_string(&data, address.start, address.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if text.end != address.end || text.end - text.start != 60 {
+        return false;
+    }
+    let mut original = [0u8; 60];
+    let mut i: usize = 0;
+    while i < 60
+        decreases 60 - i
+    {
+        original[i] = data[text.start + i];
+        i += 1;
+    }
+    let prefix = b"irohac";
+    let mut bytes = [0u8; 29];
+    let decoded = bech32_checksum::decode(Variant::Bech32m, &prefix, 6, &original, 60, &mut bytes);
+    if decoded != Some(29)
+        || bytes[0] != 1
+        || word(&bytes, Span { start: 1, end: 9 }, 8) != Some(0) {
+        return false;
+    }
+    let mut canonical = [0u8; 60];
+    let n = bech32_checksum::encode(Variant::Bech32m, &prefix, 6, &bytes, 29, &mut canonical);
+    n == Some(60) && canonical == original
+}
+
+pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall> {
+    let signed = match current_input(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fields = match batch_fields(&data, signed.body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match current_key(&data, fields.auth, signed.witness) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = match transaction::external_hash(&data, signed.body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // Before execution there is no charge. This still requires a nonzero
+    // gas limit and an authority-paid single Nexus fee cap.
+    let payer = match measured_fee(&data, fields.intent, Some(0)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if payer.max == quantity::zero() || word(&data, fields.metadata, 8) != Some(0) {
+        return None;
+    }
+    let billed = (signed.body.end - signed.body.start) as u64
+        + 40
+        + (signed.witness.end - signed.witness.start) as u64;
+    single_call(&data, fields.exec, key, source, billed, payer)
+}
+
+fn single_call(
+    data: &[u8],
+    exec: Span,
+    key: [u8; 32],
+    source: [u8; 32],
+    billed: u64,
+    payer: Limit,
+) -> Option<CurrentCall> {
+    let invocation = match variant(&data, exec, 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, invocation);
+    let address = field(&data, &mut r);
+    let hash = field(&data, &mut r);
+    let entry = field(&data, &mut r);
+    let arguments = field(&data, &mut r);
+    if !done(&r)
+        || !universal(&data, address)
+        || hash.end - hash.start != 32
+        || word(&data, arguments, 1) != Some(0) {
+        return None;
+    }
+    let selector = match payload::read_string(&data, entry.start, entry.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if selector.end != entry.end
+        || selector.end - selector.start > 63
+        || !contract_leaf::identifier(&data, selector.start, selector.end) {
+        return None;
+    }
+    let mut code = [0u8; 32];
+    let mut i: usize = 0;
+    while i < code.len()
+        decreases code.len() - i
+    {
+        code[i] = data[hash.start + i];
+        i += 1;
+    }
+    if code[31] & 1 == 0 {
+        return None;
+    }
+    Some(CurrentCall {
+        authority: key,
+        source: source,
+        address: address,
+        code: code,
+        selector: selector,
+        gas: payer.gas,
+        fee_asset: payer.id,
+        fee_limit: payer.max,
+        payload_bytes: billed,
+        end: exec.end,
+    })
+}
+
+pub fn open_measured_current(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+    measured: Option<MeasuredCall>,
+) -> Option<Batch> {
+    let meter = match measured {
+        None => {
+            return open_current(&data, envelope, network);
+        }
+        Some(v) => v,
+    };
+    let call = match current_call(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    settle_current(call, &meter)
+}
+
+fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
+    let fault = meter.fault;
+    if meter.completion != Completion::Invocation
+        || payment_count(&meter) != 1
+        || meter.source != call.source
+        || meter.gas > call.gas
+        || meter.refusal != no_refusal()
+        || meter.events.code != [0u8; 32]
+        || meter.events.account != [0u8; 32]
+        || meter.events.activation != [0u8; 32]
+        || meter.events.nonce != [0u8; 32] {
+        return None;
+    }
+    if fault != no_fault()
+        && (fault.kind != Trap::OutOfGas
+            || fault.position != FaultPosition::Execute
+            || fault.detail != 0
+            || fault.code != call.code
+            || fault.pc % 4 != 0) {
+        return None;
+    }
+    let payer = Limit { id: call.fee_asset, max: call.fee_limit, gas: call.gas };
+    Some(paid_batch(call.authority, meter.gas, fault, call.payload_bytes, payer, call.end))
+}
+
+fn projected_batch(
+    data: &[u8],
+    body: Span,
+    measured: Option<MeasuredCall>,
+    witness: Option<Span>,
+) -> Option<Batch> {
+    let input = match batch_fields(&data, body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let auth = input.auth;
+    let metadata = input.metadata;
+    let intent = input.intent;
+    let exec = input.exec;
     let mut fault = no_fault();
     let paid: Option<u64> = match measured {
         None => None,
@@ -370,19 +614,7 @@ fn projected_batch(
     };
     match paid {
         Some(gas) => {
-            return Some(Batch {
-                authority: key,
-                count: 0,
-                contract_gas: gas,
-                fault: fault,
-                denied_alias: Span { start: 0, end: 0 },
-                refused: no_refusal(),
-                payload_bytes: billed,
-                remaining: 0,
-                fee_asset: payer.id,
-                fee_limit: payer.max,
-                cursor: Span { start: exec.end, end: exec.end },
-            });
+            return Some(paid_batch(key, gas, fault, billed, payer, exec.end));
         }
         None => {}
     }
@@ -872,6 +1104,86 @@ fn offsets_tags_and_complete_readers() {
 }
 
 #[test]
+fn current_direct_call_checks_the_original_selector_and_measured_source() {
+    // The Rust certified H3/H4 no-argument Sample.run ContractInvocation.
+    let original = b"01000000663d3c69726f6861633171797171717171717171717171713876737564773468726c6c7a663476787438767263756179386e7234726a7235676d776c64617a201ab6b294c211b2b02795ab0239691a961cb920525854c1e64882a041667cffbd040372756e0100";
+    let mut data = [0u8; 107];
+    let decoded = hex::decode(&original, &mut data);
+    assert decoded == None;
+    let source = [7u8; 32];
+    let key = [8u8; 32];
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 35 };
+    let span = Span { start: 0, end: 107 };
+    let call = match single_call(&data, span, key, source, 407, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let selector = b"run";
+    let named = equal(&data, call.selector, &selector);
+    assert named;
+    assert call.address.start == 6 && call.address.end == 67;
+    let fault = CallFault {
+        kind: Trap::OutOfGas,
+        position: FaultPosition::Execute,
+        detail: 0,
+        code: call.code,
+        pc: 36,
+    };
+    let mut meter = measured_invocation(source, 28, fault);
+    let batch = match settle_current(call, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert batch.fault == fault && batch.contract_gas == 28 && batch.authority == key;
+    assert batch.remaining == 0 && batch.count == 0 && batch.payload_bytes == 407;
+    let verdict = settled_verdict(batch);
+    assert verdict == Some(decision_code::CALL_OUT_OF_GAS);
+    meter.fault.pc = 37;
+    let unaligned = settle_current(call, &meter);
+    assert unaligned == None;
+    meter.fault = fault;
+    meter.fault.code[0] = meter.fault.code[0] ^ 1;
+    let wrong_image = settle_current(call, &meter);
+    assert wrong_image == None;
+    meter.fault = no_fault();
+    meter.gas = 36;
+    let above_cap = settle_current(call, &meter);
+    assert above_cap == None;
+    meter.gas = 35;
+    let at_cap = settle_current(call, &meter);
+    assert at_cap != None;
+    meter.source[0] = 0;
+    let wrong_source = settle_current(call, &meter);
+    assert wrong_source == None;
+    meter.source = source;
+    meter.completion = Completion::Deployed;
+    let deployment = settle_current(call, &meter);
+    assert deployment == None;
+    meter.completion = Completion::Invocation;
+    let extra = measured_invocation([8u8; 32], 1, no_fault());
+    let added = append_payment(&mut meter, &extra);
+    let multiple = settle_current(call, &meter);
+    assert added && multiple == None;
+    data[106] = 1;
+    let argument = single_call(&data, span, key, source, 407, payer);
+    assert argument == None;
+    data[106] = 0;
+    data[102] = 32;
+    let space = single_call(&data, span, key, source, 407, payer);
+    assert space == None;
+    data[102] = 114;
+    data[66] = 113;
+    let checksum = single_call(&data, span, key, source, 407, payer);
+    assert checksum == None;
+}
+
+#[test]
 fn contract_calls_and_their_batches_are_measured_invocations() {
     let call = [1u8, 0, 0, 0, 1, 7];
     let batch = [4u8, 0, 0, 0, 1, 7];
@@ -902,7 +1214,7 @@ fn quantities_and_fee_fields_are_exact() {
     sponsor[0] = 1;
     let other = fee(&sponsor, Span { start: 0, end: 16 });
     let free = quantity::zero();
-    assert clean == Some(Limit { id: [0u8; 16], max: free }) && other == None;
+    assert clean == Some(Limit { id: [0u8; 16], max: free, gas: 0 }) && other == None;
     let invalid = [1u8; 32];
     let bad_id = asset(&invalid, Span { start: 0, end: 32 });
     assert bad_id == None;

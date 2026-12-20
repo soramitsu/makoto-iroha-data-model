@@ -17,3 +17,19 @@ To replay archived Rust evidence as well, add `--historical-capture /path/to/cer
 Accepted cases cover a one-millisecond lifetime, exact expiry and two otherwise identical transactions with distinct nonces. The Makoto verifier must also produce Rust's exact sorted transaction hashes. Refusals cover adjacent and nonadjacent duplicates, a lifetime above the governed limit, expiry by one millisecond, and creation at or after the block timestamp. The Rust worker also checks the two-input block cap, the sixteen-instruction limit, and the execution routes. The cases change the declared plan, bind a different transaction, exchange two routes, and omit the context. An independent stock transaction admission check tests the inclusive signed-frame byte limit and the first byte beyond it using the same signed transaction. The predecessor's committed-transaction index is a separate state-dependent check.
 
 To replay the arithmetic proof with the pinned Lean kernel, run `kamotsu --package libraries/iroha_data_model prove --item proposal_admission::in_window`. The postcondition compares the implemented elapsed-time test with the mathematical sum of the signature-bound creation time and lifetime.
+
+## Current deployed calls
+
+The saved signed proposals exercise a no-argument `Sample.run` Kotoage on the Universal ledger. Rust core revision `a1fce15b31` executed them with the certified-world example at `431517d743`. At height two the genesis owner signed the compiler's Unit manifest and deployed the contract. At height three a cap of 1,000 paid for 36 gas. At height four the VM exhausted a cap of 35 while returning from the public entry. It consumed 28 gas and recorded an execution fault at byte offset 36. Both receipts bill 407 bytes and zero native instructions. The signed intent hash excludes the separate witness.
+
+Build this package and replay the recorded evidence from the node checkout.
+
+```sh
+dir=libraries/iroha_data_model/conformance/proposal_admission
+.toolchain/target-observer/release/kamotsu --package "$dir" build
+python3 -B "$dir/call_cases.py"
+```
+
+To repeat the capture use the node's `tools/current_contract.patch` and `tools/check_current_contract.py` with a private copy of the Rust example. Pass its original height-two output directory containing `fresh-height-3` and `fresh-height-4` to `call_cases.py --capture DIR`. Add `--write-fixture` to save the evidence after a successful comparison.
+
+The comparison checks Rust's successful and paid out-of-gas decisions, their original receipts and both missing-parent refusals. It also rejects a mismatched network, source, excessive charge, historical profile and unmeasured call locally. The worker supplies the measured result after checking the registered image, active subject and permissions. The model verifies the signed source, declared gas and payment shape. It does not execute guest code or verify finality.

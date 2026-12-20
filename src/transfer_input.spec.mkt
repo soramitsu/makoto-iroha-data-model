@@ -71,6 +71,47 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 /// checks all instructions against its supported execution rules.
 pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
 
+/// A signed direct invocation on the ordinary Universal ledger. Address
+/// is the full compact string including its length. Selector is the raw
+/// identifier without its length. Gas is the signed cap, before any VM work.
+#[derive(Copy)]
+pub struct CurrentCall {
+    pub authority: [u8; 32],
+    pub source: [u8; 32],
+    pub address: Span,
+    pub code: [u8; 32],
+    pub selector: Span,
+    pub gas: u64,
+    pub fee_asset: [u8; 16],
+    pub fee_limit: Quantity,
+    pub payload_bytes: u64,
+    end: usize,
+}
+
+/// Authenticate the four-field Ed25519 envelope and the exact deployed
+/// ContractCall with no arguments, attachments or metadata. Require one
+/// positive authority-paid Nexus cap and a nonzero gas limit. The address
+/// is canonical Bech32m V1 in Universal, and the selector is a Kotodama
+/// identifier of at most 63 bytes. The execution owner verifies the live
+/// binding, owner, ABI, transaction authorization and selected code against
+/// the authenticated World before supplying any measurements.
+/// Rust iroha_core executor.rs resolve_contract_invocation and
+/// execute_resolved_contract_invocation, account_id_commitment.md §5.
+pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
+
+/// None selects open_current. A measurement must name just this one
+/// invocation by its external payload hash. Require a clear completion or
+/// an execution OutOfGas at a word boundary in the signed code. Count zero
+/// native instructions and charge the measured work up to the signed cap,
+/// including work before a trap. Fee rates and the available balance are
+/// checked by the settlement owner. No registration or batch can enter here.
+pub fn open_measured_current(
+    data: &[u8],
+    envelope: Span,
+    network: [u8; 32],
+    measured: Option<MeasuredCall>,
+) -> Option<Batch>;
+
 /// Authenticate the standalone, typed Compact SignedTransaction frame in data[0..used].
 pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>;
 /// Read one typed transfer. None with remaining > 0 rejects the whole transaction.

@@ -1,3 +1,6 @@
+use transfer_input::Trap;
+use transfer_input::FaultPosition;
+
 fn fill(buf: &mut [u8], n: usize) -> bool
     uses io
 {
@@ -42,11 +45,145 @@ fn word() -> Option<u64>
     Some(n)
 }
 
+fn call_case(
+    proposal: &[u8],
+    b: usize,
+    network: [u8; 32],
+    block: u64,
+    params: &[u8],
+    p: usize,
+    expected: &[u8; 2048],
+) -> u8
+    uses io
+{
+    let mut source = [0u8; 32];
+    let mut key = [0u8; 32];
+    let mut code = [0u8; 32];
+    let mut address = [0u8; 61];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        source[i] = expected[i];
+        i += 1;
+    }
+    let payer = fill(&mut key, 32);
+    let image = fill(&mut code, 32);
+    let target = fill(&mut address, 61);
+    let cap = word();
+    let used = word();
+    let billed = word();
+    let decision = read_byte();
+    let tail = read_byte();
+    if !payer || !image || !target || tail != None {
+        return 2;
+    }
+    let gas = match used {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut fault = transfer_input::no_fault();
+    if decision == Some(180u8) {
+        fault.kind = Trap::OutOfGas;
+        fault.position = FaultPosition::Execute;
+        fault.code = code;
+        fault.pc = 36;
+    } else if decision != Some(1u8) {
+        return 2;
+    }
+    let meter = transfer_input::measured_invocation(source, gas, fault);
+    let mut actual = [0u8; 2048];
+    let admitted = proposal_admission::measured_current(
+        &proposal,
+        b,
+        network,
+        block,
+        &params,
+        p,
+        &mut actual,
+        true,
+        Some(meter),
+    );
+    if !admitted {
+        return 1;
+    }
+    if actual != expected {
+        return 2;
+    }
+    let entries = match transfer_input::entries_current(&proposal, b) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut r);
+    let entry = compact_record::field(&proposal, &mut r);
+    if n != 1 || !compact_record::done(&r) {
+        return 2;
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let selected = match transfer_input::current_call(&proposal, envelope, network) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if selected.code != code
+        || selected.source != source
+        || selected.authority != key
+        || Some(selected.gas) != cap
+        || Some(selected.payload_bytes) != billed
+        || selected.address.end - selected.address.start != 61
+        || selected.selector.end - selected.selector.start != 3 {
+        return 2;
+    }
+    let name = b"run";
+    i = 0;
+    while i < 61
+        decreases 61 - i
+    {
+        if proposal[selected.address.start + i] != address[i]
+            || (i < 3 && proposal[selected.selector.start + i] != name[i]) {
+            return 2;
+        }
+        i += 1;
+    }
+    let paid = match transfer_input::open_measured_current(
+        &proposal,
+        envelope,
+        network,
+        Some(meter),
+    ) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if paid.authority != key
+        || paid.contract_gas != gas
+        || paid.count != 0
+        || paid.remaining != 0
+        || Some(paid.payload_bytes) != billed
+        || paid.fault != fault
+        || transfer_input::settled_verdict(paid) != decision {
+        return 2;
+    }
+    0
+}
+
 fn main() -> u8
     uses io
 {
     let profile = read_byte();
-    if profile != Some(0u8) && profile != Some(1u8) {
+    if profile != Some(0u8) && profile != Some(1u8) && profile != Some(2u8) {
         return 2;
     }
     let mut network = [0u8; 32];
@@ -86,6 +223,9 @@ fn main() -> u8
     let original = fill(&mut params, p);
     let body = fill(&mut proposal, b);
     let hashes = fill(&mut expected, h);
+    if profile == Some(2u8) && net && original && body && hashes && h == 32 {
+        return call_case(&proposal, b, network, block, &params, p, &expected);
+    }
     let tail = read_byte();
     if !net || !original || !body || !hashes || tail != None {
         return 2;

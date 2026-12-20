@@ -72,3 +72,19 @@ pub fn measured(
     routed: bool,
     call: Option<transfer_input::MeasuredCall>,
 ) -> bool;
+
+/// As ordinary_current for None. With a measured outcome require exactly
+/// one current deployed invocation under open_measured_current, retaining
+/// all original time, size, route and parent-service checks. Successful
+/// and paid out-of-gas calls both enter the intent index.
+pub fn measured_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+    call: Option<transfer_input::MeasuredCall>,
+) -> bool;

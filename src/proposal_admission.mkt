@@ -130,7 +130,12 @@ fn admission_hash(
     let executable = compact_record::field(&data, &mut fields);
     match call {
         Some(meter) => {
-            match transfer_input::open_measured(&data, envelope, network, Some(meter)) {
+            let opened = if current {
+                transfer_input::open_measured_current(&data, envelope, network, Some(meter))
+            } else {
+                transfer_input::open_measured(&data, envelope, network, Some(meter))
+            };
+            match opened {
                 Some(batch) => {
                     if batch.count as u64 > maximum.instructions
                         || !batch_within(&data, executable, maximum.instructions) {
@@ -323,6 +328,31 @@ pub fn ordinary_current(
         &mut hashes,
         routed,
         None,
+        true,
+    )
+}
+
+pub fn measured_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    block_time_ms: u64,
+    parameters: &[u8],
+    params_size: usize,
+    hashes: &mut [u8],
+    routed: bool,
+    call: Option<transfer_input::MeasuredCall>,
+) -> bool {
+    admit(
+        &proposal,
+        used,
+        network,
+        block_time_ms,
+        &parameters,
+        params_size,
+        &mut hashes,
+        routed,
+        call,
         true,
     )
 }
