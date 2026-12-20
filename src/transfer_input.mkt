@@ -1484,6 +1484,9 @@ fn projected_batch(
     let paid: Option<u64> = match measured {
         None => None,
         Some(call) => {
+            if payment_count(&call) == 0 {
+                return None;
+            }
             let source = match transaction::external_hash(&data, body) {
                 Some(v) => v,
                 None => {
@@ -2956,8 +2959,9 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
     let at = head.additional.used;
     if head.completion != Completion::Invocation
         || next.completion != Completion::Invocation
+        || payment_count(&head) == 0
+        || payment_count(&next) != 1
         || at >= 127
-        || next.additional.used != 0
         || head.source == next.source
         || payment_index(&head.additional, next.source) != None {
         return false;
@@ -2980,7 +2984,7 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
 }
 
 pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> bool {
-    if !valid_missing(head.completion, head.missing_definition) {
+    if payment_count(&head) == 0 {
         return false;
     }
     if head.completion == Completion::TransferGranted {
@@ -3057,7 +3061,10 @@ fn current_block_preserves_the_middle_paid_failure_and_its_position() {
 }
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
-    if head.additional.used <= 127 { 1 + head.additional.used } else { 0 }
+    if head.additional.used > 127 || !valid_missing(head.completion, head.missing_definition) {
+        return 0;
+    }
+    1 + head.additional.used
 }
 
 #[test]
@@ -3074,6 +3081,10 @@ fn a_current_first_deployment_requires_the_controller_write_and_four_events() {
     };
     let complete = deployment_measurement(&meter);
     assert complete;
+    meter.missing_definition = [9, 9, 9, 9, 9, 9, 64, 9, 128, 9, 9, 9, 9, 9, 9, 9];
+    let stale = deployment_measurement(&meter);
+    assert !stale;
+    meter.missing_definition = [0u8; 16];
     meter.gas = deployment_gas();
     let unrecorded = deployment_measurement(&meter);
     assert !unrecorded;
@@ -3302,6 +3313,11 @@ fn current_grant_preserves_the_subject_and_consumes_only_the_signed_permission()
     assert raw == None && invocation == None && matches;
     assert verdict == Some(decision_code::APPLIED) && consumed == None;
     assert grant.remaining == 0 && grant.count == 1 && grant.contract_gas == 96;
+    meter.missing_definition = definition;
+    let stale = settle_grant(signed, &meter);
+    let stale_paid = payments_match(&meter, &applied, 1);
+    assert stale == None && !stale_paid;
+    meter.missing_definition = [0u8; 16];
     meter.source[0] ^= 1;
     let other = settle_grant(signed, &meter);
     meter.source = source;
@@ -3946,4 +3962,23 @@ fn six_signed_grants_bind_both_mints_and_reject_a_repeated_scope() {
     }
     let duplicate = asset_grants(&data, signed.batch);
     assert duplicate == None;
+}
+
+#[test]
+fn extracting_or_appending_a_payment_never_erases_a_stale_missing_holding() {
+    let mut head = measured_invocation([3u8; 32], 87, no_fault());
+    let mut next = measured_invocation([5u8; 32], 123, no_fault());
+    let asset = [9u8, 9, 9, 9, 9, 9, 64, 9, 128, 9, 9, 9, 9, 9, 9, 9];
+    let original = head;
+    next.missing_definition = asset;
+    let rejected = append_payment(&mut head, &next);
+    assert !rejected && head == original;
+    next.missing_definition = [0u8; 16];
+    let kept = append_payment(&mut head, &next);
+    let valid = payment_at(&head, 1);
+    assert kept && valid == Some(next);
+    head.missing_definition = asset;
+    let invalid = payment_at(&head, 1);
+    let count = payment_count(&head);
+    assert invalid == None && count == 0;
 }

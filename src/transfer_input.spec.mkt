@@ -439,7 +439,10 @@ pub struct CallPayments {
     pcs: [u64; 127],
 }
 pub fn empty_payments() -> CallPayments;
-/// Zero denotes an invalid local count. Every usable payment fits the block scratch.
+/// Zero denotes an invalid measurement. Only a TransferMissing outcome
+/// carries a definition, and it must identify the absent source. Validate
+/// this before projecting a grant or deployment or extracting another
+/// payment, since those projections omit the missing holding.
 pub fn payment_count(head: &MeasuredCall) -> usize
     ensures result <= 128;
 /// One complete transaction measurement in proposal order, without other
