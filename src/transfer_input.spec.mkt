@@ -13,7 +13,9 @@ pub struct Batch {
     pub denied_alias: Span,
     /// The uncovered State call of a deployment Rust's artifact verifier refused.
     pub refused: ArtifactRefusal,
-    /// Original bare TransactionPayload length plus its 40-byte canonical frame.
+    /// Canonical TransactionPayload frame length. For current transactions
+    /// include the bare AuthorityWitness too (account_id_commitment.md §5.8).
+    /// The surrounding lengths, signature and bundle are never billed.
     pub payload_bytes: u64,
     pub remaining: usize,
     pub fee_asset: [u8; 16],
@@ -37,6 +39,7 @@ pub fn valid_definition(id: [u8; 16]) -> bool;
 /// route span denotes the absent execution context of a stored proposal.
 #[derive(Copy)]
 pub struct OrdinaryFields {
+    pub height: u64,
     pub entries: Span,
     pub routes: Span,
 }
@@ -51,6 +54,14 @@ pub fn envelope(data: &[u8], entry: Span) -> Option<Span>;
 /// Authenticate an ordinary single-authority transaction in data[envelope.start..envelope.end].
 /// Accept native instructions, authority fee intent and the supported execution fields.
 pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
+/// Authenticate an exact bare Compact four-field SignedTransaction with
+/// a separate single Ed25519 witness, resolving the key only after its
+/// commitment matches the payload authority. Require native instructions,
+/// a TTL, authority-paid fees, empty metadata and no attachment. Measured
+/// invocations and historical envelopes are outside this path. The caller
+/// checks all instructions against its supported execution rules.
+pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
+
 /// Authenticate the standalone, typed Compact SignedTransaction frame in data[0..used].
 pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>;
 /// Read one typed transfer. None with remaining > 0 rejects the whole transaction.

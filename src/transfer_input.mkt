@@ -200,7 +200,66 @@ pub fn open_measured(
     payload_batch(&data, body, measured)
 }
 
+pub fn open_current(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+    let body = match transaction::authenticated_current_payload(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // The authenticated suffix contains the absent bundle and the witness.
+    let mut tail = reader(&data, Span { start: body.end, end: envelope.end });
+    let bundle = field(&data, &mut tail);
+    let witness = field(&data, &mut tail);
+    if !done(&tail) || word(&data, bundle, 1) != Some(0) {
+        return None;
+    }
+    projected_batch(&data, body, None, Some(witness))
+}
+
+fn current_key(data: &[u8], auth: Span, witness: Span) -> Option<[u8; 32]> {
+    let id = match account_commitment::read(&data, auth.start, auth.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let bound = match account_commitment::single_witness(
+        &id,
+        &data,
+        witness.start,
+        witness.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut key = [0u8; 32];
+    if bound.tag != 0 || bound.bytes.end - bound.bytes.start != key.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < key.len()
+        decreases key.len() - i
+    {
+        key[i] = data[bound.bytes.start + i];
+        i += 1;
+    }
+    Some(key)
+}
+
 pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) -> Option<Batch> {
+    projected_batch(&data, body, measured, None)
+}
+
+fn projected_batch(
+    data: &[u8],
+    body: Span,
+    measured: Option<MeasuredCall>,
+    witness: Option<Span>,
+) -> Option<Batch> {
     let mut r = reader(&data, body);
     let domain = field(&data, &mut r);
     let auth = field(&data, &mut r);
@@ -292,7 +351,18 @@ pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) ->
             return None;
         }
     };
-    let key = match account_id::ed25519_key_at(&data, auth.start, auth.end) {
+    let mut billed = (body.end - body.start) as u64 + 40;
+    let authority = match witness {
+        Some(w) => {
+            if measured != None || w.start > w.end || w.end > data.len() {
+                return None;
+            }
+            billed += (w.end - w.start) as u64;
+            current_key(&data, auth, w)
+        }
+        None => account_id::ed25519_key_at(&data, auth.start, auth.end),
+    };
+    let key = match authority {
         Some(v) => v,
         None => {
             return None;
@@ -307,7 +377,7 @@ pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) ->
                 fault: fault,
                 denied_alias: Span { start: 0, end: 0 },
                 refused: no_refusal(),
-                payload_bytes: (body.end - body.start) as u64 + 40,
+                payload_bytes: billed,
                 remaining: 0,
                 fee_asset: payer.id,
                 fee_limit: payer.max,
@@ -334,7 +404,7 @@ pub fn payload_batch(data: &[u8], body: Span, measured: Option<MeasuredCall>) ->
         refused: no_refusal(),
         authority: key,
         count: n,
-        payload_bytes: (body.end - body.start) as u64 + 40,
+        payload_bytes: billed,
         remaining: n,
         fee_asset: payer.id,
         fee_limit: payer.max,
@@ -734,7 +804,11 @@ pub fn ordinary_fields(data: &[u8], used: usize) -> Option<OrdinaryFields> {
         return None;
     }
     match ordinary_context(&data, context, n) {
-        Some(routes) => Some(OrdinaryFields { entries: transactions, routes: routes }),
+        Some(routes) => Some(OrdinaryFields {
+            height: height,
+            entries: transactions,
+            routes: routes,
+        }),
         None => None,
     }
 }
@@ -1337,4 +1411,39 @@ fn a_refused_deployment_settles_under_its_registry_code() {
     batch.denied_alias = Span { start: 0, end: 1 };
     let alias = settled_verdict(batch);
     assert alias == Some(decision_code::DEPLOYMENT_ALIAS_DENIED);
+}
+
+#[test]
+fn current_authority_and_witness_fee_basis() {
+    // Payload and bare witness of the signed UTF-8 log in Rust
+    // tools/log_replay_vectors.rs. Its receipt bills 293 + 40 + 50 bytes.
+    let mut data = [0u8; 343];
+    let encoded = b"25000000002007070707070707070707070707070707070707070707070707070707070707073a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c082a000000000000005d000000005801000000000000004f0a0969726f68612e6c6f67433b000000000000004e52543000008e55c03b421e22131dbca44b0bdeb9570013000000000000009af0b7b79ad0a9590204040000000d0cc3a974c3a920e697a5e69cac0a010860ea000000000000010044000000003f3c01000000000000003304000000002001050105010501050105010501400105018001050105010501050105010501050c0602000000e803040000000001000800000000000000000100000000000400000000282000000000000000197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let ok = hex::decode(&encoded, &mut data);
+    let body = Span { start: 0, end: 293 };
+    let witness = Span { start: 293, end: 343 };
+    let mut key = [0u8; 32];
+    let signer = b"197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let read_key = hex::decode(&signer, &mut key);
+    let mut asset = [0u8; 16];
+    let definition = b"05050505050540058005050505050505";
+    let read_id = hex::decode(&definition, &mut asset);
+    assert ok == None && read_key == None && read_id == None;
+    let batch = match projected_batch(&data, body, None, Some(witness)) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let maximum = quantity::from_u64(1000);
+    assert batch.authority == key && batch.payload_bytes == 383;
+    assert batch.fee_asset == asset && batch.fee_limit == maximum;
+    assert batch.count == 1 && batch.remaining == 1;
+    let historical = payload_batch(&data, body, None);
+    let missing = open_current(&data, body, [7u8; 32]);
+    assert historical == None && missing == None;
+    data[342] ^= 1;
+    let changed = projected_batch(&data, body, None, Some(witness));
+    assert changed == None;
 }

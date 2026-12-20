@@ -3,7 +3,30 @@ use compact_record::reader;
 use compact_record::field;
 use compact_record::done;
 
-fn supply(data: &[u8], box: Span) -> Option<Supply> {
+fn owned_bucket(data: &[u8], span: Span, signer: [u8; 32]) -> Option<Bucket> {
+    let mut r = reader(&data, span);
+    let owner = field(&data, &mut r);
+    let definition = field(&data, &mut r);
+    let scope = field(&data, &mut r);
+    if !done(&r) || compact_record::word(&data, scope, 4) != Some(0) {
+        return None;
+    }
+    let id = match account_commitment::read(&data, owner.start, owner.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if account_commitment::single_id(0, &signer, 0, signer.len()) != Some(id) {
+        return None;
+    }
+    match transfer_input::asset(&data, definition) {
+        Some(v) => Some(Bucket { holder: signer, definition: v }),
+        None => None,
+    }
+}
+
+fn supply(data: &[u8], box: Span, signer: Option<[u8; 32]>) -> Option<Supply> {
     let body = match compact_record::variant(&data, box, 0) {
         Some(v) => v,
         None => {
@@ -22,7 +45,11 @@ fn supply(data: &[u8], box: Span) -> Option<Supply> {
             return None;
         }
     };
-    let asset = match transfer_input::bucket(&data, target) {
+    let holder = match signer {
+        Some(key) => owned_bucket(&data, target, key),
+        None => transfer_input::bucket(&data, target),
+    };
+    let asset = match holder {
         Some(v) => v,
         None => {
             return None;
@@ -32,10 +59,18 @@ fn supply(data: &[u8], box: Span) -> Option<Supply> {
 }
 
 pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction> {
+    decode_for(&data, wrapped, None)
+}
+
+pub fn decode_current(data: &[u8], wrapped: Span, signer: [u8; 32]) -> Option<Instruction> {
+    decode_for(&data, wrapped, Some(signer))
+}
+
+fn decode_for(data: &[u8], wrapped: Span, signer: Option<[u8; 32]>) -> Option<Instruction> {
     let mint_id = b"\x0airoha.mint";
     let mint_name = b"iroha_data_model::isi::mint_burn::MintBox";
     match transfer_input::typed_box(&data, wrapped, &mint_id, &mint_name) {
-        Some(box) => match supply(&data, box) {
+        Some(box) => match supply(&data, box, signer) {
             Some(v) => {
                 return Some(Instruction {
                     kind: Kind::Mint,
@@ -53,7 +88,7 @@ pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction> {
     let burn_id = b"\x0airoha.burn";
     let burn_name = b"iroha_data_model::isi::mint_burn::BurnBox";
     match transfer_input::typed_box(&data, wrapped, &burn_id, &burn_name) {
-        Some(box) => match supply(&data, box) {
+        Some(box) => match supply(&data, box, signer) {
             Some(v) => {
                 return Some(Instruction {
                     kind: Kind::Burn,
@@ -67,6 +102,9 @@ pub fn decode(data: &[u8], wrapped: Span) -> Option<Instruction> {
             }
         },
         None => {}
+    }
+    if signer != None {
+        return None;
     }
     match transfer_input::transfer(&data, wrapped) {
         Some(v) => Some(Instruction {
@@ -151,6 +189,39 @@ pub fn ordinary_log_gas(data: &[u8], wrapped: Span) -> Option<u64> {
     Some(8u64 + n as u64)
 }
 
+pub fn batch_gas_current(data: &[u8], batch: Batch) -> Option<u64> {
+    if batch.count == 0 || batch.remaining != batch.count || batch.contract_gas != 0 {
+        return None;
+    }
+    let mut cursor = batch;
+    let mut total: u64 = 0;
+    while cursor.remaining > 0
+        decreases cursor.remaining
+    {
+        let item = transfer_input::next_box(&data, &mut cursor);
+        let wrapped = match item {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let cost = match decode_current(&data, wrapped, batch.authority) {
+            Some(instruction) => gas(instruction),
+            None => match ordinary_log_gas(&data, wrapped) {
+                Some(n) => n,
+                None => {
+                    return None;
+                }
+            },
+        };
+        if cost > u64::MAX - total {
+            return None;
+        }
+        total += cost;
+    }
+    Some(total)
+}
+
 pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
     let mut cursor = batch;
     let mut metered: u64 = 0;
@@ -208,4 +279,43 @@ fn rust_log_boxes_meter_utf8_and_refuse_the_reserved_marker() {
     let c = ordinary_log_gas(&reserved, Span { start: 0, end: reserved.len() });
     let cut = ordinary_log_gas(&utf8, Span { start: 0, end: utf8.len() - 1 });
     assert a == Some(8u64) && b == Some(17u64) && c == None && cut == None;
+}
+
+#[test]
+fn current_supply_requires_the_signers_global_bucket() {
+    // Direct Mint and Burn boxes from tools/log_replay_vectors.rs.
+    let mut bytes = [0u8; 354];
+    let boxes = b"0b0a69726f68612e6d696e74a3019b000000000000004e5254300000ec0b538ed0e5b46ed163e0aedb335e730073000000000000005895b6e8511ea1b402000000006e0b05010000000e0400000000613a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c20010501050105010501050105014001050180010501050105010501050105010504000000000b0a69726f68612e6275726ea3019b000000000000004e5254300000361f279124a0aad61978c80ff1c9ce0a0073000000000000000e7ee17da765d0ee02000000006e0b0501000000140400000000613a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c2001050105010501050105010501400105018001050105010501050105010501050400000000";
+    let mut signer = [0u8; 32];
+    let key = b"197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let read = hex::decode(&boxes, &mut bytes);
+    let read_key = hex::decode(&key, &mut signer);
+    assert read == None && read_key == None;
+    let issue = Span { start: 0, end: 177 };
+    let destroy = Span { start: 177, end: 354 };
+    let mint = match decode_current(&bytes, issue, signer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let burn = match decode_current(&bytes, destroy, signer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let added = quantity::from_u64(14);
+    let removed = quantity::from_u64(20);
+    assert mint.kind == Kind::Mint && mint.amount == added;
+    assert burn.kind == Kind::Burn && burn.amount == removed;
+    assert mint.asset == burn.asset && mint.asset.holder == signer;
+    assert mint.recipient == signer && burn.recipient == signer;
+    let historical = decode(&bytes, issue);
+    signer[31] ^= 1;
+    let foreign_mint = decode_current(&bytes, issue, signer);
+    let foreign_burn = decode_current(&bytes, destroy, signer);
+    assert historical == None && foreign_mint == None && foreign_burn == None;
 }
