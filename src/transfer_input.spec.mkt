@@ -101,8 +101,8 @@ pub struct TransferGrant {
     // The all-zero value is outside the set of canonical UUIDv4 IDs.
     secondary: [u8; 16],
     additional: [u8; 16],
-    starts: [usize; 6],
-    ends: [usize; 6],
+    starts: [usize; 7],
+    ends: [usize; 7],
     mint: bool,
     additional_mint: bool,
 }
@@ -173,11 +173,12 @@ pub fn transfer_token(
 /// The definition in the token must be the transaction's fee definition.
 pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
-/// Accept one to six unconsumed direct grants for one payer and one
+/// Accept one to seven unconsumed direct grants for one payer and one
 /// contract subject on the same chain. Match the complete operation and
 /// Global definition. The two business definitions in ledger-cross have
 /// distinct mint, burn and transfer rights and a separate fee currency.
-/// A ledger-dual burn may name the fee holding even in first position.
+/// In ledger-cross-fee a third definition is valid only for a single burn
+/// on the separate fee asset. Retain its signed position, even if first.
 /// Keep signed token order independently of canonical World set order.
 pub fn asset_grants(data: &[u8], batch: Batch) -> Option<TransferGrant>;
 
