@@ -147,19 +147,6 @@ pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]>;
 /// Position in signed instruction order, independent of set storage order.
 pub fn grant_token_at(grant: &TransferGrant, index: usize) -> Option<Span>;
 
-/// Rust ledger-cross-owners-movement and -definition. Exact mint, burn
-/// and transfer tokens must name the canonical I105 holder on this chain.
-/// Their WithDefinition counterparts carry only the checked definition ID,
-/// apply to all holders, and require definition ownership to delegate.
-#[derive(Copy)]
-pub struct LedgerScope {
-    pub definition_wide: bool,
-    pub operation: AssetGrant,
-    pub definition: [u8; 16],
-}
-
-pub fn ledger_scope(data: &[u8], token: Span, chain: u16, payer: [u8; 32]) -> Option<LedgerScope>;
-
 /// Exact JSON asset and I105 source. Mint identifies the same pair as
 /// account and asset_definition fields. A burn grant encodes the Global
 /// AssetId as a single asset field. Never substitute a transfer grant.
@@ -244,6 +231,7 @@ pub fn current_grant_groups(data: &[u8], envelope: Span, network: [u8; 32]) -> O
 /// receives distinct roles and optionally direct permission tokens, in
 /// signed order. GrantBox 1 carries the bare RoleId and AccountId. Each
 /// role costs one grant unit, regardless of how many permissions it holds.
+/// A RoleId contains one canonical Name of 1 to 255 UTF-8 bytes.
 /// Only direct grants populate the explicit definition and mint flags.
 /// Authenticate the role contents and delegation rights in the opening World.
 #[derive(Copy)]

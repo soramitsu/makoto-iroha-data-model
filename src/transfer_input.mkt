@@ -398,47 +398,6 @@ fn permission_text(data: &[u8], value: Span) -> Option<Span> {
     Some(text)
 }
 
-fn definition_grant(data: &[u8], token: Span) -> Option<LedgerScope> {
-    let mut permission = reader(&data, token);
-    let name = field(&data, &mut permission);
-    let value = field(&data, &mut permission);
-    if !done(&permission) {
-        return None;
-    }
-    let mint = b"\x1aCanMintAssetWithDefinition";
-    let burn = b"\x1aCanBurnAssetWithDefinition";
-    let transfer = b"\x1eCanTransferAssetWithDefinition";
-    let operation = if equal(&data, name, &mint) {
-        AssetGrant::Mint
-    } else if equal(&data, name, &burn) {
-        AssetGrant::Burn
-    } else if equal(&data, name, &transfer) {
-        AssetGrant::Transfer
-    } else {
-        return None;
-    };
-    let text = match permission_text(&data, value) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let prefix = b"{\"asset_definition\":\"";
-    if text.end - text.start <= prefix.len() + 2
-        || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix) {
-        return None;
-    }
-    let asset = Span { start: text.start + prefix.len(), end: text.end - 2 };
-    match asset_literal::definition(&data, asset) {
-        Some(id) => Some(LedgerScope {
-            operation: operation,
-            definition: id,
-            definition_wide: true,
-        }),
-        None => None,
-    }
-}
-
 fn token_scope(
     data: &[u8],
     token: Span,
@@ -516,25 +475,6 @@ pub fn transfer_token(
     definition: [u8; 16],
 ) -> bool {
     ledger_token(&data, token, chain, payer, definition, AssetGrant::Transfer)
-}
-
-pub fn ledger_scope(data: &[u8], token: Span, chain: u16, payer: [u8; 32]) -> Option<LedgerScope> {
-    let operation = match token_operation(&data, token) {
-        Some(v) => v,
-        None => {
-            return definition_grant(&data, token);
-        }
-    };
-    let scope = match token_scope(&data, token, payer, operation) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if scope.chain != chain {
-        return None;
-    }
-    Some(LedgerScope { operation: operation, definition: scope.definition, definition_wide: false })
 }
 
 pub fn ledger_token(
@@ -919,7 +859,10 @@ fn unique_role(data: &[u8], plan: &Delegation, index: usize, id: Span) -> bool {
     let name = field(&data, &mut role);
     let mut text = reader(&data, name);
     let content = field(&data, &mut text);
-    if !done(&role) || !done(&text) || content.start == content.end {
+    if !done(&role)
+        || !done(&text)
+        || content.end - content.start > 255
+        || !state_path::valid(&data, content.start, content.end) {
         return false;
     }
     let mut i = 0usize;
@@ -5580,6 +5523,11 @@ fn two_role_grants_charge_once_per_assignment() {
             return;
         }
     };
+    // Lengths are intact, but this is not a canonical Name.
+    let mut malformed = data;
+    malformed[342] = 35;
+    let rejected = delegation(&malformed, input);
+    assert rejected == None;
     let first = assigned_role(&plan, 0);
     let second = assigned_role(&plan, 1);
     let extra = assigned_role(&plan, 2);
@@ -5606,29 +5554,4 @@ fn two_role_grants_charge_once_per_assignment() {
     let other = settle_delegation(&data, plan, &meter);
     let duplicate = unique_role(&data, &plan, 1, Span { start: 340, end: 351 });
     assert short == None && other == None && !duplicate;
-}
-
-// Rust ledger-cross-owners-movement-definition H4. A definition token
-// applies independently of the holder, unlike an exact asset permission.
-#[test]
-fn definition_grants_preserve_the_operation_and_require_a_canonical_id() {
-    let token = b"\x1b\x1aCanBurnAssetWithDefinition543{\"asset_definition\":\"4hAC2zJjJ4tYEMd8horLmLxRfxh9\"}";
-    let all = Span { start: 0, end: token.len() };
-    let first = ledger_scope(&token, all, 1, [3u8; 32]);
-    let second = ledger_scope(&token, all, 2, [4u8; 32]);
-    let literal = b"4hAC2zJjJ4tYEMd8horLmLxRfxh9";
-    let id = asset_literal::definition(&literal, Span { start: 0, end: literal.len() });
-    let mut changed = token;
-    changed[token.len() - 3] = 56;
-    let invalid = ledger_scope(&changed, all, 1, [3u8; 32]);
-    let short = ledger_scope(&token, Span { start: 0, end: token.len() - 1 }, 1, [3u8; 32]);
-    assert first == second && invalid == None && short == None;
-    match first {
-        Some(v) => {
-            assert v.definition_wide && v.operation == AssetGrant::Burn && Some(v.definition) == id;
-        }
-        None => {
-            assert false;
-        }
-    }
 }
