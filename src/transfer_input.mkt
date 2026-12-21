@@ -1424,7 +1424,25 @@ pub fn open_measured_current(
             return None;
         }
     };
-    settle_current(call, &selected)
+    settle_signed_call(&data, call, &selected)
+}
+
+fn settle_signed_call(data: &[u8], first: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
+    let mut selected = first;
+    let mut remaining = meter.fault_item;
+    if remaining >= first.repetitions || (remaining != 0 && !first.mixed) {
+        return None;
+    }
+    while remaining > 0
+        decreases remaining
+    {
+        let advanced = advance_target(&data, &mut selected);
+        if !advanced {
+            return None;
+        }
+        remaining -= 1;
+    }
+    settle_current(selected, &meter)
 }
 
 fn settle_grant(signed: CurrentGrant, meter: &MeasuredCall) -> Option<Batch> {
@@ -2301,6 +2319,24 @@ fn one_signature_can_change_deployed_addresses_inside_the_batch() {
     assert original.code != call.code && original.address.start != call.address.start;
     assert call.authority == key && call.source == source && call.payload_bytes == 530;
     assert call.gas == 200000 && call.creation_time_ms == original.creation_time_ms;
+    let mut fault = no_fault();
+    fault.kind = Trap::OutOfGas;
+    fault.position = FaultPosition::Execute;
+    fault.code = second.code;
+    fault.pc = 128;
+    let mut row = measured_invocation(source, 2627, fault);
+    let wrong_index = settle_signed_call(&wire, original, &row);
+    row.fault_item = 1;
+    let accepted_item = settle_signed_call(&wire, original, &row);
+    row.fault.code = original.code;
+    let wrong_image = settle_signed_call(&wire, original, &row);
+    row.fault_item = 2;
+    let beyond = settle_signed_call(&wire, original, &row);
+    row.fault_item = 1;
+    row.fault = no_fault();
+    let untrapped = settle_signed_call(&wire, original, &row);
+    assert accepted_item != None && wrong_index == None && wrong_image == None;
+    assert beyond == None && untrapped == None;
     wire[229] = 1;
     let bad = current_executable(&wire, whole, key, source, 530, payer);
     let mut cursor = original;
@@ -3222,6 +3258,7 @@ pub fn settled_verdict(batch: Batch) -> Option<u8> {
 pub fn measured_invocation(source: [u8; 32], gas: u64, fault: CallFault) -> MeasuredCall {
     MeasuredCall {
         additional: empty_payments(),
+        fault_item: 0,
         source: source,
         gas: gas,
         controller: false,
@@ -3266,6 +3303,7 @@ pub fn empty_payments() -> CallPayments {
         details: [0u8; 127],
         positions: [FaultPosition::Execute; 127],
         pcs: [0u64; 127],
+        fault_items: [0usize; 127],
     }
 }
 
@@ -3342,6 +3380,7 @@ pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
     let mut row = measured_invocation(source, head.additional.gas[i], fault);
     row.completion = head.additional.completions[i];
     row.controller = head.additional.controllers[i];
+    row.fault_item = head.additional.fault_items[i];
     let mut k = 0usize;
     while k < 16
         decreases 16 - k
@@ -3380,6 +3419,7 @@ pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
     }
     head.additional.completions[at] = next.completion;
     head.additional.controllers[at] = next.controller;
+    head.additional.fault_items[at] = next.fault_item;
     head.additional.kinds[at] = next.fault.kind;
     head.additional.positions[at] = next.fault.position;
     head.additional.details[at] = next.fault.detail;
@@ -3470,6 +3510,8 @@ fn current_block_preserves_the_middle_paid_failure_and_its_position() {
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
     if head.additional.used > 127
+        || (head.fault_item != 0
+            && (head.completion != Completion::Invocation || head.fault.kind == Trap::Clear))
         || (head.controller
             && (!invocation_completion(head.completion) || head.gas < CONTROLLER_GAS))
         || !valid_missing(head.completion, head.missing_definition) {

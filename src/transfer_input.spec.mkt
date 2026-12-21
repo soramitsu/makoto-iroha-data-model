@@ -487,6 +487,7 @@ pub struct CallPayments {
     details: [u8; 127],
     positions: [FaultPosition; 127],
     pcs: [u64; 127],
+    fault_items: [usize; 127],
 }
 pub fn empty_payments() -> CallPayments;
 /// Zero denotes an invalid measurement. Only a TransferMissing outcome
@@ -526,6 +527,11 @@ pub struct MeasuredCall {
     pub completion: Completion,
     /// Nonzero only for a queued transfer from an absent holding.
     pub missing_definition: [u8; 16],
+    /// Zero-based invocation that trapped in a mixed Unit batch.
+    /// Rust ledger-cross-owners-batch-gas names B's image at byte 128,
+    /// even though A was invoked first. Reopen the exact signed item
+    /// before authenticating that hash. Zero for all other measurements.
+    pub fault_item: usize,
     pub fault: CallFault,
     pub events: DeploymentEvents,
     pub refusal: ArtifactRefusal,
