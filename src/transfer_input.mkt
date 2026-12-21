@@ -1184,7 +1184,17 @@ fn current_executable(
                 return None;
             }
         } else if !same_original(&data, first, next) {
-            return None;
+            let target = match single_call(&data, next, key, source, billed, payer) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if target.arguments.start != target.arguments.end
+                || same_original(&data, call.address, target.address) {
+                return None;
+            }
+            call.mixed = true;
         }
         i += 1;
     }
@@ -1251,6 +1261,39 @@ fn batch_argument(data: &[u8], call: &CurrentCall, item: Span) -> Option<Span> {
         }
     };
     if same_original(&data, schema, input.boolean_schema) { Some(input.record) } else { None }
+}
+
+pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool {
+    if !call.batched || !call.mixed || call.next_item >= call.end || call.end > data.len() {
+        return false;
+    }
+    let mut remaining = reader(&data, Span { start: call.next_item, end: call.end });
+    let item = field(&data, &mut remaining);
+    if !remaining.ok {
+        return false;
+    }
+    let payer = Limit { id: call.fee_asset, max: call.fee_limit, gas: call.gas };
+    let target = match single_call(
+        &data,
+        item,
+        call.authority,
+        call.source,
+        call.payload_bytes,
+        payer,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if target.arguments.start != target.arguments.end {
+        return false;
+    }
+    call.address = target.address;
+    call.code = target.code;
+    call.selector = target.selector;
+    call.next_item = remaining.at;
+    true
 }
 
 pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool {
@@ -1327,6 +1370,7 @@ fn single_call(
         creation_time_ms: 0,
         repetitions: 1,
         batched: false,
+        mixed: false,
         next_item: exec.end,
         authority: key,
         source: source,
@@ -2229,6 +2273,39 @@ fn offsets_tags_and_complete_readers() {
     let reversed = reader(&input, Span { start: 7, end: 5 });
     let reverse_ok = done(&reversed);
     assert !reverse_ok;
+}
+
+#[test]
+fn one_signature_can_change_deployed_addresses_inside_the_batch() {
+    // ledger-cross-owners-batch H6, both signed ContractCall payloads.
+    let encoded = b"04000000e00102000000000000006b01000000663d3c69726f686163317179717171717171717171717171726379366a686e7633746e7966763564616a66707171763268357634686536717164386379776d20c1aa115bfc854b2f617af67a24e1ba882a339076ca982af918eec4ad19c224c7040372756e01006b01000000663d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820330a629488803c68eab9791b0535980144a13839e3502f91ff5521753f991787040372756e0100";
+    let mut wire = [0u8; 230];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    let key = [8u8; 32];
+    let source = [7u8; 32];
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(1000000), gas: 200000 };
+    let whole = Span { start: 0, end: 230 };
+    let mut call = match current_executable(&wire, whole, key, source, 530, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let original = call;
+    let advanced = advance_target(&wire, &mut call);
+    let second = call;
+    let past = advance_target(&wire, &mut call);
+    assert advanced && !past && call == second && call.mixed && call.repetitions == 2;
+    assert original.code != call.code && original.address.start != call.address.start;
+    assert call.authority == key && call.source == source && call.payload_bytes == 530;
+    assert call.gas == 200000 && call.creation_time_ms == original.creation_time_ms;
+    wire[229] = 1;
+    let bad = current_executable(&wire, whole, key, source, 530, payer);
+    let mut cursor = original;
+    let accepted = advance_target(&wire, &mut cursor);
+    assert bad == None && !accepted && cursor == original;
 }
 
 #[test]

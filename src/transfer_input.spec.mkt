@@ -244,6 +244,9 @@ pub struct CurrentCall {
     pub repetitions: usize,
     /// True for Executable::Batch, including a single-item batch.
     pub batched: bool,
+    /// The signature covers argument-free calls to more than one address.
+    /// The execution owner must resolve every selected target separately.
+    pub mixed: bool,
     pub authority: [u8; 32],
     pub source: [u8; 32],
     pub address: Span,
@@ -275,9 +278,12 @@ pub const CONTROLLER_GAS: u64 = 143;
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
 /// ContractCall with no attachments. A nonempty Batch must
-/// contain identical argument-free items or one Boolean argument per item
-/// under a common schema. Each item must name the same deployed address,
-/// code hash and selector. Validate the entire sequence before execution,
+/// contain argument-free calls or one Boolean argument per item under
+/// a common schema. Boolean calls retain one address, code and selector.
+/// For Unit ledger calls, validate every address, image hash and selector
+/// before admission. Bind the live image and grants when opening each
+/// address. See Rust ledger-cross-owners-batch and its reverse order.
+/// Validate the entire sequence before execution,
 /// including any suffix after a guest fault. A Batch carries no review map.
 /// See Iroha contract_typed::batch-argument-write and executor.rs.
 /// The source, billed size, cap and final measurement refer to the
@@ -305,6 +311,12 @@ pub const CONTROLLER_GAS: u64 = 143;
 /// prepare_validated_contract_argument_record, resolve_contract_invocation
 /// and execute_resolved_contract_invocation, account_id_commitment.md §5).
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
+
+/// Advance one item of a mixed Unit batch over the original signed bytes.
+/// Keep the shared payment, external source, item count and creation time.
+/// A malformed item or exhausted cursor leaves the call unchanged.
+pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool
+    ensures !result ==> call == old(call);
 
 /// On the same immutable signed bytes as current_call, select the next
 /// Boolean argument frame in the batch. Keep the fee, total repetitions,
