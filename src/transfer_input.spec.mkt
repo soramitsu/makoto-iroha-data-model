@@ -411,7 +411,7 @@ pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 /// The execution owner authenticates the image, the absence of an authority
 /// record, grants, roles, events and rollback against the opening World.
 /// It also checks the available payer balance and the fee schedule.
-/// TransferGranted is reserved for direct signed grants. A matching
+/// TransferGranted covers signed direct grants and role assignments. A matching
 /// single-source measurement consumes every instruction in the transaction,
 /// charges 96 gas per grant and carries no deployment fields or fault.
 pub fn open_measured_current(
@@ -736,7 +736,9 @@ pub enum Completion {
     /// The transferred balance would be too low for the actual burn.
     /// Discard the queue and State before burning from the opening balance.
     TransferFeeShort,
-    /// One paid transaction of up to seven GrantBox permissions per subject, for one or two subjects.
+    /// One paid transaction. Up to seven direct grants per subject on
+    /// one or two subjects, or up to fourteen role assignments and direct
+    /// grants combined on the first subject.
     TransferGranted,
     Deployed,
     AliasDenied,
