@@ -326,7 +326,7 @@ pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]> {
 }
 
 pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]> {
-    if batch.granted_count == 0 {
+    if batch.granted_count == 0 || batch.grant_definition == [0u8; 16] {
         return None;
     }
     Some(batch.grant_definition)
@@ -382,18 +382,7 @@ fn grant_scope(data: &[u8], owner: Span, id: [u8; 50], asset: Span) -> Option<Gr
     }
 }
 
-fn token_scope(
-    data: &[u8],
-    token: Span,
-    payer: [u8; 32],
-    operation: AssetGrant,
-) -> Option<GrantScope> {
-    let mut permission = reader(&data, token);
-    let name = field(&data, &mut permission);
-    let value = field(&data, &mut permission);
-    if !done(&permission) || name.start >= name.end {
-        return None;
-    }
+fn permission_text(data: &[u8], value: Span) -> Option<Span> {
     // The Permission Json and its contained string each have a length.
     let mut json = reader(&data, value);
     let inner = field(&data, &mut json);
@@ -406,6 +395,68 @@ fn token_scope(
         || data[text.end - 1] != 125 {
         return None;
     }
+    Some(text)
+}
+
+fn definition_grant(data: &[u8], token: Span) -> Option<LedgerScope> {
+    let mut permission = reader(&data, token);
+    let name = field(&data, &mut permission);
+    let value = field(&data, &mut permission);
+    if !done(&permission) {
+        return None;
+    }
+    let mint = b"\x1aCanMintAssetWithDefinition";
+    let burn = b"\x1aCanBurnAssetWithDefinition";
+    let transfer = b"\x1eCanTransferAssetWithDefinition";
+    let operation = if equal(&data, name, &mint) {
+        AssetGrant::Mint
+    } else if equal(&data, name, &burn) {
+        AssetGrant::Burn
+    } else if equal(&data, name, &transfer) {
+        AssetGrant::Transfer
+    } else {
+        return None;
+    };
+    let text = match permission_text(&data, value) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prefix = b"{\"asset_definition\":\"";
+    if text.end - text.start <= prefix.len() + 2
+        || !equal(&data, Span { start: text.start, end: text.start + prefix.len() }, &prefix) {
+        return None;
+    }
+    let asset = Span { start: text.start + prefix.len(), end: text.end - 2 };
+    match asset_literal::definition(&data, asset) {
+        Some(id) => Some(LedgerScope {
+            operation: operation,
+            definition: id,
+            definition_wide: true,
+        }),
+        None => None,
+    }
+}
+
+fn token_scope(
+    data: &[u8],
+    token: Span,
+    payer: [u8; 32],
+    operation: AssetGrant,
+) -> Option<GrantScope> {
+    let mut permission = reader(&data, token);
+    let name = field(&data, &mut permission);
+    let value = field(&data, &mut permission);
+    if !done(&permission) || name.start >= name.end {
+        return None;
+    }
+    let text = match permission_text(&data, value) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let id = match account_commitment::single_id(0, &payer, 0, 32) {
         Some(v) => v,
         None => {
@@ -467,6 +518,25 @@ pub fn transfer_token(
     ledger_token(&data, token, chain, payer, definition, AssetGrant::Transfer)
 }
 
+pub fn ledger_scope(data: &[u8], token: Span, chain: u16, payer: [u8; 32]) -> Option<LedgerScope> {
+    let operation = match token_operation(&data, token) {
+        Some(v) => v,
+        None => {
+            return definition_grant(&data, token);
+        }
+    };
+    let scope = match token_scope(&data, token, payer, operation) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if scope.chain != chain {
+        return None;
+    }
+    Some(LedgerScope { operation: operation, definition: scope.definition, definition_wide: false })
+}
+
 pub fn ledger_token(
     data: &[u8],
     token: Span,
@@ -497,7 +567,14 @@ pub fn transfer_grant(data: &[u8], batch: Batch) -> Option<TransferGrant> {
     if grant.definition == batch.fee_asset { Some(grant) } else { None }
 }
 
-fn one_grant(data: &[u8], items: &mut Batch) -> Option<TransferGrant> {
+#[derive(Copy)]
+struct GrantFields {
+    token: Span,
+    subject: Span,
+    role: bool,
+}
+
+fn next_grant(data: &[u8], items: &mut Batch) -> Option<GrantFields> {
     let item = next_box(&data, &mut items);
     let wrapped = match item {
         Some(v) => v,
@@ -513,13 +590,17 @@ fn one_grant(data: &[u8], items: &mut Batch) -> Option<TransferGrant> {
             return None;
         }
     };
-    let permission = match variant(&data, box, 0) {
+    let direct = variant(&data, box, 0);
+    let value = match direct {
         Some(v) => v,
-        None => {
-            return None;
-        }
+        None => match variant(&data, box, 1) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        },
     };
-    let mut fields = reader(&data, permission);
+    let mut fields = reader(&data, value);
     let token = field(&data, &mut fields);
     let subject = field(&data, &mut fields);
     if !done(&fields) {
@@ -534,13 +615,30 @@ fn one_grant(data: &[u8], items: &mut Batch) -> Option<TransferGrant> {
     if id[0] != 20 {
         return None;
     }
+    Some(GrantFields { token: token, subject: subject, role: direct == None })
+}
+
+fn one_grant(data: &[u8], items: &mut Batch) -> Option<TransferGrant> {
+    let parsed = next_grant(&data, &mut items);
+    match parsed {
+        Some(v) => direct_grant(&data, v, items.authority),
+        None => None,
+    }
+}
+
+fn direct_grant(data: &[u8], item: GrantFields, payer: [u8; 32]) -> Option<TransferGrant> {
+    if item.role {
+        return None;
+    }
+    let token = item.token;
+    let subject = item.subject;
     let operation = match token_operation(&data, token) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let scope = match token_scope(&data, token, items.authority, operation) {
+    let scope = match token_scope(&data, token, payer, operation) {
         Some(v) => v,
         None => {
             return None;
@@ -787,8 +885,8 @@ pub fn second_grant(groups: &GrantGroups) -> Option<CurrentGrant> {
 }
 
 pub fn current_grant_groups(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantGroups> {
-    match current_input(&data, envelope, network) {
-        Some(v) => project_grant_groups(&data, v),
+    match current_grants(&data, envelope, network) {
+        Some(v) => direct_groups(&data, v),
         None => None,
     }
 }
@@ -807,6 +905,155 @@ fn project_grant_groups(data: &[u8], signed: CurrentInput) -> Option<GrantGroups
         }
     };
     grant_groups(&data, batch, source)
+}
+
+pub fn assigned_role(plan: &Delegation, index: usize) -> Option<Span> {
+    if index >= plan.batch.count || index >= plan.ends.len() || !plan.is_role[index] {
+        return None;
+    }
+    Some(Span { start: plan.starts[index], end: plan.ends[index] })
+}
+
+fn unique_role(data: &[u8], plan: &Delegation, index: usize, id: Span) -> bool {
+    let mut role = reader(&data, id);
+    let name = field(&data, &mut role);
+    let mut text = reader(&data, name);
+    let content = field(&data, &mut text);
+    if !done(&role) || !done(&text) || content.start == content.end {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < index
+        decreases index - i
+    {
+        match assigned_role(&plan, i) {
+            Some(prior) => {
+                if same_original(&data, prior, id) {
+                    return false;
+                }
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn direct_groups(data: &[u8], input: GrantInput) -> Option<GrantGroups> {
+    grant_groups(&data, input.batch, input.source)
+}
+
+pub fn delegation(data: &[u8], input: GrantInput) -> Option<Delegation> {
+    let batch = input.batch;
+    if batch.count == 0
+        || batch.count > 14
+        || batch.remaining != batch.count
+        || batch.fee_limit == quantity::zero() {
+        return None;
+    }
+    let mut plan = Delegation {
+        batch: batch,
+        source: input.source,
+        subject: Span { start: 0, end: 0 },
+        is_role: [false; 14],
+        roles: 0,
+        starts: [0usize; 14],
+        ends: [0usize; 14],
+    };
+    let mut items = batch;
+    let mut i = 0usize;
+    while i < batch.count
+        decreases batch.count - i
+    {
+        let parsed = next_grant(&data, &mut items);
+        let item = match parsed {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 0 {
+            plan.subject = item.subject;
+        } else if !same_original(&data, plan.subject, item.subject) {
+            return None;
+        }
+        if item.role {
+            if !unique_role(&data, &plan, i, item.token) {
+                return None;
+            }
+            plan.roles += 1;
+        }
+        plan.is_role[i] = item.role;
+        plan.starts[i] = item.token.start;
+        plan.ends[i] = item.token.end;
+        i += 1;
+    }
+    if plan.roles == 0 { None } else { Some(plan) }
+}
+
+pub fn delegated_assets(data: &[u8], plan: &Delegation) -> Option<TransferGrant> {
+    let batch = plan.batch;
+    let mut direct: Option<GrantSet> = None;
+    let mut i = 0usize;
+    let mut n = 0usize;
+    while i < batch.count
+        decreases batch.count - i
+    {
+        if !plan.is_role[i] {
+            let item = GrantFields {
+                token: Span { start: plan.starts[i], end: plan.ends[i] },
+                subject: plan.subject,
+                role: false,
+            };
+            let grant = match direct_grant(&data, item, batch.authority) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match direct {
+                Some(v) => {
+                    let mut set = v;
+                    let added = append_grant(&mut set, n, grant, batch.fee_asset);
+                    if !added || set.grant.chain != grant.chain {
+                        return None;
+                    }
+                    direct = Some(set);
+                }
+                None => {
+                    direct = Some(initial_grant(grant));
+                }
+            }
+            n += 1;
+        }
+        i += 1;
+    }
+    match direct {
+        Some(v) => resolved_grant(v, batch.fee_asset),
+        None => None,
+    }
+}
+
+pub fn current_grants(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantInput> {
+    let signed = match current_input(&data, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let batch = match projected_batch(&data, signed.body, None, Some(signed.witness)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = match transaction::external_hash(&data, signed.body) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(GrantInput { batch: batch, source: source })
 }
 
 fn current_key(data: &[u8], auth: Span, witness: Span) -> Option<[u8; 32]> {
@@ -1451,13 +1698,22 @@ pub fn open_measured_current(
         Some(v) => v,
     };
     if meter.completion == Completion::TransferGranted {
-        let signed = match current_grant_groups(&data, envelope, network) {
+        let signed = match current_grants(&data, envelope, network) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        return settle_grant_groups(signed, &meter);
+        match direct_groups(&data, signed) {
+            Some(v) => {
+                return settle_grant_groups(v, &meter);
+            }
+            None => {}
+        }
+        return match delegation(&data, signed) {
+            Some(v) => settle_delegation(&data, v, &meter),
+            None => None,
+        };
     }
     if meter.completion == Completion::Deployed || meter.completion == Completion::AliasDenied {
         return settle_deployment_current(&data, envelope, network, &meter);
@@ -1527,7 +1783,7 @@ fn exact_grant_count(grant: &TransferGrant, count: usize) -> bool {
 
 fn settle_grant_groups(groups: GrantGroups, meter: &MeasuredCall) -> Option<Batch> {
     let signed = groups.first;
-    let mut grant = signed.batch;
+    let grant = signed.batch;
     if signed.source != meter.source
         || !grant_measurement(&meter)
         || groups.count != grant.count
@@ -1551,15 +1807,50 @@ fn settle_grant_groups(groups: GrantGroups, meter: &MeasuredCall) -> Option<Batc
             }
         }
     }
+    finish_grants(grant, Some(signed.grant), meter.gas)
+}
+
+fn settle_delegation(data: &[u8], plan: Delegation, meter: &MeasuredCall) -> Option<Batch> {
+    let batch = plan.batch;
+    if !grant_measurement(&meter)
+        || plan.source != meter.source
+        || plan.roles == 0
+        || plan.roles > batch.count
+        || meter.gas != batch.count as u64 * transfer_grant_gas() {
+        return None;
+    }
+    let direct = delegated_assets(&data, &plan);
+    match direct {
+        Some(v) => {
+            if !exact_grant_count(&v, batch.count - plan.roles) {
+                return None;
+            }
+        }
+        None => {
+            if batch.count != plan.roles {
+                return None;
+            }
+        }
+    }
+    finish_grants(batch, direct, meter.gas)
+}
+
+fn finish_grants(batch: Batch, direct: Option<TransferGrant>, gas: u64) -> Option<Batch> {
+    let mut grant = batch;
     grant.granted_count = grant.count;
-    grant.grant_definition = signed.grant.definition;
-    grant.grant_secondary_burn = signed.grant.secondary;
-    grant.grant_additional_transfer = signed.grant.additional;
-    grant.mint_granted = signed.grant.mint;
-    grant.additional_mint_granted = signed.grant.additional_mint;
+    match direct {
+        Some(v) => {
+            grant.grant_definition = v.definition;
+            grant.grant_secondary_burn = v.secondary;
+            grant.grant_additional_transfer = v.additional;
+            grant.mint_granted = v.mint;
+            grant.additional_mint_granted = v.additional_mint;
+        }
+        None => {}
+    }
     grant.remaining = 0;
     grant.cursor.start = grant.cursor.end;
-    grant.contract_gas = meter.gas;
+    grant.contract_gas = gas;
     Some(grant)
 }
 
@@ -5261,4 +5552,83 @@ fn deployment_measurements_require_the_signed_count_and_matching_event_shape() {
         && wrong == None
         && separate == Some(decision_code::APPLIED)
         && denied == None;
+}
+
+// Rust ledger-cross-owners-movement-split H4 assigns two roles.
+// Preserve signed instruction positions without inventing direct tokens.
+#[test]
+fn two_role_grants_charge_once_per_assignment() {
+    let wire = b"00000000b2058a018801400000000000000001d20191012d01b60148013e01350116015601d4014501b0013701b501f401ca0180012401a301ab01430174014501bf01f5015201ad01ce01870119018001ad01230163019001d401820149019101ec01680129013b01390151017701b901a701f201ff01ac01a4017301f901d4014801b2018001d201fc017601ef01e00106ef03250000000020ded5c01b3e01ad4a6a476c6633537ab792c03c7019db30c3a58bbd9dff55d3553a32000000000000000401756c8d3852810b15653ecd93a4f0dfefc90e6417d4b50eaaaa88d9e3e37aa0d2774fc1224ccb394a82ba7bf931407e8c08f103000000000000a502000000009f0202000000000000008a010c0b69726f68612e6772616e747c74000000000000004e52543000000ff2ef6b29cba22cc60985135bec47de004c0000000000000052c886670d698ab20201000000470b0a097072696d6172795f613a32000000000000001400fef5293467830d35d065985de72b6200890f470d00cc61fb1264ecff2d65e4bcc1d839b3f846250de10607c28de8f12b89010c0b69726f68612e6772616e747b73000000000000004e52543000000ff2ef6b29cba22cc60985135bec47de004b000000000000004378db3afdad38350201000000460a09086465626974735f613a32000000000000001400fef5293467830d35d065985de72b6200890f470d00cc61fb1264ecff2d65e4bcc1d839b3f846250de10607c28de8f12b0a010860ea00000000000001004500000000403d0100000000000000340400000000200187015a010d01fb0159019801410167019201b1016e0130018201950137012d0d0703000000a08601040000000001000800000000000000000100010032000000000400000000282000000000000000197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61";
+    let mut data = [0u8; 696];
+    let decoded = hex::decode(&wire, &mut data);
+    assert decoded == None;
+    let body = Span { start: 148, end: 643 };
+    let witness = Span { start: 646, end: 696 };
+    let batch = match projected_batch(&data, body, None, Some(witness)) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let input = GrantInput { batch: batch, source: [3u8; 32] };
+    let direct = direct_groups(&data, input);
+    let plan = match delegation(&data, input) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let first = assigned_role(&plan, 0);
+    let second = assigned_role(&plan, 1);
+    let extra = assigned_role(&plan, 2);
+    assert direct == None
+        && plan.roles == 2
+        && first == Some(Span { start: 340, end: 351 })
+        && second == Some(Span { start: 480, end: 490 })
+        && extra == None;
+    let mut meter = measured_invocation(input.source, 192, no_fault());
+    meter.completion = Completion::TransferGranted;
+    let settled = match settle_delegation(&data, plan, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let granted = granted_asset(&settled);
+    assert settled.remaining == 0 && settled.contract_gas == 192 && granted == None;
+    meter.gas = 96;
+    let short = settle_delegation(&data, plan, &meter);
+    meter.gas = 192;
+    meter.source = [4u8; 32];
+    let other = settle_delegation(&data, plan, &meter);
+    let duplicate = unique_role(&data, &plan, 1, Span { start: 340, end: 351 });
+    assert short == None && other == None && !duplicate;
+}
+
+// Rust ledger-cross-owners-movement-definition H4. A definition token
+// applies independently of the holder, unlike an exact asset permission.
+#[test]
+fn definition_grants_preserve_the_operation_and_require_a_canonical_id() {
+    let token = b"\x1b\x1aCanBurnAssetWithDefinition543{\"asset_definition\":\"4hAC2zJjJ4tYEMd8horLmLxRfxh9\"}";
+    let all = Span { start: 0, end: token.len() };
+    let first = ledger_scope(&token, all, 1, [3u8; 32]);
+    let second = ledger_scope(&token, all, 2, [4u8; 32]);
+    let literal = b"4hAC2zJjJ4tYEMd8horLmLxRfxh9";
+    let id = asset_literal::definition(&literal, Span { start: 0, end: literal.len() });
+    let mut changed = token;
+    changed[token.len() - 3] = 56;
+    let invalid = ledger_scope(&changed, all, 1, [3u8; 32]);
+    let short = ledger_scope(&token, Span { start: 0, end: token.len() - 1 }, 1, [3u8; 32]);
+    assert first == second && invalid == None && short == None;
+    match first {
+        Some(v) => {
+            assert v.definition_wide && v.operation == AssetGrant::Burn && Some(v.definition) == id;
+        }
+        None => {
+            assert false;
+        }
+    }
 }

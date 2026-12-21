@@ -14,7 +14,7 @@ pub struct Batch {
     /// definition. The granted source supplies the account part of its
     /// AssetId, even when another signer pays the fee.
     pub missing_definition: [u8; 16],
-    /// Only set after checking all direct grants from the signed envelope.
+    /// Only set after checking all direct grants and role assignments from the signed envelope.
     granted_count: usize,
     grant_definition: [u8; 16],
     grant_secondary_burn: [u8; 16],
@@ -131,6 +131,7 @@ pub fn secondary_burn(grant: &TransferGrant) -> Option<[u8; 16]>;
 /// The first is always grant.definition. An explicit fee burn stays separate.
 pub fn additional_transfer(grant: &TransferGrant) -> Option<[u8; 16]>;
 
+/// A role-only assignment has no explicit asset definition.
 /// Return the primary definition only after checking the signed grants
 /// and consuming every instruction under the exact measured gas.
 pub fn granted_asset(batch: &Batch) -> Option<[u8; 16]>;
@@ -145,6 +146,19 @@ pub fn granted_additional_transfer(batch: &Batch) -> Option<[u8; 16]>;
 
 /// Position in signed instruction order, independent of set storage order.
 pub fn grant_token_at(grant: &TransferGrant, index: usize) -> Option<Span>;
+
+/// Rust ledger-cross-owners-movement and -definition. Exact mint, burn
+/// and transfer tokens must name the canonical I105 holder on this chain.
+/// Their WithDefinition counterparts carry only the checked definition ID,
+/// apply to all holders, and require definition ownership to delegate.
+#[derive(Copy)]
+pub struct LedgerScope {
+    pub definition_wide: bool,
+    pub operation: AssetGrant,
+    pub definition: [u8; 16],
+}
+
+pub fn ledger_scope(data: &[u8], token: Span, chain: u16, payer: [u8; 32]) -> Option<LedgerScope>;
 
 /// Exact JSON asset and I105 source. Mint identifies the same pair as
 /// account and asset_definition fields. A burn grant encodes the Global
@@ -225,6 +239,43 @@ pub fn second_grant(groups: &GrantGroups) -> Option<CurrentGrant>;
 /// and ledger-cross-targets-denied H3 (6 + 5). The caller authenticates
 /// both deployed subjects and the definition owners against the World.
 pub fn current_grant_groups(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantGroups>;
+
+/// Rust ledger-cross-owners-movement H4 and H5. One protocol subject
+/// receives distinct roles and optionally direct permission tokens, in
+/// signed order. GrantBox 1 carries the bare RoleId and AccountId. Each
+/// role costs one grant unit, regardless of how many permissions it holds.
+/// Only direct grants populate the explicit definition and mint flags.
+/// Authenticate the role contents and delegation rights in the opening World.
+#[derive(Copy)]
+pub struct Delegation {
+    pub batch: Batch,
+    pub source: [u8; 32],
+    pub subject: Span,
+    is_role: [bool; 14],
+    pub roles: usize,
+    starts: [usize; 14],
+    ends: [usize; 14],
+}
+
+/// Return the role original for this signed instruction position, or
+/// None for a direct grant or an out-of-range position.
+pub fn assigned_role(plan: &Delegation, index: usize) -> Option<Span>;
+
+/// Authenticate the native signer and source before choosing a grant path.
+#[derive(Copy)]
+pub struct GrantInput {
+    pub batch: Batch,
+    pub source: [u8; 32],
+}
+
+pub fn current_grants(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<GrantInput>;
+
+/// Project either the original direct groups or the ordered assignments.
+/// Delegations retain every signed span. If roles < batch.count, the
+/// caller must also require delegated_assets to validate all direct tokens.
+pub fn direct_groups(data: &[u8], input: GrantInput) -> Option<GrantGroups>;
+pub fn delegation(data: &[u8], input: GrantInput) -> Option<Delegation>;
+pub fn delegated_assets(data: &[u8], plan: &Delegation) -> Option<TransferGrant>;
 
 /// Rust gas.rs BASE_GRANT, per grant for an already registered signing controller.
 pub fn transfer_grant_gas() -> u64
