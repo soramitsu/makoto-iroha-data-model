@@ -13,7 +13,7 @@
 /// literally as the success value.
 /// Values 2 to 129 are the issuer-policy refusals, ISSUER_REFUSAL_FIRST plus the
 /// index of the unbound subject (at most 128 accounts).
-/// Unused values: 168, 170 to 179, 192 and 195 to 255; 190 is reserved for
+/// Unused values: 168, 170 to 179, 192 and 199 to 255; 190 is reserved for
 /// compatibility with historical captures.
 ///
 /// The certified-receipt classification of selected-asset transfers
@@ -168,6 +168,14 @@ pub const ARTIFACT_REFUSED: u8 = 193;
 /// IF InvariantViolation "code bytes exceed cap: {size} > {cap}" at the first
 /// deployment instruction (max_contract_code_bytes).
 pub const CODE_CAP_EXCEEDED: u8 = 194;
+/// NP "parameterized entrypoint requires an argument record".
+pub const ARGUMENT_MISSING: u8 = 195;
+/// NP "invalid contract argument record: instruction decode error".
+pub const ARGUMENT_DECODE: u8 = 196;
+/// NP "invalid contract argument record: out of gas".
+pub const ARGUMENT_GAS: u8 = 197;
+/// NP "zero-parameter entrypoint must not carry an argument record".
+pub const ARGUMENT_UNEXPECTED: u8 = 198;
 
 /// The issuer-policy refusal of a transfer, mint or burn: ISSUER_REFUSAL_FIRST
 /// plus the index of the first subject account without an issuer binding (NP).
@@ -178,4 +186,4 @@ pub const ISSUER_REFUSAL_FIRST: u8 = 2;
 pub const ISSUER_REFUSAL_LAST: u8 = 129;
 
 /// Every declared code, in ascending order.
-pub fn all() -> [u8; 54];
+pub fn all() -> [u8; 58];

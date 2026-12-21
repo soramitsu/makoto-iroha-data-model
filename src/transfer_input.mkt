@@ -1022,7 +1022,8 @@ fn bind_current_review(data: &[u8], metadata: Span, call: &mut CurrentCall) -> b
 #[derive(Copy)]
 struct CallArguments {
     record: Span,
-    boolean_schema: Span,
+    argument_schema: Span,
+    atom_kinds: u32,
 }
 
 fn current_arguments(data: &[u8], encoded: Span) -> Option<Span> {
@@ -1045,7 +1046,8 @@ fn call_arguments(data: &[u8], encoded: Span) -> Option<CallArguments> {
     if choice.tag == 0 {
         return Some(CallArguments {
             record: Span { start: encoded.end, end: encoded.end },
-            boolean_schema: Span { start: 0, end: 0 },
+            argument_schema: Span { start: 0, end: 0 },
+            atom_kinds: 0,
         });
     }
     let raw = match payload::read_bytes(&data, choice.start, choice.end, Layout::Compact) {
@@ -1078,7 +1080,9 @@ fn call_arguments(data: &[u8], encoded: Span) -> Option<CallArguments> {
         return None;
     }
     let mut remaining = n;
-    let mut boolean_schema = Span { start: 0, end: 0 };
+    // Keep the arity and order as well as the declared schema hash.
+    // The leading one distinguishes leading Boolean atoms from no record.
+    let mut atom_kinds = 1u32;
     while remaining > 0
         decreases remaining
     {
@@ -1086,15 +1090,16 @@ fn call_arguments(data: &[u8], encoded: Span) -> Option<CallArguments> {
         if !scalar_atom(&data, item) {
             return None;
         }
-        if n == 1 && variant(&data, item, 1) != None {
-            boolean_schema = hash;
+        atom_kinds <<= 1;
+        if variant(&data, item, 1) == None {
+            atom_kinds |= 1;
         }
         remaining -= 1;
     }
     if !done(&atoms) {
         return None;
     }
-    Some(CallArguments { record: raw, boolean_schema: boolean_schema })
+    Some(CallArguments { record: raw, argument_schema: hash, atom_kinds: atom_kinds })
 }
 
 // The discriminant belongs to each atom. The selected signed program
@@ -1165,10 +1170,15 @@ fn current_executable(
             return None;
         }
     };
-    let typed = call.arguments.start != call.arguments.end;
-    if typed && call.boolean_schema.start == call.boolean_schema.end {
-        return None;
-    }
+    // A return to an earlier address must keep its image and selector.
+    // A mixed batch prepares the supplied arguments at each invocation.
+    // We may not discover the second address until the last item.
+    let mut starts = [0usize; 16];
+    let mut ends = [0usize; 16];
+    starts[0] = first.start;
+    ends[0] = first.end;
+    let mut targets = 1usize;
+    let mut shared_layout = true;
     call.batched = true;
     call.next_item = sequence.at;
     let mut i = 1usize;
@@ -1179,28 +1189,58 @@ fn current_executable(
         if !sequence.ok {
             return None;
         }
-        if typed {
-            if batch_argument(&data, &call, next) == None {
-                return None;
-            }
-        } else if !same_original(&data, first, next) {
-            let target = match single_call(&data, next, key, source, billed, payer) {
+        if !same_original(&data, first, next) {
+            let fields = match invocation_fields(&data, next) {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            if target.arguments.start != target.arguments.end
-                || same_original(&data, call.address, target.address) {
-                return None;
+            let mut index = 0usize;
+            let mut found = false;
+            while index < targets && !found
+                decreases targets - index
+            {
+                let original = Span { start: starts[index], end: ends[index] };
+                let prior = match invocation_fields(&data, original) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if same_original(&data, fields.address, prior.address) {
+                    if !same_original(&data, fields.hash, prior.hash)
+                        || !same_original(&data, fields.entry, prior.entry) {
+                        return None;
+                    }
+                    let input = match call_arguments(&data, fields.encoded) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if targets == 1 && !same_layout(&data, &call, input) {
+                        shared_layout = false;
+                    }
+                    found = true;
+                }
+                index += 1;
             }
-            call.mixed = true;
+            if !found {
+                if targets >= 16 || single_call(&data, next, key, source, billed, payer) == None {
+                    return None;
+                }
+                starts[targets] = next.start;
+                ends[targets] = next.end;
+                targets += 1;
+            }
         }
         i += 1;
     }
-    if !done(&sequence) {
+    if !done(&sequence) || (targets == 1 && !shared_layout) {
         return None;
     }
+    call.mixed = targets > 1;
     call.repetitions = n;
     call.end = exec.end;
     Some(call)
@@ -1233,14 +1273,12 @@ fn invocation_fields(data: &[u8], exec: Span) -> Option<Invocation> {
     Some(Invocation { address: address, hash: hash, entry: entry, encoded: encoded })
 }
 
-fn batch_argument(data: &[u8], call: &CurrentCall, item: Span) -> Option<Span> {
-    let schema = call.boolean_schema;
-    let fields = match invocation_fields(&data, item) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
+fn same_layout(data: &[u8], call: &CurrentCall, input: CallArguments) -> bool {
+    input.atom_kinds == call.atom_kinds
+        && same_original(&data, call.argument_schema, input.argument_schema)
+}
+
+fn matching_arguments(data: &[u8], call: &CurrentCall, fields: Invocation) -> Option<Span> {
     let entry = fields.entry;
     let selector = match payload::read_string(&data, entry.start, entry.end, Layout::Compact) {
         Some(v) => v,
@@ -1260,7 +1298,10 @@ fn batch_argument(data: &[u8], call: &CurrentCall, item: Span) -> Option<Span> {
             return None;
         }
     };
-    if same_original(&data, schema, input.boolean_schema) { Some(input.record) } else { None }
+    if !same_layout(&data, &call, input) {
+        return None;
+    }
+    Some(input.record)
 }
 
 pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool {
@@ -1286,9 +1327,9 @@ pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool {
             return false;
         }
     };
-    if target.arguments.start != target.arguments.end {
-        return false;
-    }
+    call.arguments = target.arguments;
+    call.argument_schema = target.argument_schema;
+    call.atom_kinds = target.atom_kinds;
     call.address = target.address;
     call.code = target.code;
     call.selector = target.selector;
@@ -1298,8 +1339,10 @@ pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool {
 
 pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool {
     if !call.batched
-        || call.boolean_schema.start == call.boolean_schema.end
-        || call.next_item >= call.end {
+        || call.mixed
+        || call.atom_kinds == 0
+        || call.next_item >= call.end
+        || call.end > data.len() {
         return false;
     }
     let mut remaining = reader(&data, Span { start: call.next_item, end: call.end });
@@ -1307,7 +1350,13 @@ pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool {
     if !remaining.ok {
         return false;
     }
-    let record = match batch_argument(&data, &call, item) {
+    let fields = match invocation_fields(&data, item) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let record = match matching_arguments(&data, &call, fields) {
         Some(v) => v,
         None => {
             return false;
@@ -1378,7 +1427,8 @@ fn single_call(
         code: code,
         selector: selector,
         arguments: input.record,
-        boolean_schema: input.boolean_schema,
+        argument_schema: input.argument_schema,
+        atom_kinds: input.atom_kinds,
         review: Span { start: 0, end: 0 },
         gas: payer.gas,
         fee_asset: payer.id,
@@ -1430,17 +1480,30 @@ pub fn open_measured_current(
 fn settle_signed_call(data: &[u8], first: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let mut selected = first;
     let mut remaining = meter.fault_item;
-    if remaining >= first.repetitions || (remaining != 0 && !first.mixed) {
+    let preparing = argument_refusal(meter.completion);
+    if remaining >= first.repetitions || (remaining != 0 && !first.mixed && !preparing) {
         return None;
     }
     while remaining > 0
         decreases remaining
     {
-        let advanced = advance_target(&data, &mut selected);
+        let advanced = if first.mixed {
+            let moved = advance_target(&data, &mut selected);
+            moved
+        } else {
+            let moved = advance_arguments(&data, &mut selected);
+            moved
+        };
         if !advanced {
             return None;
         }
         remaining -= 1;
+    }
+    if preparing {
+        let missing = selected.arguments.start == selected.arguments.end;
+        if missing != (meter.completion == Completion::ArgumentMissing) {
+            return None;
+        }
     }
     settle_current(selected, &meter)
 }
@@ -1615,10 +1678,17 @@ fn settle_deployment_current(
 }
 
 pub fn invocation_completion(completion: Completion) -> bool {
-    completion == Completion::Invocation || transfer_refusal(completion) != None
+    completion == Completion::Invocation || invocation_refusal(completion) != None
 }
 
-fn transfer_refusal(completion: Completion) -> Option<u8> {
+fn argument_refusal(completion: Completion) -> bool {
+    completion == Completion::ArgumentMissing
+        || completion == Completion::ArgumentDecode
+        || completion == Completion::ArgumentGas
+        || completion == Completion::ArgumentUnexpected
+}
+
+fn invocation_refusal(completion: Completion) -> Option<u8> {
     if completion == Completion::TransferDenied {
         Some(decision_code::TRANSFER_FOREIGN)
     } else if completion == Completion::MintDenied {
@@ -1631,6 +1701,14 @@ fn transfer_refusal(completion: Completion) -> Option<u8> {
         Some(decision_code::OVERDRAWN)
     } else if completion == Completion::TransferFeeShort {
         Some(decision_code::FEE_CUSTODY_SHORT)
+    } else if completion == Completion::ArgumentMissing {
+        Some(decision_code::ARGUMENT_MISSING)
+    } else if completion == Completion::ArgumentDecode {
+        Some(decision_code::ARGUMENT_DECODE)
+    } else if completion == Completion::ArgumentGas {
+        Some(decision_code::ARGUMENT_GAS)
+    } else if completion == Completion::ArgumentUnexpected {
+        Some(decision_code::ARGUMENT_UNEXPECTED)
     } else {
         None
     }
@@ -1646,7 +1724,7 @@ fn valid_missing(completion: Completion, definition: [u8; 16]) -> bool {
 
 fn settle_current(call: CurrentCall, meter: &MeasuredCall) -> Option<Batch> {
     let fault = meter.fault;
-    let refusal = transfer_refusal(meter.completion);
+    let refusal = invocation_refusal(meter.completion);
     let denied = refusal != None;
     if !valid_missing(meter.completion, meter.missing_definition)
         || (meter.completion != Completion::Invocation && !denied)
@@ -2342,6 +2420,332 @@ fn one_signature_can_change_deployed_addresses_inside_the_batch() {
     let mut cursor = original;
     let accepted = advance_target(&wire, &mut cursor);
     assert bad == None && !accepted && cursor == original;
+}
+
+// Exact signed executable of Rust ledger-cross-owners-typed, H6. A
+// takes (true, -2) and B takes (2^128, true) under distinct schemas.
+fn typed_batch_wire() -> [u8; 647] {
+    let encoded = b"0400000081050200000000000000b20201000000ac023d3c69726f686163317179717171717171717171717171726379366a686e7633746e7966763564616a66707171763268357634686536717164386379776d20c306f73af7ae83e085cf8db9808469e9c00975e51288eb0fa9ce80f05a236e31040372756ec60101c301bb000000000000004e525430000087eabd05a0dae4719e421ca815f344490093000000000000007c9c5df20cd23b6b0220f2efa2157390c58d7f652e768b10160abe3f74742a69a44e747a7a59658bc9277102000000000000000601000000010161020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000005da047ba72484ac40001000000fe9fa9718c97df99b2eb5ae687c34554b4be7dbdc3499e6ae7d0044f8d5d1660e3c30201000000bd023d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820c329c5de93e46d9ec1acf08e700426c81eb654d203e2ae5301f86ea4bf29ff5b040372756ed70101d401cc000000000000004e525430000087eabd05a0dae4719e421ca815f3444900a400000000000000be1b7fa827618da402209e098e98cad86b8579f63ce734269cad399d77ac5122422a528e9b512be42e5b8101020000000000000071020000006c64000000000000000011010000003d4e525430000007c039457363b9e1d36bbd31d93dec4a0015000000000000006859d8a37821920800110000000000000000000000000000000000000001be484d7334274ef1b29a8f5a565cfc4a1e515b2941bcd91b15057cbbe76febf706010000000101";
+    let mut wire = [0u8; 647];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    wire
+}
+
+fn typed_batch(wire: &[u8], end: usize) -> Option<CurrentCall> {
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    current_executable(&wire, Span { start: 0, end: end }, [8u8; 32], [7u8; 32], 948, payer)
+}
+
+#[test]
+fn one_signature_selects_each_typed_record_and_rejects_a_malformed_tail() {
+    let mut wire = typed_batch_wire();
+    let mut call = match typed_batch(&wire, 647) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let first = call;
+    let wrong = advance_arguments(&wire, &mut call);
+    assert !wrong && call == first && call.mixed && call.repetitions == 2;
+    assert first.arguments == Span { start: 135, end: 322 } && first.atom_kinds == 5;
+    let moved = advance_target(&wire, &mut call);
+    let last = call;
+    let past = advance_target(&wire, &mut call);
+    assert moved && !past && call == last && call.code != first.code;
+    assert call.arguments == Span { start: 443, end: 647 } && call.atom_kinds == 6;
+    assert call.authority == first.authority
+        && call.source == first.source
+        && call.gas == 200000
+        && call.payload_bytes == 948;
+    let paid = measured_invocation(call.source, 4907, no_fault());
+    let accepted = settle_signed_call(&wire, first, &paid);
+    assert accepted != None;
+    // A valid outer CRC must not hide a malformed final Boolean.
+    wire[646] = 2;
+    let crc = refresh_frame_crc(&mut wire, 483, 647);
+    let refused = typed_batch(&wire, 647);
+    call = first;
+    let advanced = advance_target(&wire, &mut call);
+    assert crc && refused == None && !advanced && call == first;
+}
+
+#[test]
+fn missing_first_argument_is_a_paid_rejection_with_zero_work() {
+    // Rust H6 missing-first. A has no argument record, B still has its own.
+    let encoded = b"04000000b90302000000000000006b01000000663d3c69726f686163317179717171717171717171717171726379366a686e7633746e7966763564616a66707171763268357634686536717164386379776d20c306f73af7ae83e085cf8db9808469e9c00975e51288eb0fa9ce80f05a236e31040372756e0100c30201000000bd023d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820c329c5de93e46d9ec1acf08e700426c81eb654d203e2ae5301f86ea4bf29ff5b040372756ed70101d401cc000000000000004e525430000087eabd05a0dae4719e421ca815f3444900a400000000000000be1b7fa827618da402209e098e98cad86b8579f63ce734269cad399d77ac5122422a528e9b512be42e5b8101020000000000000071020000006c64000000000000000011010000003d4e525430000007c039457363b9e1d36bbd31d93dec4a0015000000000000006859d8a37821920800110000000000000000000000000000000000000001be484d7334274ef1b29a8f5a565cfc4a1e515b2941bcd91b15057cbbe76febf706010000000101";
+    let mut wire = [0u8; 447];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    let full = Span { start: 0, end: 447 };
+    let call = match current_executable(&wire, full, [8u8; 32], [7u8; 32], 748, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut meter = measured_invocation(call.source, 0, no_fault());
+    meter.completion = Completion::ArgumentMissing;
+    let paid = match settle_signed_call(&wire, call, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let verdict = settled_verdict(paid);
+    assert verdict == Some(195) && paid.contract_gas == 0 && paid.payload_bytes == 748;
+    meter.gas = 1;
+    let excess = settle_signed_call(&wire, call, &meter);
+    meter.controller = true;
+    meter.gas = CONTROLLER_GAS;
+    let first_use = settle_signed_call(&wire, call, &meter);
+    meter.completion = Completion::ArgumentDecode;
+    let absent = settle_signed_call(&wire, call, &meter);
+    meter.completion = Completion::ArgumentUnexpected;
+    let unexpected = settle_signed_call(&wire, call, &meter);
+    assert excess == None && first_use != None && absent == None && unexpected == None;
+}
+
+#[test]
+fn a_record_on_a_zero_parameter_entrypoint_is_a_distinct_refusal() {
+    let wire = typed_batch_wire();
+    let call = match typed_batch(&wire, 647) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut meter = measured_invocation(call.source, 0, no_fault());
+    meter.completion = Completion::ArgumentUnexpected;
+    let paid = match settle_signed_call(&wire, call, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let verdict = settled_verdict(paid);
+    let expected = [198u8];
+    let matches = payments_match(&meter, &expected, 1);
+    assert matches && verdict == Some(198) && paid.contract_gas == 0;
+}
+
+#[test]
+fn refusing_a_second_record_keeps_the_first_cost_and_the_signed_item_index() {
+    // Rust H6 wrong-atom-second and short-second both retain A's 2535 gas.
+    let encoded = b"0400000093040200000000000000b20201000000ac023d3c69726f686163317179717171717171717171717171726379366a686e7633746e7966763564616a66707171763268357634686536717164386379776d20c306f73af7ae83e085cf8db9808469e9c00975e51288eb0fa9ce80f05a236e31040372756ec60101c301bb000000000000004e525430000087eabd05a0dae4719e421ca815f344490093000000000000007c9c5df20cd23b6b0220f2efa2157390c58d7f652e768b10160abe3f74742a69a44e747a7a59658bc9277102000000000000000601000000010161020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000005da047ba72484ac40001000000fe9fa9718c97df99b2eb5ae687c34554b4be7dbdc3499e6ae7d0044f8d5d1660e3d50101000000cf013d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820c329c5de93e46d9ec1acf08e700426c81eb654d203e2ae5301f86ea4bf29ff5b040372756e6a016860000000000000004e525430000087eabd05a0dae4719e421ca815f34449003800000000000000e713f82cb80efdf402209e098e98cad86b8579f63ce734269cad399d77ac5122422a528e9b512be42e5b1602000000000000000601000000010106010000000101";
+    let mut wire = [0u8; 537];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    let full = Span { start: 0, end: 537 };
+    let call = match current_executable(&wire, full, [8u8; 32], [7u8; 32], 838, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut meter = measured_invocation(call.source, 2535, no_fault());
+    meter.completion = Completion::ArgumentDecode;
+    let wrong_item = settle_signed_call(&wire, call, &meter);
+    meter.fault_item = 1;
+    let paid = match settle_signed_call(&wire, call, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let verdict = settled_verdict(paid);
+    assert wrong_item == None && verdict == Some(196) && paid.contract_gas == 2535;
+    let mut head = measured_invocation([2u8; 32], 0, no_fault());
+    head.completion = Completion::ArgumentMissing;
+    let kept = append_payment(&mut head, &meter);
+    let selected = payment_at(&head, 1);
+    let expected = [195u8, 196];
+    let matches = payments_match(&head, &expected, 2);
+    head.additional.fault_items[0] = 0;
+    let stale = payments_match(&head, &expected, 2);
+    assert kept && selected == Some(meter) && matches && !stale;
+    meter.completion = Completion::ArgumentMissing;
+    let present = settle_signed_call(&wire, call, &meter);
+    let valid = typed_batch_wire();
+    let mut short = match typed_batch(&valid, 647) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    short.gas = 3101;
+    meter.completion = Completion::ArgumentGas;
+    let limited = match settle_signed_call(&valid, short, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let out = settled_verdict(limited);
+    assert present == None && out == Some(197) && limited.contract_gas == 2535;
+    meter.fault_item = 2;
+    let beyond = settle_signed_call(&valid, short, &meter);
+    meter.fault_item = 1;
+    meter.fault.kind = Trap::OutOfGas;
+    let trapped = settle_signed_call(&valid, short, &meter);
+    meter.fault = no_fault();
+    meter.gas = 0;
+    let lost = settle_signed_call(&valid, short, &meter);
+    assert beyond == None && trapped == None && lost == None;
+}
+
+#[test]
+fn a_late_unexpected_record_is_prepared_after_the_previous_invocations() {
+    // Rust ledger-cross-owners-optional-late: B(), A(true,-2), B(true,-2).
+    // The signed record on the last B is canonical, but B takes no arguments.
+    let encoded = b"04000000dc0503000000000000006b01000000663d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820330a629488803c68eab9791b0535980144a13839e3502f91ff5521753f991787040372756e0100b20201000000ac023d3c69726f686163317179717171717171717171717171726379366a686e7633746e7966763564616a66707171763268357634686536717164386379776d20c306f73af7ae83e085cf8db9808469e9c00975e51288eb0fa9ce80f05a236e31040372756ec60101c301bb000000000000004e525430000087eabd05a0dae4719e421ca815f344490093000000000000007c9c5df20cd23b6b0220f2efa2157390c58d7f652e768b10160abe3f74742a69a44e747a7a59658bc9277102000000000000000601000000010161020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000005da047ba72484ac40001000000fe9fa9718c97df99b2eb5ae687c34554b4be7dbdc3499e6ae7d0044f8d5d1660e3b20201000000ac023d3c69726f68616331717971717171717171717171717139787377666767663237366b743268376c6335656e3833736e686738306c3766736d723573393820330a629488803c68eab9791b0535980144a13839e3502f91ff5521753f991787040372756ec60101c301bb000000000000004e525430000087eabd05a0dae4719e421ca815f344490093000000000000007c9c5df20cd23b6b0220f2efa2157390c58d7f652e768b10160abe3f74742a69a44e747a7a59658bc9277102000000000000000601000000010161020000005c54000000000000000011010000002d4e525430000007c039457363b9e1d36bbd31d93dec4a0005000000000000005da047ba72484ac40001000000fe9fa9718c97df99b2eb5ae687c34554b4be7dbdc3499e6ae7d0044f8d5d1660e3";
+    let mut wire = [0u8; 738];
+    let decoded = hex::decode(&encoded, &mut wire);
+    assert decoded == None;
+    let payer = Limit { id: [9u8; 16], max: quantity::from_u64(100000), gas: 200000 };
+    let full = Span { start: 0, end: 738 };
+    let mut call = match current_executable(&wire, full, [8u8; 32], [7u8; 32], 1039, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let first = call;
+    let second = advance_target(&wire, &mut call);
+    let last = advance_target(&wire, &mut call);
+    assert first.mixed && first.atom_kinds == 0 && second && last;
+    assert first.code == call.code && call.atom_kinds == 5;
+    assert call.arguments == Span { start: 551, end: 738 };
+    let mut meter = measured_invocation(first.source, 3868, no_fault());
+    meter.completion = Completion::ArgumentUnexpected;
+    meter.fault_item = 2;
+    let paid = match settle_signed_call(&wire, first, &meter) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let verdict = settled_verdict(paid);
+    assert verdict == Some(198) && paid.contract_gas == 3868;
+    // A later address can also make an earlier repeated pair mixed.
+    let mut i = 0usize;
+    while i < 308
+        decreases 308 - i
+    {
+        let saved = wire[122 + i];
+        wire[122 + i] = wire[430 + i];
+        wire[430 + i] = saved;
+        i += 1;
+    }
+    let reordered = current_executable(&wire, full, [8u8; 32], [7u8; 32], 1039, payer);
+    assert reordered != None;
+    // The repeated B must still carry its original image and selector.
+    let edits = [193usize, 227, 429];
+    i = 0;
+    while i < edits.len()
+        decreases edits.len() - i
+    {
+        wire[edits[i]] ^= 1;
+        let bad = current_executable(&wire, full, [8u8; 32], [7u8; 32], 1039, payer);
+        assert bad == None;
+        wire[edits[i]] ^= 1;
+        i += 1;
+    }
+}
+
+#[test]
+fn a_single_target_keeps_its_schema_and_declared_atom_order() {
+    let mut wire = typed_batch_wire();
+    // Give B's original frame to A's signed address, image and selector.
+    let mut i = 0usize;
+    while i < 100
+        decreases 100 - i
+    {
+        wire[330 + i] = wire[22 + i];
+        i += 1;
+    }
+    let different = typed_batch(&wire, 647);
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        wire[484 + i] = wire[176 + i];
+        i += 1;
+    }
+    let fixed = refresh_frame_crc(&mut wire, 483, 647);
+    let reversed = typed_batch(&wire, 647);
+    assert different == None && fixed && reversed == None;
+    // Restoring A's atom order produces its exact Rust -changed record,
+    // retaining the wider Int. The single-target cursor can select it.
+    i = 114;
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        wire[533 + i] = wire[526 + i];
+    }
+    while i < 7
+        decreases 7 - i
+    {
+        wire[526 + i] = wire[217 + i];
+        i += 1;
+    }
+    let refreshed = refresh_frame_crc(&mut wire, 483, 647);
+    let mut call = match typed_batch(&wire, 647) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let advanced = advance_arguments(&wire, &mut call);
+    assert refreshed && !call.mixed && advanced && call.arguments == Span { start: 443, end: 647 };
+}
+
+#[test]
+fn a_unit_target_does_not_inherit_a_previous_record() {
+    let mut wire = typed_batch_wire();
+    // Replace B's optional argument with None and shorten the surrounding
+    // Compact fields. The execution owner must still prove B accepts Unit.
+    wire[4] = 168;
+    wire[5] = 3;
+    wire[322] = 107;
+    wire[323] = 1;
+    wire[324] = 0;
+    wire[327] = 102;
+    let mut i = 0usize;
+    while i < 100
+        decreases 100 - i
+    {
+        wire[328 + i] = wire[330 + i];
+        i += 1;
+    }
+    wire[428] = 1;
+    wire[429] = 0;
+    let mut call = match typed_batch(&wire, 430) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let advanced = advance_target(&wire, &mut call);
+    assert advanced && call.mixed && call.arguments == Span { start: 430, end: 430 };
+    assert call.atom_kinds == 0 && call.argument_schema.start == call.argument_schema.end;
 }
 
 #[test]
@@ -3213,7 +3617,7 @@ pub fn measured_verdict(batch: Batch) -> Option<u8> {
         if batch.count != 0 || batch.fault != no_fault() || batch.refused != no_refusal() {
             return None;
         }
-        return transfer_refusal(batch.transfer_completion);
+        return invocation_refusal(batch.transfer_completion);
     }
     if batch.count == 0 {
         return invocation_verdict(batch.fault);
@@ -3388,7 +3792,7 @@ pub fn payment_at(head: &MeasuredCall, index: usize) -> Option<MeasuredCall> {
         row.missing_definition[k] = head.additional.missing[16 * i + k];
         k += 1;
     }
-    if invocation_payment(&row) { Some(row) } else { None }
+    if invocation_payment(&row) && payment_count(&row) == 1 { Some(row) } else { None }
 }
 
 pub fn append_payment(head: &mut MeasuredCall, next: &MeasuredCall) -> bool {
@@ -3458,7 +3862,7 @@ pub fn payments_match(head: &MeasuredCall, outcomes: &[u8], count: usize) -> boo
         let expected = if row.completion == Completion::Invocation {
             invocation_verdict(row.fault)
         } else {
-            transfer_refusal(row.completion)
+            invocation_refusal(row.completion)
         };
         if expected != Some(outcomes[i]) {
             return false;
@@ -3509,9 +3913,18 @@ fn current_block_preserves_the_middle_paid_failure_and_its_position() {
 }
 
 pub fn payment_count(head: &MeasuredCall) -> usize {
+    if argument_refusal(head.completion) {
+        let controller = if head.controller { CONTROLLER_GAS } else { 0u64 };
+        if head.fault != no_fault()
+            || (head.fault_item == 0 && head.gas != controller)
+            || (head.fault_item != 0 && head.gas <= controller) {
+            return 0;
+        }
+    } else if head.fault_item != 0
+        && (head.completion != Completion::Invocation || head.fault.kind == Trap::Clear) {
+        return 0;
+    }
     if head.additional.used > 127
-        || (head.fault_item != 0
-            && (head.completion != Completion::Invocation || head.fault.kind == Trap::Clear))
         || (head.controller
             && (!invocation_completion(head.completion) || head.gas < CONTROLLER_GAS))
         || !valid_missing(head.completion, head.missing_definition) {
@@ -4742,9 +5155,8 @@ fn the_second_commit_can_reuse_the_original_registration_only() {
         && second.alias == Span { start: 3851, end: 3876 };
 }
 
-// Refresh the inner frame so the reader must inspect the actual
-// instruction, even when its caller asks only for the first instance.
-fn rewrite_commit(data: &mut [u8], at: usize, end: usize) -> bool {
+// Refresh the frame so malformed-input tests reach the inner decoder.
+fn refresh_frame_crc(data: &mut [u8], at: usize, end: usize) -> bool {
     let crc = match frame::extend_crc_range(0, &data, at, end) {
         Some(v) => v,
         None => {
@@ -4766,7 +5178,7 @@ fn a_repeated_commit_nonce_invalidates_even_the_first_projection() {
         }
     };
     data[6965] = 0;
-    let fixed = rewrite_commit(&mut data, 6964, 7098);
+    let fixed = refresh_frame_crc(&mut data, 6964, 7098);
     let repeated = deployment_at(&data, batch, 0);
     assert fixed && repeated == None;
 }
@@ -4782,7 +5194,7 @@ fn a_shared_commit_cannot_substitute_an_unregistered_digest() {
         }
     };
     data[3818] = data[3818] ^ 1;
-    let fixed = rewrite_commit(&mut data, 3746, 3880);
+    let fixed = refresh_frame_crc(&mut data, 3746, 3880);
     let crossed = deployment_at(&data, batch, 0);
     assert fixed && crossed == None;
 }

@@ -1,4 +1,4 @@
-pub fn all() -> [u8; 54] {
+pub fn all() -> [u8; 58] {
     [
         OVERDRAWN,
         APPLIED,
@@ -54,6 +54,10 @@ pub fn all() -> [u8; 54] {
         ROLE_PERMISSION_LIMIT,
         ARTIFACT_REFUSED,
         CODE_CAP_EXCEEDED,
+        ARGUMENT_MISSING,
+        ARGUMENT_DECODE,
+        ARGUMENT_GAS,
+        ARGUMENT_UNEXPECTED,
     ]
 }
 

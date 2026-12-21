@@ -244,7 +244,7 @@ pub struct CurrentCall {
     pub repetitions: usize,
     /// True for Executable::Batch, including a single-item batch.
     pub batched: bool,
-    /// The signature covers argument-free calls to more than one address.
+    /// The signature covers calls to more than one address.
     /// The execution owner must resolve every selected target separately.
     pub mixed: bool,
     pub authority: [u8; 32],
@@ -256,7 +256,8 @@ pub struct CurrentCall {
     /// EntrypointArgumentRecordV1 frame, without option or vector lengths.
     /// A batch initially selects its first item.
     pub arguments: Span,
-    boolean_schema: Span,
+    argument_schema: Span,
+    atom_kinds: u32,
     next_item: usize,
     /// Optional signed review map. The execution owner verifies all four
     /// identities against the selected callable and its original argument.
@@ -278,11 +279,15 @@ pub const CONTROLLER_GAS: u64 = 143;
 
 /// Authenticate the four-field Ed25519 envelope and the exact deployed
 /// ContractCall with no attachments. A nonempty Batch must
-/// contain argument-free calls or one Boolean argument per item under
-/// a common schema. Boolean calls retain one address, code and selector.
-/// For Unit ledger calls, validate every address, image hash and selector
-/// before admission. Bind the live image and grants when opening each
-/// address. See Rust ledger-cross-owners-batch and its reverse order.
+/// contain direct calls to at most sixteen distinct addresses. Each
+/// address fixes its own code and selector. Single-target batches share
+/// record presence, schema hash, arity and ordered Boolean and Int kinds.
+/// In a mixed batch check each signed record independently, even on a
+/// return to an earlier address. Bind the live schema, image and grants
+/// when opening each invocation. A canonical but unexpected record on
+/// the last B of B/A/B must reach preparation after the first B and A
+/// have consumed gas. See Rust ledger-cross-owners-optional-late,
+/// ledger-cross-owners-typed-reverse and batch-argument-write.
 /// Validate the entire sequence before execution,
 /// including any suffix after a guest fault. A Batch carries no review map.
 /// See Iroha contract_typed::batch-argument-write and executor.rs.
@@ -312,16 +317,19 @@ pub const CONTROLLER_GAS: u64 = 143;
 /// and execute_resolved_contract_invocation, account_id_commitment.md §5).
 pub fn current_call(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<CurrentCall>;
 
-/// Advance one item of a mixed Unit batch over the original signed bytes.
+/// Advance one item of a mixed batch over the original signed bytes.
+/// Select its own address, image, selector and complete argument frame.
+/// A Unit item selects an empty span even after a typed item.
 /// Keep the shared payment, external source, item count and creation time.
 /// A malformed item or exhausted cursor leaves the call unchanged.
 pub fn advance_target(data: &[u8], call: &mut CurrentCall) -> bool
     ensures !result ==> call == old(call);
 
 /// On the same immutable signed bytes as current_call, select the next
-/// Boolean argument frame in the batch. Keep the fee, total repetitions,
-/// source and target fixed. A direct call, argument-free batch, exhausted
-/// cursor or malformed item returns false without advancing. Each selected
+/// typed argument frame in a single-target batch. Keep the fee, total
+/// repetitions, source and target fixed. Direct calls, argument-free
+/// or mixed batches, exhausted cursors and malformed items return false
+/// without advancing. Each selected
 /// frame needs its own schema check, preparation and gas charge.
 pub fn advance_arguments(data: &[u8], call: &mut CurrentCall) -> bool;
 
@@ -451,6 +459,10 @@ pub fn measured_verdict(batch: Batch) -> Option<u8>
             || v == decision_code::CALL_OUT_OF_GAS
             || v == decision_code::TRANSFER_FOREIGN
             || v == decision_code::TRANSFER_SOURCE_MISSING
+            || v == decision_code::ARGUMENT_MISSING
+            || v == decision_code::ARGUMENT_DECODE
+            || v == decision_code::ARGUMENT_GAS
+            || v == decision_code::ARGUMENT_UNEXPECTED
             || v == decision_code::MINT_DENIED
             || v == decision_code::BURN_DENIED
             || v == decision_code::OVERDRAWN
@@ -527,7 +539,8 @@ pub struct MeasuredCall {
     pub completion: Completion,
     /// Nonzero only for a queued transfer from an absent holding.
     pub missing_definition: [u8; 16],
-    /// Zero-based invocation that trapped in a mixed Unit batch.
+    /// Zero-based invocation that failed argument preparation or
+    /// trapped in a mixed batch.
     /// Rust ledger-cross-owners-batch-gas names B's image at byte 128,
     /// even though A was invoked first. Reopen the exact signed item
     /// before authenticating that hash. Zero for all other measurements.
@@ -677,8 +690,20 @@ pub enum Completion {
     Deployed,
     AliasDenied,
     ArtifactRefused,
+    /// Rust prepare_validated_contract_argument_record. These are
+    /// Baseline validation refusals with no VM fault. The execution
+    /// owner checks the signed item against the deployed ABI. Missing
+    /// requires no record. The other refusals require a present record.
+    /// The receipt retains only gas spent before this invocation, plus
+    /// any first controller insertion. In ledger-cross-owners-typed,
+    /// missing-first consumes zero, whereas wrong-schema-second,
+    /// wrong-atom-second and short-second retain 2535.
+    ArgumentMissing,
+    ArgumentDecode,
+    ArgumentGas,
+    ArgumentUnexpected,
 }
 
 /// Whether the completion belongs to a protected invocation, including
-/// the paid rejections discovered while applying its queued instructions.
+/// paid argument refusals and rejections from its queued instructions.
 pub fn invocation_completion(completion: Completion) -> bool;
