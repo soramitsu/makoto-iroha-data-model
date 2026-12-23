@@ -8,13 +8,94 @@ pub struct Reader {
     pub ok: bool,
 }
 
-pub fn reader(data: &[u8], span: Span) -> Reader;
-pub fn field(data: &[u8], r: &mut Reader) -> Span;
-pub fn done(r: &Reader) -> bool;
-pub fn word(data: &[u8], span: Span, width: usize) -> Option<u64>;
-pub fn count(data: &[u8], r: &mut Reader) -> usize;
-pub fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span>;
-pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span>;
+pub fn reader(data: &[u8], span: Span) -> Reader
+    ensures result.at == span.start && result.end == span.end
+    ensures result.ok == (span.start <= span.end && span.end <= data.len());
+pub fn field(data: &[u8], r: &mut Reader) -> Span
+    ensures r.end == old(r).end
+    ensures result.start <= result.end <= data.len()
+    ensures r.ok
+        ==> old(r).ok
+            && old(r).at < result.start
+            && result.end == r.at
+            && r.at <= r.end <= data.len()
+    ensures !r.ok ==> r.at == old(r).at && result == (Span { start: 0, end: 0 })
+    ensures r.ok && result.end - result.start < 128 ==>
+        old(r).at < data.len() && result.start == old(r).at + 1
+            && data[old(r).at] == result.end - result.start;
+pub fn done(r: &Reader) -> bool
+    ensures result == (r.ok && r.at == r.end);
+pub fn word(data: &[u8], span: Span, width: usize) -> Option<u64>
+    ensures width == 1 && span.start + 1 == span.end && span.end <= data.len()
+        ==> result == Some(data[span.start] as u64)
+    ensures match result {
+        Some(v) => span.start + width == span.end && span.end <= data.len(),
+        None => true,
+    };
+pub fn count(data: &[u8], r: &mut Reader) -> usize
+    ensures r.end == old(r).end
+    ensures r.ok ==> old(r).ok && old(r).at <= r.at <= r.end <= data.len() && result <= r.end - r.at
+    ensures !r.ok ==> result == 0 && r.at == old(r).at;
+pub fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start < v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    };
+pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span>
+    ensures result != None ==> frame::carries_checksum(data, span.start as int, span.end as int)
+    ensures match result {
+        Some(v) => span.start + 40 == v.start
+            && v.start <= v.end
+            && v.end == span.end
+            && span.end <= data.len()
+            && data[span.start] == 78,
+        None => true,
+    };
 
 /// Inspect the V1 version and verify the entire declared compact SignedBlock frame.
-pub fn signed_block(data: &[u8], used: usize) -> Option<Span>;
+#[contract_model("sha256:dabfda5b96a6ba35cd977811852230a81168936bb7ab7674b309fcba93687ea5")]
+pub fn signed_block(data: &[u8], used: usize) -> Option<Span>
+    ensures match result {
+        Some(v) => v.start == 41
+            && v.start <= v.end
+            && v.end == used
+            && used <= data.len()
+            && data[0] == 1,
+        None => true,
+    };
+
+example reader([1, 9], Span { start: 0, end: 2 }) == Reader { at: 0, end: 2, ok: true };
+example reader([1, 9], Span { start: 0, end: 2 }) != Reader { at: 0, end: 2, ok: false };
+
+example done(Reader { at: 2, end: 2, ok: true }) == true;
+example done(Reader { at: 2, end: 2, ok: true }) != false;
+
+example field(
+    [3, 9],
+    Reader { at: 0, end: 2, ok: true } => Reader { at: 0, end: 2, ok: false },
+) == Span { start: 0, end: 0 };
+example field(
+    [3, 9],
+    Reader { at: 0, end: 2, ok: true } => Reader { at: 0, end: 2, ok: false },
+) != Span { start: 1, end: 2 };
+
+example count(
+    [1, 0],
+    Reader { at: 0, end: 2, ok: true } => Reader { at: 0, end: 2, ok: false },
+) == 0;
+example count(
+    [1, 0],
+    Reader { at: 0, end: 2, ok: true } => Reader { at: 0, end: 2, ok: false },
+) != 1;
+
+example word([9], Span { start: 0, end: 2 }, 2) == None;
+example word([9], Span { start: 0, end: 2 }, 2) != Some(9);
+
+example variant([0, 0, 0, 0], Span { start: 0, end: 4 }, 0) == None;
+example variant([0, 0, 0, 0], Span { start: 0, end: 4 }, 0) != Some(Span { start: 0, end: 0 });
+
+example compact_frame([1, 2], Span { start: 0, end: 2 }, []) == None;
+example compact_frame([1, 2], Span { start: 0, end: 2 }, []) != Some(Span { start: 0, end: 2 });
+
+example signed_block([1, 2], 2) == None;
+example signed_block([1, 2], 2) != Some(Span { start: 1, end: 2 });

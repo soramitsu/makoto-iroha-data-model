@@ -33,8 +33,63 @@ pub struct Entries {
     failed: bool,
 }
 
-pub fn start(deployment: Deployment) -> Entries;
-pub fn push(entries: &mut Entries, byte: u8) -> bool;
+#[contract_model("sha256:23e331a5dc1e7c4845fc7680d5d9a2ddecdd05ebde6b8722b73569a2fa65ad2f")]
+pub fn start(deployment: Deployment) -> Entries
+    ensures result.deployment == deployment && !result.failed && result.part == Part::Count
+        && result.tree == iroha_merkle::empty_frontier() && result.count == 0 && result.used == 0 && result.left == 0 && result.span == 0;
+#[contract_model("sha256:a726782b0373a4a8d7d89fae5cd4b71af0fd237a9f7de5245306abd56d15e5e4")]
+pub fn push(entries: &mut Entries, byte: u8) -> bool
+    ensures !old(entries).failed && old(entries).part == Part::Count && old(entries).used < 8 ==>
+        result && entries.tree == old(entries).tree
+            && (byte == 0 ==> entries.count == old(entries).count)
+            && (if old(entries).used == 7 { entries.part == Part::ItemLength && entries.used == 0 }
+                else { entries.part == Part::Count && entries.used == old(entries).used + 1 })
+    ensures old(entries).part == Part::ItemLength && old(entries).count == 0 && byte < 128 ==> !result
+    ensures result == !entries.failed
+    ensures old(entries).failed ==> entries == old(entries);
 
 /// Require exact exhaustion and equality to the optional header commitment.
-pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool;
+#[contract_model("sha256:6dfde1b648d68b415e5f2b5a084ecbf677214a589c0c34319464aa1e775be357")]
+pub fn matches_root(entries: &Entries, expected: Option<[u8; 32]>) -> bool
+    ensures expected == None && entries.tree == iroha_merkle::empty_frontier() && !entries.failed && entries.part == Part::ItemLength
+        && entries.used == 0 && entries.count == 0 ==> result
+    ensures result ==> !entries.failed && entries.part == Part::ItemLength
+        && entries.used == 0 && entries.count == 0;
+
+const DEPLOYMENT: Deployment = Deployment { genesis: true, network: [0u8; 32] };
+
+// Before a transaction body is received the signature reader, hash and tree
+// are all empty. One prefix byte changes only count and used.
+spec fn counting(deployment: Deployment, part: Part, count: u64, used: usize, failed: bool) -> Entries {
+    Entries {
+        part: part,
+        count: count,
+        prefix: [0u8; 10],
+        used: used,
+        left: 0,
+        span: 0,
+        hash: blake2::initial_stream(),
+        deployment: deployment,
+        signed: signed_payload::initial(deployment),
+        signature: [0u8; 138],
+        tree: iroha_merkle::empty_frontier(),
+        failed: failed,
+    }
+}
+
+/// State before any of the eight little-endian count bytes arrive.
+pub spec fn initial(deployment: Deployment) -> Entries {
+    counting(deployment, Part::Count, 0, 0, false)
+}
+
+// Sticky refusal after the end of the empty transaction list.
+spec fn refused() -> Entries {
+    counting(DEPLOYMENT, Part::ItemLength, 0, 0, true)
+}
+
+example start(DEPLOYMENT) == initial(DEPLOYMENT);
+example start(DEPLOYMENT) != counting(DEPLOYMENT, Part::Count, 1, 1, false);
+example push(refused() => refused(), 0) == false;
+example push(refused() => refused(), 255) != true;
+example matches_root(counting(DEPLOYMENT, Part::ItemLength, 0, 0, false), None) == true;
+example matches_root(counting(DEPLOYMENT, Part::Count, 0, 7, false), None) != true;

@@ -12,4 +12,33 @@ pub struct Identity {
 }
 
 /// Decode exactly one compact V1 header and hash its consensus projection.
-pub fn decode(data: &[u8], used: usize) -> Option<Identity>;
+#[contract_model("sha256:1f1118a89df189dfe407f6f406d4c6b1d9639ea53a32b00a1f90f872e33f5597")]
+pub fn decode(data: &[u8], used: usize) -> Option<Identity>
+    ensures match result {
+        Some(h) => used <= data.len() && used <= 512 && h.height > 0,
+        None => true,
+    };
+
+const GENESIS_HEADER: [u8; 45] = [
+    8, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 8, 2, 0,
+    0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0, 0,
+    0, 0, 0, 1, 0, 1, 0, 1, 0,
+];
+const GENESIS_HASH: [u8; 32] = [
+    82, 72, 73, 127, 195, 99, 60, 220, 138, 212, 66, 169,
+    170, 96, 171, 240, 55, 90, 78, 101, 10, 199, 139, 248,
+    106, 236, 155, 48, 8, 187, 47, 117,
+];
+
+const GENESIS: Identity = Identity {
+    height: 1,
+    entry_root: [0u8; 32],
+    parent: [0u8; 32],
+    hash: GENESIS_HASH,
+    creation_time_ms: 2,
+    view: 3,
+};
+
+example decode(GENESIS_HEADER, 45) == Some(GENESIS);
+example decode(GENESIS_HEADER, 46) != Some(GENESIS);

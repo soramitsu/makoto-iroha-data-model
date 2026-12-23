@@ -15,7 +15,12 @@ fn done(r: &Reader) -> bool {
     r.ok && r.at == r.end
 }
 
-fn field(d: &[u8], r: &mut Reader) -> Span {
+fn field(d: &[u8], r: &mut Reader) -> Span
+    ensures result.start <= result.end <= d.len()
+    ensures r.end == old(r).end
+    ensures r.ok ==> old(r).ok && old(r).at < result.start && r.at == result.end && r.at <= r.end
+    ensures !r.ok ==> r.at == old(r).at && result == (Span { start: 0, end: 0 })
+{
     if r.ok {
         match payload::read_field(&d, r.at, r.end, Layout::Compact) {
             Some(s) => {
@@ -29,7 +34,10 @@ fn field(d: &[u8], r: &mut Reader) -> Span {
     Span { start: 0, end: 0 }
 }
 
-fn raw_word(d: &[u8], r: &mut Reader, n: usize) -> u64 {
+fn raw_word(d: &[u8], r: &mut Reader, n: usize) -> u64
+    ensures r.end == old(r).end
+    ensures r.ok ==> old(r).ok && old(r).at <= r.at <= r.end <= d.len()
+{
     if r.ok {
         match payload::read_word(&d, r.at, r.end, n) {
             Some(w) => {
@@ -72,6 +80,9 @@ fn hash(d: &[u8], r: &mut Reader) -> [u8; 32] {
 }
 
 fn equal(d: &[u8], a: Span, b: Span) -> bool {
+    if a.start > a.end || a.end > d.len() || b.start > b.end || b.end > d.len() {
+        return false;
+    }
     let n = a.end - a.start;
     if n != b.end - b.start {
         return false;
@@ -88,19 +99,32 @@ fn equal(d: &[u8], a: Span, b: Span) -> bool {
     true
 }
 
-fn bigword(d: &[u8], at: usize, n: usize) -> u64 {
+fn bigword(d: &[u8], at: usize, n: usize) -> u64
+    requires at + n <= d.len() && n <= 8
+{
     let mut v: u64 = 0;
     let mut i: usize = 0;
+    // After i octets the unsigned prefix fits in 8*i bits.
     while i < n
+        invariant i == 0 ==> v == 0
+        invariant i <= 1 ==> v <= 0xff
+        invariant i <= 2 ==> v <= 0xffff
+        invariant i <= 3 ==> v <= 0xffffff
+        invariant i <= 4 ==> v <= 0xffffffff
+        invariant i <= 5 ==> v <= 0xffffffffff
+        invariant i <= 6 ==> v <= 0xffffffffffff
+        invariant i <= 7 ==> v <= 0xffffffffffffff
         decreases n - i
     {
-        v = (v << 8) | (d[at + i] as u64);
+        v = v * 256 + (d[at + i] as u64);
         i += 1;
     }
     v
 }
 
-fn zero(d: &[u8], start: usize, end: usize) -> bool {
+fn zero(d: &[u8], start: usize, end: usize) -> bool
+    requires start <= end <= d.len()
+{
     let mut i = start;
     while i < end
         decreases end - i
@@ -129,7 +153,9 @@ fn same_bytes(d: &[u8], at: usize, other: &[u8]) -> bool {
     true
 }
 
-fn valid_x(d: &[u8], h: u64) -> bool {
+fn valid_x(d: &[u8], h: u64) -> bool
+    requires 221 <= d.len()
+{
     let magic = b"SCCP/FINALITY/V1";
     if !same_bytes(&d, 0, &magic) || h == 0 || bigword(&d, 48, 8) != h {
         return false;
@@ -160,22 +186,16 @@ fn valid_x(d: &[u8], h: u64) -> bool {
         && bigword(&d, 141, 8) != u64::MAX
 }
 
-fn feed(state: &mut blake2::Stream, d: &[u8], start: usize, end: usize) {
-    let mut i = start;
-    while i < end
-        decreases end - i
-    {
-        let ok = blake2::push(&mut state, d[i]);
-        assert ok;
-        i += 1;
-    }
-}
-
-fn result_matches(d: &[u8], span: Span, expected: &[u8; 32]) -> bool {
+fn result_matches(d: &[u8], span: Span, expected: &[u8; 32]) -> bool
+    requires span.start + 221 <= span.end <= d.len()
+    requires span.end - span.start <= 65536
+{
     let body_tag = b"iroha/sumeragi/result-body/v1";
     let mut s = blake2::start();
-    feed(&mut s, &body_tag, 0, body_tag.len());
-    feed(&mut s, &d, span.start + 221, span.end);
+    let ok = blake2::update(&mut s, &body_tag, 0, body_tag.len());
+    assert ok;
+    let ok = blake2::update(&mut s, &d, span.start + 221, span.end);
+    assert ok;
     let mut body = blake2::finish(&s);
     body[31] |= 1;
     let result_tag = b"iroha/sumeragi/result/v1";
@@ -206,7 +226,9 @@ fn result_matches(d: &[u8], span: Span, expected: &[u8; 32]) -> bool {
 }
 
 // Context identity uses its own canonical root frame, including its root schema and CRC.
-fn context_hash(d: &[u8], s: Span) -> Option<[u8; 32]> {
+fn context_hash(d: &[u8], s: Span) -> Option<[u8; 32]>
+    requires s.start <= s.end <= d.len()
+{
     // A 31-seat V1 context contains at most 31 original key/PoP pairs and the
     // fixed layout, authorization and leader seed. Its canonical frame fits 8 KiB.
     let mut bytes = [0u8; 8192];
@@ -229,10 +251,12 @@ fn context_hash(d: &[u8], s: Span) -> Option<[u8; 32]> {
     }
     let tag = b"iroha:native-validator-epoch:v1";
     let mut state = blake2::start();
-    feed(&mut state, &tag, 0, tag.len());
+    let ok = blake2::update(&mut state, &tag, 0, tag.len());
+    assert ok;
     let ok = blake2::push(&mut state, 0);
     assert ok;
-    feed(&mut state, &bytes, 0, 40 + n);
+    let ok = blake2::update(&mut state, &bytes, 0, 40 + n);
+    assert ok;
     let mut got = blake2::finish(&state);
     got[31] |= 1;
     Some(got)
@@ -378,9 +402,17 @@ struct Epoch {
     authority: Authorization,
     layout: Span,
     roster: Span,
+    // ConsensusMode tag: 0 permissioned, 1 NPoS.
+    mode: u64,
 }
 
-fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
+// A V1 context in either consensus mode. Only NPoS contexts have boundaries.
+fn epoch_any(d: &[u8], s: Span) -> Option<Epoch>
+    ensures match result {
+        Some(v) => v.mode <= 1,
+        None => true,
+    }
+{
     let mut r = read(s);
     let layout = field(&d, &mut r);
     let version = number(&d, &mut r, 2);
@@ -389,7 +421,7 @@ fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
     let auth = field(&d, &mut r);
     let roster = field(&d, &mut r);
     let seed = hash(&d, &mut r);
-    if !done(&r) || version != 1 || mode != 1 || seed == [0u8; 32] {
+    if !done(&r) || version != 1 || mode > 1 || seed == [0u8; 32] {
         return None;
     }
     let a = match authorization(&d, auth) {
@@ -401,7 +433,14 @@ fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
     if a.network != net {
         return None;
     }
-    Some(Epoch { authority: a, layout: layout, roster: roster })
+    Some(Epoch { authority: a, layout: layout, roster: roster, mode: mode })
+}
+
+fn epoch(d: &[u8], s: Span) -> Option<Epoch> {
+    match epoch_any(&d, s) {
+        Some(v) => if v.mode == 1 { Some(v) } else { None },
+        None => None,
+    }
 }
 
 fn related(d: &[u8], a: &Epoch, b: &Epoch) -> bool {
@@ -436,7 +475,12 @@ struct Roster {
     root: [u8; 32],
 }
 
-fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
+fn roster(d: &[u8], e: &Epoch) -> Option<Roster>
+    ensures match result {
+        Some(v) => 4 <= v.count <= 31,
+        None => true,
+    }
+{
     let mut r = read(e.roster);
     let count = raw_word(&d, &mut r, 8);
     if !r.ok || count > 31 || !sumeragi::global_size(count as usize) {
@@ -490,9 +534,13 @@ fn roster(d: &[u8], e: &Epoch) -> Option<Roster> {
         while j < 48
             decreases 48 - j
         {
-            let b = number(&d, &mut p, 1);
-            key[j] = b as u8;
-            keys[off + 2 + j] = b as u8;
+            let octet = field(&d, &mut p);
+            if octet.end - octet.start != 1 {
+                return None;
+            }
+            let b = d[octet.start];
+            key[j] = b;
+            keys[off + 2 + j] = b;
             j += 1;
         }
         if !done(&p) {
@@ -555,7 +603,13 @@ fn option_shape(d: &[u8], s: Span) -> bool {
     tag <= 1 && done(&r)
 }
 
-fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor> {
+fn project(d: &[u8], s: Span, incumbent: Context, x: &[u8]) -> Option<Successor>
+    requires incumbent.height <= u64::MAX - 2 && 221 <= x.len()
+    ensures match result {
+        Some(v) => 4 <= v.seats <= 31 && v.key_bytes == 4 + 50 * v.seats,
+        None => true,
+    }
+{
     let h = incumbent.height;
     let mut r = read(s);
     let height = number(&d, &mut r, 8);
@@ -712,6 +766,90 @@ pub fn authenticated_body(
         Span { start: span.start + 221, end: span.end },
         &schema,
     )
+}
+
+// The incumbent context of the schedule in an authenticated result body. A boundary
+// result (NPoS at the last height) must carry the boundary and no other result may.
+fn incumbent(d: &[u8], s: Span, h: u64) -> Option<Current>
+    ensures match result {
+        Some(v) => 4 <= v.seats <= 31 && v.key_bytes == 4 + 50 * v.seats && v.first <= h <= v.last,
+        None => true,
+    }
+{
+    let mut r = read(s);
+    let height = number(&d, &mut r, 8);
+    let execution = field(&d, &mut r);
+    let schedule = field(&d, &mut r);
+    let beacon = field(&d, &mut r);
+    let lanes = field(&d, &mut r);
+    if !done(&r)
+        || execution.start == execution.end
+        || lanes.start == lanes.end
+        || height != h
+        || !option_shape(&d, beacon) {
+        return None;
+    }
+    let mut sr = read(schedule);
+    let at = number(&d, &mut sr, 8);
+    let current = field(&d, &mut sr);
+    let bound = field(&d, &mut sr);
+    let one = field(&d, &mut sr);
+    let two = field(&d, &mut sr);
+    if !done(&sr) || at != h || one.start == one.end || two.start == two.end
+        || !option_shape(&d, bound) {
+        return None;
+    }
+    let mut opt = read(bound);
+    let tag = raw_word(&d, &mut opt, 1);
+    let a = match epoch_any(&d, current) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if h < a.authority.first || h > a.authority.last {
+        return None;
+    }
+    let boundary = a.mode == 1 && h == a.authority.last;
+    if boundary != (tag == 1) {
+        return None;
+    }
+    let id = match context_hash(&d, current) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let members = match roster(&d, &a) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Current {
+        epoch: a.authority.epoch,
+        context: id,
+        first: a.authority.first,
+        last: a.authority.last,
+        mode: a.mode as% u32,
+        boundary: boundary,
+        seats: members.count,
+        keys: members.keys,
+        key_bytes: 4 + 50 * members.count,
+        proofs: members.proofs,
+    })
+}
+
+pub fn current(
+    preimage: &[u8],
+    span: Span,
+    height: u64,
+    result_hash: &[u8; 32],
+) -> Option<Current> {
+    match authenticated_body(&preimage, span, height, &result_hash) {
+        Some(body) => incumbent(&preimage, body, height),
+        None => None,
+    }
 }
 
 pub fn successor(

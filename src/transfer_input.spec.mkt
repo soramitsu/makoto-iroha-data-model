@@ -23,37 +23,334 @@ pub struct AssetTransfer {
     pub amount: Quantity,
 }
 
+// In a compact option, absence consists of one zero tag and no payload.
+spec fn absent(data: Seq<u8>, s: Span) -> bool {
+    s.start + 1 == s.end && s.end <= data.len() && data[s.start] == 0
+}
+
+spec fn definition(id: [u8; 16]) -> bool {
+    id[6] >> 4 == 4 && (id[8] & 192) == 128
+}
+
+spec fn initial(batch: Batch, start: int, end: int) -> bool {
+    0 < batch.count
+        && batch.remaining == batch.count
+        && batch.payload_bytes >= 40
+        && start <= batch.cursor.start <= batch.cursor.end <= end
+        && batch.remaining <= batch.cursor.end - batch.cursor.start
+}
+
+// A committed read changes only the cursor and remaining count.
+spec fn advanced(before: Batch, after: Batch, length: int) -> bool {
+    before.remaining == after.remaining + 1
+        && before.cursor.start < after.cursor.start <= after.cursor.end <= length
+        && (after.remaining == 0 ==> after.cursor.start == after.cursor.end)
+        && after.cursor.end == before.cursor.end
+        && after.count == before.count
+        && after.authority == before.authority
+        && after.payload_bytes == before.payload_bytes
+        && after.fee_asset == before.fee_asset
+        && after.fee_limit == before.fee_limit
+}
+
+// A compact global lane and data space have zero IDs. The two length
+// bytes in each field delimit the wrapper and its fixed-width ID.
+spec fn global_pair(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 16 <= data.len()
+{
+    data[i] == 5 && data[i + 1] == 4 && data[i + 6] == 9 && data[i + 7] == 8
+        && (data[i + 2] | data[i + 3] | data[i + 4] | data[i + 5]
+            | data[i + 8] | data[i + 9] | data[i + 10] | data[i + 11]
+            | data[i + 12] | data[i + 13] | data[i + 14] | data[i + 15]) == 0
+}
+
+// The entrypoint and digest are marked, length-prefixed hashes.
+spec fn marked_hashes(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 113 <= data.len()
+{
+    data[i] == 32 && (data[i + 32] & 1) == 1
+        && data[i + 49] == 32 && (data[i + 81] & 1) == 1
+}
+
+// A single routing leg with role Coordinator, discriminant zero.
+spec fn route_body(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 113 <= data.len()
+{
+    data[i + 82] == 30 && data[i + 83] == 1 && data[i + 91] == 21
+        && data[i + 108] == 4
+        && (data[i + 84] | data[i + 85] | data[i + 86] | data[i + 87]
+            | data[i + 88] | data[i + 89] | data[i + 90] | data[i + 109]
+            | data[i + 110] | data[i + 111] | data[i + 112]) == 0
+}
+
+// The option wraps version one, a single route and no merge.
+spec fn single_header(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 129 <= data.len()
+{
+    data[i] == 1 && data[i + 1] == 127 && data[i + 4] == 122 && data[i + 13] == 113
+        && ((data[i + 2] ^ 1) | (data[i + 3] ^ 1) | (data[i + 5] ^ 1)
+            | data[i + 6] | data[i + 7] | data[i + 8] | data[i + 9]
+            | data[i + 10] | data[i + 11] | data[i + 12]
+            | (data[i + 127] ^ 1) | data[i + 128]) == 0
+}
+
+// The authority tag wraps a single compact limit and absent gas.
+spec fn limit_header(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 67 <= data.len()
+{
+    data[i + 4] == 62 && data[i + 5] == 59 && data[i + 6] == 1 && data[i + 14] == 50
+        && (data[i] | data[i + 1] | data[i + 2] | data[i + 3]
+            | data[i + 7] | data[i + 8] | data[i + 9] | data[i + 10]
+            | data[i + 11] | data[i + 12] | data[i + 13]) == 0
+}
+
+// A transfer fee uses kind zero, a 32-byte ID and an 11-byte amount.
+spec fn limit_fields(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 67 <= data.len()
+{
+    data[i + 15] == 4 && data[i + 20] == 32 && data[i + 53] == 11 && data[i + 65] == 1
+        && (data[i + 16] | data[i + 17] | data[i + 18] | data[i + 19] | data[i + 66]) == 0
+}
+
+// Each compact definition byte is itself a one-byte field.
+spec fn id_tags(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 32 <= data.len()
+{
+    data[i] == 1 && data[i + 2] == 1 && data[i + 4] == 1 && data[i + 6] == 1
+        && ((data[i + 8] ^ 1) | (data[i + 10] ^ 1) | (data[i + 12] ^ 1) | (data[i + 14] ^ 1)
+            | (data[i + 16] ^ 1) | (data[i + 18] ^ 1) | (data[i + 20] ^ 1) | (data[i + 22] ^ 1)
+            | (data[i + 24] ^ 1) | (data[i + 26] ^ 1) | (data[i + 28] ^ 1) | (data[i + 30] ^ 1)) == 0
+}
+
+// Read a definition after checking all sixteen field lengths.
+spec fn id_bytes(data: Seq<u8>, i: int) -> [u8; 16]
+    requires 0 <= i && i + 32 <= data.len()
+{
+    [
+        data[i + 1], data[i + 3], data[i + 5], data[i + 7],
+        data[i + 9], data[i + 11], data[i + 13], data[i + 15],
+        data[i + 17], data[i + 19], data[i + 21], data[i + 23],
+        data[i + 25], data[i + 27], data[i + 29], data[i + 31],
+    ]
+}
+
+// Empty authority fee intent, with the compact tag, zero limits and absent gas.
+spec fn empty_body(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 16 <= data.len()
+{
+    data[i] == 0 && data[i + 4] == 11 && data[i + 5] == 8 && data[i + 14] == 1
+        && (data[i + 1] | data[i + 2] | data[i + 3]
+            | data[i + 6] | data[i + 7] | data[i + 8] | data[i + 9]
+            | data[i + 10] | data[i + 11] | data[i + 12] | data[i + 13]
+            | data[i + 15]) == 0
+}
+
+spec fn empty_authority(data: Seq<u8>, s: Span) -> bool {
+    s.start + 16 == s.end && s.end <= data.len() && empty_body(data, s.start as int)
+}
+
 /// Check the canonical UUID version 4 and RFC variant of an asset definition ID.
-pub fn valid_definition(id: [u8; 16]) -> bool;
+pub fn valid_definition(id: [u8; 16]) -> bool
+    ensures result == definition(id);
 
 /// Locate the external-entrypoint vector in a typed, unsigned, resultless V1 proposal.
 /// The caller supplies an already certified proposal and trusted parent State.
-pub fn entries(data: &[u8], used: usize) -> Option<Span>;
+pub fn entries(data: &[u8], used: usize) -> Option<Span>
+    ensures match result {
+        Some(v) => 41 <= v.start <= v.end <= used && used <= data.len(),
+        None => true,
+    };
+
+// A compact enum has a four-byte little-endian discriminant. A payload
+// shorter than 128 bytes has exactly one canonical length byte.
+spec fn short_variant(data: Seq<u8>, s: Span, tag: u32, answer: Option<Span>) -> bool {
+    if s.start + 5 <= s.end <= data.len() && data[s.start + 4] < 128 {
+        answer == (if data[s.start] == tag % 256 && data[s.start + 1] == tag / 256 % 256
+            && data[s.start + 2] == tag / 65536 % 256 && data[s.start + 3] == tag / 16777216
+            && data[s.start + 4] + s.start + 5 == s.end {
+            Some(Span { start: (s.start + 5) as usize, end: s.end })
+        } else {
+            None
+        })
+    } else {
+        true
+    }
+}
+
 /// Unwrap a complete, ordinary External transaction entry from the vector.
-pub fn envelope(data: &[u8], entry: Span) -> Option<Span>;
+pub fn envelope(data: &[u8], entry: Span) -> Option<Span>
+    ensures short_variant(data, entry, 0, result)
+    ensures match result {
+        Some(v) => entry.start < v.start <= v.end && v.end == entry.end && v.end <= data.len(),
+        None => true,
+    };
 /// Authenticate an ordinary single-authority transaction in data[envelope.start..envelope.end].
 /// Accept native instructions, authority fee intent and the supported execution fields.
-pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>;
+#[contract_model("sha256:8e4847086d7fdff15b20d70caa6f4dd7b26e48e1dc501488dedc2dd2e4a16bee")]
+pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch>
+    ensures result != None ==> envelope.start + 2 <= envelope.end <= data.len()
+        && data[envelope.start] == 138 && data[envelope.start + 1] == 1
+    ensures match result {
+        Some(v) => envelope.end <= data.len()
+            && initial(v, envelope.start as int, envelope.end as int),
+        None => true,
+    };
 /// Authenticate the standalone, typed Compact SignedTransaction frame in data[0..used].
-pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>;
+#[contract_model("sha256:9ba63fcc6f4d7820750dd7c63957daa05336271f9efbe5fe18fe5841bfc6ce6d")]
+pub fn open_frame(data: &[u8], used: usize, network: [u8; 32]) -> Option<Batch>
+    ensures result != None ==> 40 <= used <= data.len() && data[0] == 78
+    ensures match result {
+        Some(v) => used <= data.len() && initial(v, 40, used as int),
+        None => true,
+    };
 /// Read one typed transfer. None with remaining > 0 rejects the whole transaction.
-pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer>;
+#[contract_model("sha256:8c061f70ac0d8d762fb484444b1abf38840a2e643585ae6e9c4f94cde1158bfe")]
+pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer>
+    ensures old(batch).remaining == 1
+        && !frame::carries_checksum(data, old(batch).cursor.start + 28, old(batch).cursor.end as int)
+        ==> result == None && batch == old(batch)
+    ensures result != None ==> old(batch).cursor.start + 5 <= old(batch).cursor.end <= data.len()
+        && data[old(batch).cursor.start] >= 128 && data[old(batch).cursor.start + 1] == 2
+        && data[old(batch).cursor.start + 2] == 15 && data[old(batch).cursor.start + 3] == 14
+        && data[old(batch).cursor.start + 4] == 105
+    ensures match result {
+        Some(v) => advanced(old(batch), batch, data.len())
+            && definition(v.definition) && v.amount.scale <= 28,
+        None => batch == old(batch),
+    };
 
 /// Read a canonical bare asset definition ID inside its compact field.
-pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]>;
+pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]>
+    ensures match result {
+        Some(v) => s.start + 32 == s.end && s.end <= data.len() && definition(v)
+            && v[6] == data[s.start + 13] && v[8] == data[s.start + 17],
+        None => true,
+    };
+
+// Compact, positive, one-byte integer mantissas with zero scale.
+spec fn small_body(data: Seq<u8>, i: int) -> bool
+    requires 0 <= i && i + 11 <= data.len()
+{
+    data[i] == 5 && data[i + 1] == 1 && data[i + 7] == 0
+        && data[i + 5] > 0 && data[i + 5] < 128
+        && (data[i + 2] | data[i + 3] | data[i + 4] | (data[i + 6] ^ 4)
+            | data[i + 8] | data[i + 9] | data[i + 10]) == 0
+}
+
+spec fn small_integer(data: Seq<u8>, s: Span) -> bool {
+    s.start + 11 == s.end && s.end <= data.len() && small_body(data, s.start as int)
+}
+
 /// Read a canonical compact Quantity field.
-pub fn amount(data: &[u8], span: Span) -> Option<Quantity>;
+pub fn amount(data: &[u8], span: Span) -> Option<Quantity>
+    ensures small_integer(data, span) ==> result == Some(Quantity {
+        magnitude: [0u8; 64].update(0, data[span.start + 5]), scale: 0,
+    })
+    ensures match result {
+        Some(v) => span.start + 10 <= span.end <= data.len()
+            && span.end - span.start <= 74
+            && data[span.start] + 6 == span.end - span.start
+            && data[span.start + 1] + 10 == span.end - span.start
+            && v.scale == data[span.end - 4] && v.scale <= 28,
+        None => true,
+    };
 
 /// Pull the next complete InstructionBox from the authenticated instruction vector.
-pub fn next_box(data: &[u8], batch: &mut Batch) -> Option<Span>;
+pub fn next_box(data: &[u8], batch: &mut Batch) -> Option<Span>
+    ensures match result {
+        Some(v) => advanced(old(batch), batch, data.len())
+            && old(batch).cursor.start < v.start <= v.end
+            && v.end == batch.cursor.start,
+        None => batch == old(batch),
+    };
 /// Verify a native InstructionBox's wire ID and its complete framed enum schema.
-pub fn typed_box(data: &[u8], wrapped: Span, wire_id: &[u8], type_name: &[u8]) -> Option<Span>;
+pub fn typed_box(data: &[u8], wrapped: Span, wire_id: &[u8], type_name: &[u8]) -> Option<Span>
+    ensures match result {
+        Some(v) => wrapped.start + 40 < v.start <= v.end
+            && v.end == wrapped.end && wrapped.end <= data.len()
+            && frame::carries_checksum(data, v.start - 40, v.end as int),
+        None => true,
+    };
 /// Original Ed25519 holder and UUID of an ordinary Global asset bucket.
 #[derive(Copy)]
 pub struct Bucket {
     pub holder: [u8; 32],
     pub definition: [u8; 16],
 }
-pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>;
+pub fn bucket(data: &[u8], span: Span) -> Option<Bucket>
+    ensures match result {
+        Some(v) => span.start < span.end <= data.len() && definition(v.definition),
+        None => true,
+    };
 /// Decode a single previously extracted transfer InstructionBox.
-pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>;
+pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer>
+    ensures result != None && wrapped.start + 256 <= wrapped.end <= wrapped.start + 383
+        ==> frame::carries_checksum(data, wrapped.start + 26, wrapped.end as int)
+    ensures match result {
+        Some(v) => wrapped.start + 40 < wrapped.end <= data.len()
+            && definition(v.definition) && v.amount.scale <= 28,
+        None => true,
+    };
+
+const EMPTY: Span = Span { start: 0, end: 0 };
+const ZERO: Quantity = Quantity { magnitude: [0u8; 64], scale: 0 };
+const SINGLE: Batch = Batch {
+    authority: [0u8; 32],
+    count: 1,
+    payload_bytes: 42,
+    remaining: 1,
+    fee_asset: [0u8; 16],
+    fee_limit: ZERO,
+    cursor: Span { start: 0, end: 2 },
+};
+const CONSUMED: Batch = Batch {
+    authority: [0u8; 32],
+    count: 1,
+    payload_bytes: 42,
+    remaining: 0,
+    fee_asset: [0u8; 16],
+    fee_limit: ZERO,
+    cursor: Span { start: 2, end: 2 },
+};
+const INVALID_LEG: AssetTransfer = AssetTransfer {
+    source: [0u8; 32],
+    destination: [0u8; 32],
+    definition: [0u8; 16],
+    amount: ZERO,
+};
+
+example valid_definition([0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 0]) == true;
+example valid_definition([0, 0, 0, 0, 0, 0, 64, 0, 192, 0, 0, 0, 0, 0, 0, 0]) != true;
+
+example entries([0], 1) == None;
+example entries([0], 1) != Some(EMPTY);
+example envelope([0, 0, 0, 0, 1, 42], Span { start: 0, end: 6 }) == Some(Span { start: 5, end: 6 });
+example envelope([0, 0, 0, 0, 1, 42], Span { start: 0, end: 6 }) != Some(Span { start: 4, end: 5 });
+example open([], EMPTY, [0u8; 32]) == None;
+example open([], EMPTY, [0u8; 32]) != Some(CONSUMED);
+example open_frame([1, 2], 2, [0u8; 32]) == None;
+example open_frame([1, 2], 2, [0u8; 32]) != Some(CONSUMED);
+
+// The length-delimited box is complete, but its payload is not a transfer.
+// Only the framing reader may commit this advance.
+example next([1, 42], SINGLE => SINGLE) == None;
+example next([1, 42], SINGLE => CONSUMED) != None;
+example next_box([1, 42], SINGLE => CONSUMED) == Some(Span { start: 1, end: 2 });
+example next_box([1, 42], SINGLE => SINGLE) != Some(Span { start: 1, end: 2 });
+
+example asset([1, 0], Span { start: 0, end: 2 }) == None;
+example asset([1, 0], Span { start: 0, end: 2 }) != Some([0u8; 16]);
+example amount([4, 0, 0, 0, 0, 4, 0, 0, 0, 0], Span { start: 0, end: 10 }) == Some(ZERO);
+example amount([], EMPTY) != Some(ZERO);
+
+example typed_box([], EMPTY, [], []) == None;
+example typed_box([], EMPTY, [], []) != Some(EMPTY);
+example bucket([], EMPTY) == None;
+example bucket([], EMPTY) != Some(Bucket { holder: [0u8; 32], definition: [0u8; 16] });
+example transfer([], EMPTY) == None;
+example transfer([], EMPTY) != Some(INVALID_LEG);
+
+/// A fully consumed one-instruction cursor, for specifications of further traversal.
+pub spec fn exhausted_batch() -> Batch {
+    CONSUMED
+}

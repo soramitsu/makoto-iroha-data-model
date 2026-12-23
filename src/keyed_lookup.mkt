@@ -2,40 +2,7 @@ use payload::Layout;
 use compact_record::Reader;
 
 pub fn profile_id() -> [u8; 32] {
-    [
-        253u8,
-        187,
-        54,
-        16,
-        106,
-        198,
-        165,
-        204,
-        241,
-        9,
-        110,
-        119,
-        119,
-        230,
-        242,
-        124,
-        206,
-        136,
-        162,
-        130,
-        137,
-        224,
-        65,
-        43,
-        232,
-        29,
-        119,
-        16,
-        157,
-        125,
-        128,
-        11,
-    ]
+    PROFILE_ID
 }
 
 fn same(data: &[u8], s: Span, expected: &[u8], n: usize) -> bool {
@@ -54,38 +21,63 @@ fn same(data: &[u8], s: Span, expected: &[u8], n: usize) -> bool {
     true
 }
 
-fn feed(h: &mut blake3::Stream, data: &[u8], start: usize, end: usize) {
+// A failed push leaves a prefix in the local stream. Every caller discards
+// that stream and rejects the proof instead of finishing a truncated digest.
+fn feed(h: &mut blake3::Stream, data: &[u8], start: usize, end: usize) -> bool
+    requires end <= data.len()
+    ensures start == end ==> result && h == old(h)
+    ensures result ==> start <= end
+{
+    if start >= end {
+        return start == end;
+    }
     let mut i = start;
     while i < end
         decreases end - i
     {
         let ok = blake3::push(&mut h, data[i]);
-        assert ok;
+        if !ok {
+            return false;
+        }
         i += 1;
     }
+    true
 }
 
-fn number(h: &mut blake3::Stream, n: u64, bytes: usize) {
+fn number(h: &mut blake3::Stream, n: u64, bytes: usize) -> bool
+    requires bytes <= 8
+    ensures bytes == 0 ==> result && h == old(h)
+{
+    if bytes == 0 {
+        return true;
+    }
     let mut i: usize = 0;
     while i < bytes
         decreases bytes - i
     {
         let ok = blake3::push(&mut h, ((n >> (i * 8) as u32) & 255) as u8);
-        assert ok;
+        if !ok {
+            return false;
+        }
         i += 1;
     }
+    true
 }
 
-fn stream(tag: u8) -> blake3::Stream {
+fn stream(tag: u8) -> Option<blake3::Stream> {
     let domain = b"iroha:keyed-state:radix:blake3:v1\0";
     let mut h = blake3::start();
-    feed(&mut h, &domain, 0, domain.len());
+    let ok = feed(&mut h, &domain, 0, domain.len());
+    if !ok {
+        return None;
+    }
     let ok = blake3::push(&mut h, tag);
-    assert ok;
-    h
+    if ok { Some(h) } else { None }
 }
 
-fn text_field(data: &[u8], r: &mut Reader) -> Span {
+fn text_field(data: &[u8], r: &mut Reader) -> Span
+    ensures result.start <= result.end <= data.len()
+{
     let empty = Span { start: 0, end: 0 };
     if !r.ok {
         return empty;
@@ -110,7 +102,9 @@ fn text_field(data: &[u8], r: &mut Reader) -> Span {
     Span { start: w.next, end: next }
 }
 
-fn less(data: &[u8], a: Span, b: Span) -> bool {
+fn less(data: &[u8], a: Span, b: Span) -> bool
+    requires a.end <= data.len() && b.end <= data.len()
+{
     let mut i = a.start;
     let mut j = b.start;
     while i < a.end && j < b.end
@@ -126,7 +120,11 @@ fn less(data: &[u8], a: Span, b: Span) -> bool {
 }
 
 fn equal_ranges(left: &[u8], a: Span, right_data: &[u8], b: Span) -> bool {
-    if a.end - a.start != b.end - b.start {
+    if a.start > a.end
+        || a.end > left.len()
+        || b.start > b.end
+        || b.end > right_data.len()
+        || a.end - a.start != b.end - b.start {
         return false;
     }
     let mut i: usize = 0;
@@ -141,7 +139,9 @@ fn equal_ranges(left: &[u8], a: Span, right_data: &[u8], b: Span) -> bool {
     true
 }
 
-fn selected(data: &[u8], used: usize, cut: Cut, packed: &[u8], request: &Requests) -> bool {
+fn selected(data: &[u8], used: usize, cut: Cut, packed: &[u8], request: &Requests) -> bool
+    requires request.count <= 32
+{
     let domain = b"iroha:state-keyed-commitment:schema:v1\0";
     if cut.profile != profile_id()
         || used > data.len()
@@ -164,6 +164,7 @@ fn selected(data: &[u8], used: usize, cut: Cut, packed: &[u8], request: &Request
     let mut next: usize = 0;
     let mut i: u64 = 0;
     while i < count.value
+        invariant prev.end <= data.len()
         decreases count.value - i
     {
         if r.at >= used {
@@ -204,12 +205,23 @@ fn selected(data: &[u8], used: usize, cut: Cut, packed: &[u8], request: &Request
     }
     let context = b"iroha keyed State profile and schema v1";
     let mut h = blake3::start_derive(&context);
-    feed(&mut h, &cut.profile, 0, 32);
-    feed(&mut h, &data, 0, used);
+    let ok = feed(&mut h, &cut.profile, 0, 32);
+    if !ok {
+        return false;
+    }
+    let ok = feed(&mut h, &data, 0, used);
+    if !ok {
+        return false;
+    }
     blake3::finish(&h) == cut.schema
 }
 
-fn vec_bytes(data: &[u8], s: Span) -> Option<Span> {
+fn vec_bytes(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => v.start <= v.end <= data.len(),
+        None => true,
+    }
+{
     let w = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -222,7 +234,12 @@ fn vec_bytes(data: &[u8], s: Span) -> Option<Span> {
     Some(Span { start: w.next, end: s.end })
 }
 
-fn optional(data: &[u8], s: Span) -> Option<Row> {
+fn optional(data: &[u8], s: Span) -> Option<Row>
+    ensures match result {
+        Some(v) => v.value.start <= v.value.end <= data.len(),
+        None => true,
+    }
+{
     let field = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -241,9 +258,18 @@ fn digest(data: &[u8], s: Span) -> Option<[u8; 32]> {
     if end == Some(s.end) { Some(out) } else { None }
 }
 
-fn right(table: &[u8], tn: usize, key: &[u8], kn: usize, bit: u32) -> bool {
+fn right(table: &[u8], tn: usize, key: &[u8], kn: usize, bit: u32) -> bool
+    requires tn <= table.len() && kn <= key.len()
+    ensures result == (if (bit / 9) as usize > tn && (bit / 9) as usize - tn > kn { false }
+        else {
+            let index = (bit / 9) as usize;
+            let b = if index < tn { table[index] } else if index == tn { 0u8 } else { key[index - tn - 1] };
+            let offset = bit % 9;
+            offset == 0 || ((b >> (8 - offset) as u32) & 1) != 0
+        })
+{
     let index = (bit / 9) as usize;
-    if index > tn + kn {
+    if index > tn && index - tn > kn {
         return false;
     }
     let b = if index < tn { table[index] } else if index == tn { 0u8 } else { key[index - tn - 1] };
@@ -263,16 +289,38 @@ fn branch(bit: u32, left: Summary, right_side: Summary) -> Option<Summary> {
         || left.count > 0xffffffffffffffffu64 - right_side.count {
         return None;
     }
-    let mut h = stream(4);
-    number(&mut h, bit as u64, 4);
-    number(&mut h, left.count, 8);
-    feed(&mut h, &left.hash, 0, 32);
-    number(&mut h, right_side.count, 8);
-    feed(&mut h, &right_side.hash, 0, 32);
+    let mut h = match stream(4) {
+        Some(state) => state,
+        None => {
+            return None;
+        }
+    };
+    let ok = number(&mut h, bit as u64, 4);
+    if !ok {
+        return None;
+    }
+    let ok = number(&mut h, left.count, 8);
+    if !ok {
+        return None;
+    }
+    let ok = feed(&mut h, &left.hash, 0, 32);
+    if !ok {
+        return None;
+    }
+    let ok = number(&mut h, right_side.count, 8);
+    if !ok {
+        return None;
+    }
+    let ok = feed(&mut h, &right_side.hash, 0, 32);
+    if !ok {
+        return None;
+    }
     Some(Summary { count: left.count + right_side.count, hash: blake3::finish(&h) })
 }
 
-fn leaf(data: &[u8], terminal: Span, key: [u8; 32], value: Row) -> Option<Summary> {
+fn leaf(data: &[u8], terminal: Span, key: [u8; 32], value: Row) -> Option<Summary>
+    requires value.value.start <= value.value.end <= data.len()
+{
     let open = match optional(&data, terminal) {
         Some(v) => v,
         None => {
@@ -304,17 +352,42 @@ fn leaf(data: &[u8], terminal: Span, key: [u8; 32], value: Row) -> Option<Summar
         return None;
     }
     if value.present {
-        let mut h = stream(2);
-        feed(&mut h, &key, 0, 32);
-        number(&mut h, (value.value.end - value.value.start) as u64, 8);
-        feed(&mut h, &data, value.value.start, value.value.end);
+        let mut h = match stream(2) {
+            Some(state) => state,
+            None => {
+                return None;
+            }
+        };
+        let ok = feed(&mut h, &key, 0, 32);
+        if !ok {
+            return None;
+        }
+        let ok = number(&mut h, (value.value.end - value.value.start) as u64, 8);
+        if !ok {
+            return None;
+        }
+        let ok = feed(&mut h, &data, value.value.start, value.value.end);
+        if !ok {
+            return None;
+        }
         if vd != blake3::finish(&h) {
             return None;
         }
     }
-    let mut h = stream(3);
-    feed(&mut h, &kd, 0, 32);
-    feed(&mut h, &vd, 0, 32);
+    let mut h = match stream(3) {
+        Some(state) => state,
+        None => {
+            return None;
+        }
+    };
+    let ok = feed(&mut h, &kd, 0, 32);
+    if !ok {
+        return None;
+    }
+    let ok = feed(&mut h, &vd, 0, 32);
+    if !ok {
+        return None;
+    }
     Some(Summary { count: 1, hash: blake3::finish(&h) })
 }
 
@@ -327,17 +400,34 @@ fn verify_path(
     key: &[u8],
     kn: usize,
     value: Row,
-) -> bool {
+) -> bool
+    requires tn <= table.len() && kn <= key.len()
+    requires value.value.start <= value.value.end <= data.len()
+{
     let mut r = compact_record::reader(&data, witness);
     let terminal = compact_record::field(&data, &mut r);
     let steps = compact_record::field(&data, &mut r);
     if !compact_record::done(&r) {
         return false;
     }
-    let mut kh = stream(1);
-    number(&mut kh, tn as u64, 8);
-    feed(&mut kh, &table, 0, tn);
-    feed(&mut kh, &key, 0, kn);
+    let mut kh = match stream(1) {
+        Some(state) => state,
+        None => {
+            return false;
+        }
+    };
+    let ok = number(&mut kh, tn as u64, 8);
+    if !ok {
+        return false;
+    }
+    let ok = feed(&mut kh, &table, 0, tn);
+    if !ok {
+        return false;
+    }
+    let ok = feed(&mut kh, &key, 0, kn);
+    if !ok {
+        return false;
+    }
     let mut summary = match leaf(&data, terminal, blake3::finish(&kh), value) {
         Some(v) => v,
         None => {
@@ -359,8 +449,12 @@ fn verify_path(
     let mut end = steps.end;
     let mut ceiling: u64 = 4294967296;
     while end > count.next
+        invariant ceiling <= 4294967296
         decreases end - count.next
     {
+        if end - count.next < 81 {
+            return false;
+        }
         let start = end - 81;
         let mut seq = compact_record::reader(&data, Span { start: start, end: end });
         let s = compact_record::field(&data, &mut seq);
@@ -415,10 +509,24 @@ fn verify_path(
         };
         end = start;
     }
-    let mut h = stream(5);
-    feed(&mut h, &cut.schema, 0, 32);
-    number(&mut h, summary.count, 8);
-    feed(&mut h, &summary.hash, 0, 32);
+    let mut h = match stream(5) {
+        Some(state) => state,
+        None => {
+            return false;
+        }
+    };
+    let ok = feed(&mut h, &cut.schema, 0, 32);
+    if !ok {
+        return false;
+    }
+    let ok = number(&mut h, summary.count, 8);
+    if !ok {
+        return false;
+    }
+    let ok = feed(&mut h, &summary.hash, 0, 32);
+    if !ok {
+        return false;
+    }
     cut.root == blake3::finish(&h)
 }
 
@@ -444,6 +552,13 @@ fn requested(data: &[u8], pos: Span, table: &[u8], tn: usize, key: &[u8], kn: us
     id.end == t.end && same(&data, id, &table, tn) && same(&data, raw, &key, kn)
 }
 
+// Both validation and unpacking use the original offsets into the packed request.
+fn row_fits(start: usize, mid: usize, end: usize, used: usize) -> bool
+    ensures result == (start < mid <= end <= used && mid - start <= 256 && end - mid <= 4096)
+{
+    start < mid && mid <= end && end <= used && mid - start <= 256 && end - mid <= 4096
+}
+
 pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool {
     if request.count == 0 || request.count > 32 || used > data.len() {
         return false;
@@ -453,16 +568,16 @@ pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool {
     let mut previous_table = Span { start: 0, end: 0 };
     let mut previous_key = Span { start: 0, end: 0 };
     while i < request.count
+        invariant previous_table.end <= data.len() && previous_key.end <= data.len()
+        invariant i != 0 || start == 0
+        invariant i <= request.count && start <= used
+        invariant i == 0 || start == request.key_ends[i - 1]
+        invariant checked_tables(data, request, i as int, start as int)
         decreases request.count - i
     {
         let mid = request.table_ends[i];
         let end = request.key_ends[i];
-        if mid <= start
-            || mid > used
-            || mid - start > 256
-            || end < mid
-            || end > used
-            || end - mid > 4096 {
+        if !row_fits(start, mid, end, used) {
             return false;
         }
         let t = Span { start: start, end: mid };
@@ -475,6 +590,8 @@ pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool {
         }
         let mut j = start;
         while j < mid
+            invariant start <= j <= mid
+            invariant forall |k in start..j| table_byte(data[k])
             decreases mid - j
         {
             let c = data[j];
@@ -529,7 +646,13 @@ fn read_row(
     tn: usize,
     key: &[u8],
     kn: usize,
-) -> Option<Row> {
+) -> Option<Row>
+    requires tn <= table.len() && kn <= key.len()
+    ensures match result {
+        Some(v) => v.value.start <= v.value.end <= frame.len(),
+        None => true,
+    }
+{
     let mut body = compact_record::reader(&frame, row);
     let pos = compact_record::field(&frame, &mut body);
     let v = compact_record::field(&frame, &mut body);
@@ -593,10 +716,14 @@ pub fn open_batch(
     let mut table = [0u8; 256];
     let mut key = [0u8; 4096];
     while i < count
+        invariant rows.count == count
         decreases count - i
     {
         let mid = request.table_ends[i];
         let end = request.key_ends[i];
+        if !row_fits(begin, mid, end, packed_used) {
+            return None;
+        }
         let tn = mid - begin;
         let kn = end - mid;
         let mut j: usize = 0;

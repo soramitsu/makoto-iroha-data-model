@@ -1,0 +1,34 @@
+// Writing an element length extends the marked prefix without
+// changing any of the interleaved signature bytes.
+lemma add_marker(prev: [u8; 138], next: [u8; 138], i: int)
+    requires 0 <= i < 64
+    requires element_lengths(prev, i)
+    requires next == prev.update(10 + 2 * i, 1)
+    ensures element_lengths(next, i + 1)
+{}
+
+lemma keep_values(prev: [u8; 138], next: [u8; 138], sig: [u8; 64], i: int)
+    requires 0 <= i < 64
+    requires signature_bytes(prev, sig)
+    requires next == prev.update(10 + 2 * i, 1)
+    ensures signature_bytes(next, sig)
+{}
+
+lemma same_bytes(data: Seq<u8>, expected: [u8; 64], actual: Option<[u8; 64]>)
+    requires data.len() == 138
+    requires forall |j in 0..64| data[11 + 2 * j] == expected[j]
+    requires actual != None
+    requires match actual {
+        Some(sig) => data.len() == 138 && (forall |j in 0..64| sig[j] == data[11 + 2 * j]),
+        None => true,
+    }
+    ensures actual == Some(expected)
+{
+    match actual {
+        Some(sig) => {
+            assert forall |j in 0..64| sig[j] == expected[j];
+            assert sig == expected;
+        },
+        None => { assert false; }
+    }
+}

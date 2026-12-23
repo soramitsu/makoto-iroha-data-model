@@ -11,4 +11,26 @@ pub fn classify(
     chain: u32,
     keys: &[u8],
     accounts: usize,
-) -> Option<u8>;
+) -> Option<u8>
+    ensures result != None ==> reason.start <= reason.end <= wire.len()
+        && accounts <= 128 && accounts <= keys.len() / 32
+    ensures reason.start + 19 == reason.end && reason.end <= wire.len()
+        && accounts <= 128 && accounts <= keys.len() / 32
+        ==> result == (if wire.subrange(reason.start, reason.end) == OVERDRAFT { Some(0u8) } else { None })
+    ensures reason.start + 48 == reason.end && reason.end <= wire.len()
+        && accounts <= 128 && accounts <= keys.len() / 32
+        ==> result == (if wire.subrange(reason.start, reason.end) == CUSTODY { Some(130u8) } else { None })
+    ensures reason.start + 50 == reason.end && reason.end <= wire.len()
+        && accounts <= 128 && accounts <= keys.len() / 32
+        ==> result == (if wire.subrange(reason.start, reason.end) == ZERO_MINT { Some(131u8) } else { None });
+
+// NotEnoughQuantity is the single accepted unit variant of the math error.
+const OVERDRAFT: [u8; 19] = [2, 0, 0, 0, 14, 2, 0, 0, 0, 9, 6, 0, 0, 0, 4, 1, 0, 0, 0];
+// Three compact variant frames, then the canonical string length and text.
+const CUSTODY: [u8; 48] = b"\x02\x00\x00\x00\x2b\x02\x00\x00\x00\x26\x0a\x00\x00\x00\x21\x20insufficient fee custody balance";
+const ZERO_MINT: [u8; 50] = b"\x02\x00\x00\x00\x2d\x02\x00\x00\x00\x28\x0a\x00\x00\x00\x23\x22asset mint amount must be non-zero";
+example classify(OVERDRAFT, Span { start: 0, end: 19 }, [0u8; 16], 65536, [], 0) == Some(0);
+example classify(OVERDRAFT, Span { start: 0, end: 19 }, [0u8; 16], 65536, [], 1) != Some(0);
+example classify(CUSTODY, Span { start: 0, end: 48 }, [0u8; 16], 753, [], 0) == Some(130);
+example classify(ZERO_MINT, Span { start: 0, end: 50 }, [0u8; 16], 753, [], 0) == Some(131);
+example classify(ZERO_MINT, Span { start: 0, end: 48 }, [0u8; 16], 753, [], 0) != Some(130);

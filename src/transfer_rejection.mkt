@@ -1,11 +1,17 @@
 use payload::Layout;
 
-fn prefix(wire: &[u8], at: usize, end: usize, expected: &[u8]) -> bool {
+fn prefix(wire: &[u8], at: usize, end: usize, expected: &[u8]) -> bool
+    ensures result ==> at <= end <= wire.len() && at + expected.len() <= end
+    ensures at + expected.len() <= end <= wire.len()
+        ==> result == (wire.subrange(at, at + expected.len()) == expected)
+{
     if at > end || end > wire.len() || expected.len() > end - at {
         return false;
     }
     let mut i: usize = 0;
     while i < expected.len()
+        invariant i <= expected.len()
+        invariant forall |j in 0..i| wire[at + j] == expected[j]
         decreases expected.len() - i
     {
         if wire[at + i] != expected[i] {
@@ -16,6 +22,27 @@ fn prefix(wire: &[u8], at: usize, end: usize, expected: &[u8]) -> bool {
     true
 }
 
+// The issuer code is reserved for exactly one selected subject.
+fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> Option<u8>
+    requires accounts <= 128
+{
+    let mut i: usize = 0;
+    let mut found: Option<u8> = None;
+    while i < accounts
+        decreases accounts - i
+    {
+        if prefix(&keys, 32 * i, keys.len(), &key) {
+            if found != None {
+                return None;
+            }
+            found = Some((i + 2) as u8);
+        }
+        i += 1;
+    }
+    found
+}
+
+#[contract_model("sha256:2b194451a975d9e3bb2b700a2453810714b2f6b3499aa32de15f2ef4797b771e")]
 fn subject(
     wire: &[u8],
     text: Span,
@@ -23,7 +50,9 @@ fn subject(
     chain: u16,
     keys: &[u8],
     accounts: usize,
-) -> Option<u8> {
+) -> Option<u8>
+    requires accounts <= 128
+{
     let opening = b"asset definition ";
     let separator = b" requires explicit subject binding for account ";
     if !prefix(&wire, text.start, text.end, &opening) {
@@ -32,6 +61,7 @@ fn subject(
     let start = text.start + opening.len();
     let mut at = start;
     while at < text.end && wire[at] != 32
+        invariant start <= at <= text.end
         decreases text.end - at
     {
         if at - start >= 29 {
@@ -50,20 +80,7 @@ fn subject(
             return None;
         }
     };
-    let mut i: usize = 0;
-    let mut found: Option<u8> = None;
-    while i < accounts
-        decreases accounts - i
-    {
-        if prefix(&keys, 32 * i, keys.len(), &key) {
-            if found != None {
-                return None;
-            }
-            found = Some((i + 2) as u8);
-        }
-        i += 1;
-    }
-    found
+    selected(&keys, accounts, key)
 }
 
 pub fn classify(
@@ -80,6 +97,35 @@ pub fn classify(
         || accounts > keys.len() / 32 {
         return None;
     }
+    // The canonical nested tags occupy fifteen bytes. A 19-byte
+    // reason can only match the four-byte NotEnoughQuantity variant.
+    if reason.end - reason.start == 19 {
+        let expected = OVERDRAFT;
+        return if prefix(&wire, reason.start, reason.end, &expected) {
+            Some(0u8)
+        } else {
+            None
+        };
+    }
+    // The only fixed messages have single-byte canonical lengths.
+    // An issuer message requires at least 64 bytes of literal text.
+    if reason.end - reason.start == 48 {
+        let expected = CUSTODY;
+        return if prefix(&wire, reason.start, reason.end, &expected) {
+            Some(130u8)
+        } else {
+            None
+        };
+    }
+    if reason.end - reason.start == 50 {
+        let expected = ZERO_MINT;
+        return if prefix(&wire, reason.start, reason.end, &expected) {
+            Some(131u8)
+        } else {
+            None
+        };
+    }
+    // The remaining issuer message carries an asset and an account.
     let validation = match compact_record::variant(&wire, reason, 2) {
         Some(v) => v,
         None => {
@@ -92,18 +138,6 @@ pub fn classify(
             return None;
         }
     };
-    let math = compact_record::variant(&wire, instruction, 6);
-    match math {
-        Some(inner) => {
-            // A unit variant carries only its exact four-byte tag under the compact layout.
-            return if compact_record::word(&wire, inner, 4) == Some(1u64) {
-                Some(0u8)
-            } else {
-                None
-            };
-        }
-        None => {}
-    }
     let message = match compact_record::variant(&wire, instruction, 10) {
         Some(v) => v,
         None => {
@@ -118,14 +152,6 @@ pub fn classify(
     };
     if text.end != message.end {
         return None;
-    }
-    let custody = b"insufficient fee custody balance";
-    if text.end - text.start == custody.len() && prefix(&wire, text.start, text.end, &custody) {
-        return Some(130u8);
-    }
-    let zero_mint = b"asset mint amount must be non-zero";
-    if text.end - text.start == zero_mint.len() && prefix(&wire, text.start, text.end, &zero_mint) {
-        return Some(131u8);
     }
     if chain > 65535 {
         return None;

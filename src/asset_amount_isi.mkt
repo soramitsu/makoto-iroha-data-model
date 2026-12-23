@@ -105,6 +105,9 @@ pub fn batch_gas(data: &[u8], batch: Batch) -> Option<u64> {
     let mut cursor = batch;
     let mut metered: u64 = 0;
     while cursor.remaining > 0
+        invariant cursor.remaining <= batch.remaining
+        invariant 150 * (batch.remaining as int - cursor.remaining as int) <= metered as int
+        invariant metered as int <= 180 * (batch.remaining as int - cursor.remaining as int)
         decreases cursor.remaining
     {
         let leg = next(&data, &mut cursor);

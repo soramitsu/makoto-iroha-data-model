@@ -8,4 +8,13 @@ pub fn reopen(
     pin: &[u8; 32],
     work: &mut [u8],
     out: &mut [u8],
-) -> Option<usize>;
+) -> Option<usize>
+    ensures (used > 16777216 || used > data.len())
+        ==> result == None && work == old(work) && out == old(out)
+    ensures match result {
+        Some(v) => 43 <= v <= out.len() && used <= data.len() && used <= 16777216,
+        None => true,
+    };
+
+example reopen([], 1, [0u8; 32], [7] => [7], [8] => [8]) == None;
+example reopen([], 1, [0u8; 32], [7] => [7], [8] => [8]) != Some(0);

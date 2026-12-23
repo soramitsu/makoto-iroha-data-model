@@ -21,7 +21,9 @@ pub fn matches(
     entry: Span,
     network: [u8; 32],
     height: u64,
-) -> bool;
+) -> bool
+    ensures result ==> receipt.start < receipt.end <= receipt_wire.len()
+        && height > 0 && receipt.end - receipt.start <= 16344;
 
 /// Compare a present burn with all four governed rates and its required currency.
 /// For supported nonempty transfers a missing receipt requires a zero-cost schedule.
@@ -33,11 +35,24 @@ pub fn governed(
     network: [u8; 32],
     height: u64,
     policy: Schedule,
-) -> bool;
+) -> bool
+    ensures match receipt {
+        Some(s) => result ==> s.start < s.end <= receipt_wire.len()
+            && height > 0 && s.end - s.start <= 16344,
+        None => true,
+    };
 
 /// Price a signed nonempty native transfer from its complete payload frame size,
 /// instruction count and the parent State's rates. Each transfer instruction uses 180 gas.
-pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity>;
+pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option<Quantity>
+    ensures result != None ==> instructions <= u64::MAX / 180
+    ensures payload_bytes <= 4294967295 && instructions <= 4294967295
+        && policy.base == ONE && policy.per_byte == ONE
+        && policy.per_instruction == ONE && policy.per_gas == ONE
+        ==> result == Some(Quantity {
+            magnitude: quantity::integral((1 + payload_bytes + instructions * 181) as u64, 8),
+            scale: 0,
+        });
 
 /// Price a native batch with the instruction gas derived from its typed original instructions.
 pub fn charge_metered(
@@ -45,4 +60,34 @@ pub fn charge_metered(
     payload_bytes: u64,
     instructions: u64,
     metered: u64,
-) -> Option<Quantity>;
+) -> Option<Quantity>
+    ensures result != None ==> policy.base.scale <= 28 && policy.base.magnitude[63] < 128;
+
+const ONE: Quantity = Quantity {
+    magnitude: [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
+    scale: 0,
+};
+const UNIT_RATES: Schedule = Schedule {
+    asset: [0u8; 16], base: ONE, per_byte: ONE, per_instruction: ONE, per_gas: ONE,
+};
+const BAD_BASE: Schedule = Schedule {
+    asset: [0u8; 16], base: Quantity { magnitude: [0u8; 64], scale: 29 },
+    per_byte: ONE, per_instruction: ONE, per_gas: ONE,
+};
+const EMPTY: Span = Span { start: 0, end: 0 };
+
+example matches([], EMPTY, [], EMPTY, [0u8; 32], 1) == false;
+example matches([1], EMPTY, [], EMPTY, [0u8; 32], 0) != true;
+example governed([], None, [], EMPTY, [0u8; 32], 1, UNIT_RATES) == false;
+example governed([], Some(EMPTY), [], EMPTY, [0u8; 32], 1, UNIT_RATES) != true;
+
+// Base 1 + 2 bytes + 1 instruction, then 180 transfer gas or 150 metered gas.
+example charge(UNIT_RATES, 2, 1) == Some(Quantity { magnitude: [0u8; 64].update(0, 184), scale: 0 });
+example charge(UNIT_RATES, 2, u64::MAX) != Some(ONE);
+example charge_metered(UNIT_RATES, 2, 1, 150) == Some(Quantity { magnitude: [0u8; 64].update(0, 154), scale: 0 });
+example charge_metered(BAD_BASE, 2, 1, 150) != Some(ONE);

@@ -76,7 +76,7 @@ fn probe(data: &mut [u8]) -> u8
 }
 
 fn main() -> u8
-    uses io
+    uses io, alloc
 {
     let status = probe(&mut scratch_bytes(65536));
     status

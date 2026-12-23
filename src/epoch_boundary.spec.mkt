@@ -30,7 +30,52 @@ pub fn successor(
     used: usize,
     result_hash: &[u8; 32],
     incumbent: Context,
-) -> Option<Successor>;
+) -> Option<Successor>
+    ensures match result {
+        Some(v) => incumbent.height <= u64::MAX - 2 && 261 <= used <= 65536
+            && used <= preimage.len() && 4 <= v.seats <= 31 && v.key_bytes == 4 + 50 * v.seats,
+        None => true,
+    };
+
+/// The incumbent epoch named by a certified result's schedule (`ScheduleOutcome::current`):
+/// its number, context id (`ValidatorEpochContextV1` identity), height interval, consensus
+/// mode, whether this result is an NPoS boundary, and its roster in the counted canonical
+/// format with the original proofs of possession (not yet PoP-checked; pass them to
+/// qc_wire::prepare_roster). The successor slots are not validated here.
+#[derive(Copy)]
+pub struct Current {
+    pub epoch: u64,
+    pub context: [u8; 32],
+    pub first: u64,
+    pub last: u64,
+    /// 0 permissioned, 1 NPoS.
+    pub mode: u32,
+    pub boundary: bool,
+    pub seats: usize,
+    pub keys: [u8; 1554],
+    pub key_bytes: usize,
+    pub proofs: [u8; 2976],
+}
+
+/// Read the incumbent epoch of the result preimage in preimage[span] after authenticating
+/// it against an independently verified CommitQC result digest at this height.
+pub fn current(
+    preimage: &[u8],
+    span: Span,
+    height: u64,
+    result_hash: &[u8; 32],
+) -> Option<Current>
+    ensures match result {
+        Some(v) => 4 <= v.seats <= 31 && v.key_bytes == 4 + 50 * v.seats
+            && v.first <= height <= v.last && span.start <= span.end && span.end <= preimage.len(),
+        None => true,
+    };
+
+example current([1, 2], Span { start: 0, end: 2 }, 1, [0u8; 32]) == None;
+example current([1, 2], Span { start: 0, end: 2 }, 1, [0u8; 32]) != Some(Current {
+    epoch: 0, context: [0u8; 32], first: 1, last: 2, mode: 0, boundary: false, seats: 3,
+    keys: [0u8; 1554], key_bytes: 154, proofs: [0u8; 2976],
+});
 
 /// Verify the complete X and compact result frame against an independently authenticated
 /// CommitQC result digest at this height. Returns the payload span in the supplied bytes.
@@ -39,4 +84,26 @@ pub fn authenticated_body(
     span: Span,
     height: u64,
     result_hash: &[u8; 32],
-) -> Option<Span>;
+) -> Option<Span>
+    ensures match result {
+        Some(body) => span.start + 261 == body.start && body.start <= body.end
+            && body.end == span.end && span.end <= preimage.len()
+            && span.end - span.start <= 65536,
+        None => true,
+    };
+
+example authenticated_body([1, 2], Span { start: 0, end: 2 }, 1, [0u8; 32]) == None;
+example authenticated_body([1, 2], Span { start: 0, end: 2 }, 1, [0u8; 32]) != Some(Span { start: 0, end: 2 });
+
+const LAST_CONTEXT: Context = Context {
+    instance: [0u8; 32], epoch: 1, epoch_context: [0u8; 32], height: u64::MAX - 1,
+};
+
+// There is no room for two further heights. Even a length-correct
+// preimage cannot yield a successor at this boundary.
+example successor([0u8; 261], 261, [0u8; 32], LAST_CONTEXT) == None;
+example successor([0u8; 261], 261, [0u8; 32], LAST_CONTEXT) != Some(Successor {
+    first: 0, last: 1, epoch: 2, context: [0u8; 32], selection_anchor: [0u8; 32],
+    timestamp_ms: 0, seats: 4, admitted: qc_wire::vacant(LAST_CONTEXT),
+    keys: [0u8; 1554], key_bytes: 204, proofs: [0u8; 2976],
+});

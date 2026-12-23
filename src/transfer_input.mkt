@@ -3,19 +3,75 @@ use sumeragi::VoteKind;
 
 use compact_record::Reader;
 use compact_record::reader;
-use compact_record::field;
 use compact_record::done;
 use compact_record::word;
 use compact_record::count;
-use compact_record::variant;
 use compact_record::compact_frame;
 
-fn equal(data: &[u8], s: Span, value: &[u8]) -> bool {
+// The single-byte compact length is canonical below 128. Keep the exact
+// short-field and tag contracts local to transfer parsing. The shared
+// reader handles longer LEB128 lengths and invalid cursors.
+fn field(data: &[u8], r: &mut Reader) -> Span
+    ensures old(r).ok && old(r).at < old(r).end <= data.len()
+        && data[old(r).at] < 128 && old(r).at + 1 + data[old(r).at] <= old(r).end
+        ==> r.ok && result.start == old(r).at + 1 && result.end == result.start + data[old(r).at]
+    ensures r.end == old(r).end
+    ensures result.start <= result.end <= data.len()
+    ensures r.ok
+        ==> old(r).ok
+            && old(r).at < result.start
+            && result.end == r.at
+            && r.at <= r.end <= data.len()
+    ensures !r.ok ==> r.at == old(r).at && result == (Span { start: 0, end: 0 })
+{
+    if r.ok && r.at < r.end && r.end <= data.len() && data[r.at] < 128 {
+        let start = r.at + 1;
+        let len = data[r.at] as usize;
+        if len <= r.end - start {
+            r.at = start + len;
+            return Span { start: start, end: r.at };
+        }
+        r.ok = false;
+        return Span { start: 0, end: 0 };
+    }
+    compact_record::field(&data, &mut r)
+}
+
+fn variant(data: &[u8], s: Span, tag: u32) -> Option<Span>
+    ensures short_variant(data, s, tag, result)
+    ensures match result {
+        Some(v) => s.start < v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
+    if s.start <= s.end && s.end <= data.len() && s.end - s.start >= 5 && data[s.start + 4] < 128 {
+        let at = s.start;
+        if data[at] as u32 != tag % 256 || data[at + 1] as u32 != tag / 256 % 256
+            || data[at + 2] as u32 != tag / 65536 % 256 || data[at + 3] as u32 != tag / 16777216
+            || data[at + 4] as usize != s.end - at - 5 {
+            return None;
+        }
+        return Some(Span { start: at + 5, end: s.end });
+    }
+    compact_record::variant(&data, s, tag)
+}
+
+fn equal(data: &[u8], s: Span, value: &[u8]) -> bool
+    ensures result ==> s.start + value.len() == s.end && s.end <= data.len()
+        && forall |j in 0..value.len()| data[s.start + j] == value[j]
+    ensures s.start + 1 == s.end && s.end <= data.len() && value.len() == 1
+        ==> result == (data[s.start] == value[0])
+{
     if s.start > s.end || s.end > data.len() || s.end - s.start != value.len() {
         return false;
     }
+    if value.len() == 1 {
+        return data[s.start] == value[0];
+    }
     let mut i: usize = 0;
     while i < value.len()
+        invariant i <= value.len()
+        invariant forall |j in 0..i| data[s.start + j] == value[j]
         decreases value.len() - i
     {
         if data[s.start + i] != value[i] {
@@ -26,7 +82,9 @@ fn equal(data: &[u8], s: Span, value: &[u8]) -> bool {
     true
 }
 
-fn optional_word(data: &[u8], s: Span, width: usize, required: bool) -> bool {
+fn optional_word(data: &[u8], s: Span, width: usize, required: bool) -> bool
+    ensures absent(data, s) ==> result == !required
+{
     let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -55,32 +113,74 @@ pub fn asset(data: &[u8], s: Span) -> Option<[u8; 16]> {
     if n != Some(s.end) || !valid_definition(id) {
         return None;
     }
+    assert id[6] == data[s.start + 13];
+    assert id[8] == data[s.start + 17];
     Some(id)
 }
 
+fn quantity_at(data: &[u8], start: usize, end: usize, scale: u8) -> Option<Quantity>
+    ensures match result {
+        Some(v) => v.scale == scale,
+        None => true,
+    }
+{
+    quantity::from_le_bytes(&data, start, end, scale as u32)
+}
+
+// Decode small, unscaled transfers without building the full mantissa.
+// A positive signed byte has no sign pad, and zero has an empty mantissa.
+fn small_integral(data: &[u8], i: usize) -> bool
+    requires i + 11 <= data.len()
+    ensures result == small_body(data, i as int)
+{
+    data[i] == 5 && data[i + 1] == 1 && data[i + 7] == 0
+        && data[i + 5] > 0 && data[i + 5] < 128
+        && (data[i + 2] | data[i + 3] | data[i + 4] | (data[i + 6] ^ 4)
+            | data[i + 8] | data[i + 9] | data[i + 10]) == 0
+}
+
 pub fn amount(data: &[u8], span: Span) -> Option<Quantity> {
-    let mut r = reader(&data, span);
-    let m = field(&data, &mut r);
-    let s = field(&data, &mut r);
-    if !done(&r) {
+    if span.start <= span.end && span.end <= data.len() && span.end - span.start == 11
+        && small_integral(&data, span.start) {
+        let mut magnitude = [0u8; 64];
+        magnitude[0] = data[span.start + 5];
+        return Some(Quantity { magnitude: magnitude, scale: 0 });
+    }
+    full_amount(&data, span)
+}
+
+fn full_amount(data: &[u8], span: Span) -> Option<Quantity>
+    ensures match result {
+        Some(v) => span.start + 10 <= span.end <= data.len()
+            && span.end - span.start <= 74
+            && data[span.start] + 6 == span.end - span.start
+            && data[span.start + 1] + 10 == span.end - span.start
+            && v.scale == data[span.end - 4] && v.scale <= 28,
+        None => true,
+    }
+{
+    // At most 64 magnitude bytes fit Quantity, so the compact field
+    // lengths (4 + n and 4) each occupy exactly one canonical byte.
+    if span.start > span.end || span.end > data.len() {
         return None;
     }
-    let scale = match word(&data, s, 4) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let n = match payload::read_word(&data, m.start, m.end, 4) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if n.value != (m.end - n.next) as u64 {
+    let length = span.end - span.start;
+    if length < 10 || length > 74 {
         return None;
     }
-    quantity::from_le_bytes(&data, n.next, m.end, scale as u32)
+    let start = span.start;
+    let n = length - 10;
+    if data[start] != (n + 4) as u8 || data[start + 1] != n as u8
+        || data[start + 2] != 0 || data[start + 3] != 0 || data[start + 4] != 0 {
+        return None;
+    }
+    let end = span.end;
+    let scale = data[end - 4];
+    if data[end - 5] != 4 || scale > 28
+        || data[end - 3] != 0 || data[end - 2] != 0 || data[end - 1] != 0 {
+        return None;
+    }
+    quantity_at(&data, start + 5, end - 5, scale)
 }
 
 // A native asset transfer may carry an authority-paid SORA Nexus limit. Its amount
@@ -92,7 +192,110 @@ struct Limit {
     max: Quantity,
 }
 
-fn fee(data: &[u8], s: Span) -> Option<Limit> {
+fn read_limit_header(data: &[u8], i: usize) -> bool
+    requires i + 67 <= data.len()
+    ensures result == limit_header(data, i as int)
+{
+    data[i + 4] == 62 && data[i + 5] == 59 && data[i + 6] == 1 && data[i + 14] == 50
+        && (data[i] | data[i + 1] | data[i + 2] | data[i + 3]
+            | data[i + 7] | data[i + 8] | data[i + 9] | data[i + 10]
+            | data[i + 11] | data[i + 12] | data[i + 13]) == 0
+}
+
+fn read_limit_fields(data: &[u8], i: usize) -> bool
+    requires i + 67 <= data.len()
+    ensures result == limit_fields(data, i as int)
+{
+    data[i + 15] == 4 && data[i + 20] == 32 && data[i + 53] == 11 && data[i + 65] == 1
+        && (data[i + 16] | data[i + 17] | data[i + 18] | data[i + 19] | data[i + 66]) == 0
+}
+
+fn read_id_tags(data: &[u8], i: usize) -> bool
+    requires i + 32 <= data.len()
+    ensures result == id_tags(data, i as int)
+{
+    data[i] == 1 && data[i + 2] == 1 && data[i + 4] == 1 && data[i + 6] == 1
+        && ((data[i + 8] ^ 1) | (data[i + 10] ^ 1) | (data[i + 12] ^ 1) | (data[i + 14] ^ 1)
+            | (data[i + 16] ^ 1) | (data[i + 18] ^ 1) | (data[i + 20] ^ 1) | (data[i + 22] ^ 1)
+            | (data[i + 24] ^ 1) | (data[i + 26] ^ 1) | (data[i + 28] ^ 1) | (data[i + 30] ^ 1)) == 0
+}
+
+fn read_id_bytes(data: &[u8], i: usize) -> [u8; 16]
+    requires i + 32 <= data.len()
+    ensures result == id_bytes(data, i as int)
+{
+    [
+        data[i + 1], data[i + 3], data[i + 5], data[i + 7],
+        data[i + 9], data[i + 11], data[i + 13], data[i + 15],
+        data[i + 17], data[i + 19], data[i + 21], data[i + 23],
+        data[i + 25], data[i + 27], data[i + 29], data[i + 31],
+    ]
+}
+
+// The direct, empty fee is exactly 16 bytes. Both field lengths are
+// single-byte prefixes. The compact count is a fixed-width u64.
+fn empty_fee(data: &[u8], i: usize) -> bool
+    requires i + 16 <= data.len()
+    ensures result == empty_body(data, i as int)
+{
+    data[i] == 0 && data[i + 4] == 11 && data[i + 5] == 8 && data[i + 14] == 1
+        && (data[i + 1] | data[i + 2] | data[i + 3]
+            | data[i + 6] | data[i + 7] | data[i + 8] | data[i + 9]
+            | data[i + 10] | data[i + 11] | data[i + 12] | data[i + 13]
+            | data[i + 15]) == 0
+}
+
+fn fee(data: &[u8], s: Span) -> Option<Limit>
+    ensures s.start + 67 == s.end && s.end <= data.len()
+        && data[s.start] == 0 && data[s.start + 16] == 0
+        && limit_header(data, s.start as int) && limit_fields(data, s.start as int)
+        && id_tags(data, s.start + 21) && definition(id_bytes(data, s.start + 21))
+        && small_body(data, s.start + 54)
+        ==> result == Some(Limit {
+            id: id_bytes(data, s.start + 21),
+            max: Quantity { magnitude: [0u8; 64].update(0, data[s.start + 59]), scale: 0 },
+        })
+    ensures empty_authority(data, s) ==> result == Some(Limit {
+        id: [0u8; 16], max: Quantity { magnitude: [0u8; 64], scale: 0 },
+    })
+    ensures s.start < s.end <= data.len() && data[s.start] != 0 ==> result == None
+    ensures s.start + 16 < s.end <= data.len() && data[s.start + 16] != 0 ==> result == None
+{
+    if s.start >= s.end || s.end > data.len() || data[s.start] != 0 {
+        return None;
+    }
+    if s.end - s.start == 16 {
+        if empty_fee(&data, s.start) {
+            return Some(Limit { id: [0u8; 16], max: quantity::zero() });
+        }
+        return None;
+    }
+    // One compact limit has a four-byte zero fee kind. Its content is
+    // at most 113 bytes (39 for the fields plus 74 for the quantity),
+    // so every preceding compact length occupies one byte.
+    if s.end - s.start < 66 || s.end - s.start > 130 || data[s.start + 16] != 0 {
+        return None;
+    }
+    // Decode the common single limit with a one-byte positive
+    // mantissa in place. Other quantities use the general parser.
+    if s.end - s.start == 67 {
+        let i = s.start;
+        let header = read_limit_header(&data, i);
+        let kind = read_limit_fields(&data, i);
+        let tags = read_id_tags(&data, i + 21);
+        let id = read_id_bytes(&data, i + 21);
+        let valid = valid_definition(id);
+        let small = small_integral(&data, i + 54);
+        if header && kind && tags && valid && small {
+            let mut magnitude = [0u8; 64];
+            magnitude[0] = data[i + 59];
+            return Some(Limit { id: id, max: Quantity { magnitude: magnitude, scale: 0 } });
+        }
+    }
+    limited_fee(&data, s)
+}
+
+fn limited_fee(data: &[u8], s: Span) -> Option<Limit> {
     let authority = match variant(&data, s, 0) {
         Some(v) => v,
         None => {
@@ -108,12 +311,6 @@ fn fee(data: &[u8], s: Span) -> Option<Limit> {
     }
     let mut sequence = reader(&data, limits);
     let n = count(&data, &mut sequence);
-    if n == 0 {
-        if done(&sequence) {
-            return Some(Limit { id: [0u8; 16], max: quantity::zero() });
-        }
-        return None;
-    }
     if n != 1 {
         return None;
     }
@@ -145,12 +342,29 @@ pub fn envelope(data: &[u8], entry: Span) -> Option<Span> {
 }
 
 pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
+    // A bare compact SignedTransaction starts with the canonical
+    // two-byte length of the 138-byte signature field.
+    if envelope.start > envelope.end || envelope.end > data.len()
+        || envelope.end - envelope.start < 2
+        || data[envelope.start] != 138 || data[envelope.start + 1] != 1 {
+        return None;
+    }
     let body = match transaction::authenticated_payload(&data, envelope, network) {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    // Keep the authenticated payload within the supplied envelope and reserve
+    // the 40-byte canonical header in the transaction byte count.
+    if envelope.start > body.start || body.start > body.end
+        || body.end > envelope.end || envelope.end > data.len() {
+        return None;
+    }
+    let size = (body.end - body.start) as u64;
+    if size > u64::MAX - 40 {
+        return None;
+    }
     let mut r = reader(&data, body);
     let domain = field(&data, &mut r);
     let auth = field(&data, &mut r);
@@ -195,7 +409,7 @@ pub fn open(data: &[u8], envelope: Span, network: [u8; 32]) -> Option<Batch> {
     Some(Batch {
         authority: key,
         count: n,
-        payload_bytes: (body.end - body.start) as u64 + 40,
+        payload_bytes: size + 40,
         remaining: n,
         fee_asset: payer.id,
         fee_limit: payer.max,
@@ -244,6 +458,19 @@ pub fn transfer(data: &[u8], wrapped: Span) -> Option<AssetTransfer> {
             return None;
         }
     };
+    // A transfer with a two-byte compact length in this range
+    // has a 16-byte name field, two-byte carrier length, eight-byte
+    // byte count and 40-byte Norito header before its payload.
+    if wrapped.end - wrapped.start >= 256 && wrapped.end - wrapped.start <= 383
+        && box.start - wrapped.start != 66 {
+        return None;
+    }
+    proof {
+        assert wrapped.start + 256 <= wrapped.end <= wrapped.start + 383
+            ==> box.start == wrapped.start + 66;
+        assert wrapped.start + 256 <= wrapped.end <= wrapped.start + 383
+            ==> frame::carries_checksum(data, wrapped.start + 26, wrapped.end as int);
+    }
     let isi = match variant(&data, box, 2) {
         Some(v) => v,
         None => {
@@ -321,6 +548,16 @@ pub fn next_box(data: &[u8], batch: &mut Batch) -> Option<Span> {
 }
 
 pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
+    // With two Ed25519 IDs and one compact Quantity, an InstructionBox
+    // spans 282..346 bytes. The two-byte length prefix is followed by
+    // the 15-byte wire field containing the 14-byte "iroha.transfer".
+    // Check its lengths and initial 'i' before parsing the full name and frame.
+    let start = batch.cursor.start;
+    if start > batch.cursor.end || batch.cursor.end > data.len() || batch.cursor.end - start < 5
+        || data[start] < 128 || data[start + 1] != 2
+        || data[start + 2] != 15 || data[start + 3] != 14 || data[start + 4] != 105 {
+        return None;
+    }
     let mut candidate: Batch = batch;
     let item = next_box(&data, &mut candidate);
     let wrapped = match item {
@@ -329,6 +566,12 @@ pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
             return None;
         }
     };
+    // The two-byte prefix above ends in 2. It can therefore only
+    // describe an item of 256 + (first & 127) bytes.
+    if wrapped.start != start + 2 || wrapped.end - wrapped.start < 256
+        || wrapped.end - wrapped.start > 383 {
+        return None;
+    }
     let value = match transfer(&data, wrapped) {
         Some(v) => v,
         None => {
@@ -339,7 +582,14 @@ pub fn next(data: &[u8], batch: &mut Batch) -> Option<AssetTransfer> {
     Some(value)
 }
 
-fn option_value(data: &[u8], s: Span) -> Option<Span> {
+fn option_value(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start < v.start <= v.end
+            && v.end == s.end && s.end <= data.len()
+            && (data[s.start] == 0 ==> absent(data, s)),
+        None => true,
+    }
+{
     let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -352,51 +602,107 @@ fn option_value(data: &[u8], s: Span) -> Option<Span> {
     Some(Span { start: v.start, end: v.end })
 }
 
-fn public_route(data: &[u8], s: Span) -> bool {
-    let mut r = reader(&data, s);
-    let entrypoint = field(&data, &mut r);
-    let lane = field(&data, &mut r);
-    let space = field(&data, &mut r);
-    let digest = field(&data, &mut r);
-    let legs = field(&data, &mut r);
-    let global_lane = [4u8, 0, 0, 0, 0];
-    let global_space = [8u8, 0, 0, 0, 0, 0, 0, 0, 0];
-    if !done(&r)
-        || entrypoint.end - entrypoint.start != 32
-        || digest.end - digest.start != 32
-        || (data[entrypoint.end - 1] & 1) == 0
-        || (data[digest.end - 1] & 1) == 0
-        || !equal(&data, lane, &global_lane)
-        || !equal(&data, space, &global_space) {
-        return false;
-    }
-    let mut seq = reader(&data, legs);
-    let n = count(&data, &mut seq);
-    let item = field(&data, &mut seq);
-    if n != 1 || !done(&seq) {
-        return false;
-    }
-    let mut leg = reader(&data, item);
-    let lane_id = field(&data, &mut leg);
-    let space_id = field(&data, &mut leg);
-    let role = field(&data, &mut leg);
-    done(&leg)
-        && equal(&data, lane_id, &global_lane)
-        && equal(&data, space_id, &global_space)
-        && word(&data, role, 4) == Some(0)
+fn global_ids(data: &[u8], i: usize) -> bool
+    requires i + 16 <= data.len()
+    ensures result == global_pair(data, i as int)
+{
+    data[i] == 5 && data[i + 1] == 4 && data[i + 6] == 9 && data[i + 7] == 8
+        && (data[i + 2] | data[i + 3] | data[i + 4] | data[i + 5]
+            | data[i + 8] | data[i + 9] | data[i + 10] | data[i + 11]
+            | data[i + 12] | data[i + 13] | data[i + 14] | data[i + 15]) == 0
 }
 
-fn ordinary_context(data: &[u8], s: Span, expected: usize) -> bool {
+fn hash_fields(data: &[u8], i: usize) -> bool
+    requires i + 113 <= data.len()
+    ensures result == marked_hashes(data, i as int)
+{
+    data[i] == 32 && (data[i + 32] & 1) == 1
+        && data[i + 49] == 32 && (data[i + 81] & 1) == 1
+}
+
+fn route_fields(data: &[u8], i: usize) -> bool
+    requires i + 113 <= data.len()
+    ensures result == route_body(data, i as int)
+{
+    data[i + 82] == 30 && data[i + 83] == 1 && data[i + 91] == 21
+        && data[i + 108] == 4
+        && (data[i + 84] | data[i + 85] | data[i + 86] | data[i + 87]
+            | data[i + 88] | data[i + 89] | data[i + 90] | data[i + 109]
+            | data[i + 110] | data[i + 111] | data[i + 112]) == 0
+}
+
+#[contract_model("sha256:dc3e518f902a4820f6bb75207d70ca6ab446beff2407e015198f1fbed9fc086b")]
+fn public_route(data: &[u8], s: Span) -> bool
+    ensures s.start + 113 == s.end && s.end <= data.len()
+        && data[s.end - 4] == 0 && data[s.start + 41] == 0
+        ==> result == (marked_hashes(data, s.start as int) && route_body(data, s.start as int)
+            && global_pair(data, s.start + 33) && global_pair(data, s.start + 92))
+    ensures result ==> s.start + 113 == s.end && s.end <= data.len()
+        && data[s.end - 4] == 0 && data[s.start + 41] == 0
+{
+    // The five compact fields have fixed sizes. The single leg ends in a
+    // four-byte zero coordinator role. The outer space must also be global.
+    if s.start > s.end || s.end > data.len() || s.end - s.start != 113
+        || data[s.end - 4] != 0 || data[s.start + 41] != 0 {
+        return false;
+    }
+    // All fields have fixed lengths, so the canonical compact prefixes
+    // and the count of one can be checked in place.
+    let i = s.start;
+    let hashes = hash_fields(&data, i);
+    let shape = route_fields(&data, i);
+    let outer = global_ids(&data, i + 33);
+    let leg = global_ids(&data, i + 92);
+    hashes && shape && outer && leg
+}
+
+fn single_fields(data: &[u8], i: usize) -> bool
+    requires i + 129 <= data.len()
+    ensures result == single_header(data, i as int)
+{
+    data[i] == 1 && data[i + 1] == 127 && data[i + 4] == 122 && data[i + 13] == 113
+        && ((data[i + 2] ^ 1) | (data[i + 3] ^ 1) | (data[i + 5] ^ 1)
+            | data[i + 6] | data[i + 7] | data[i + 8] | data[i + 9]
+            | data[i + 10] | data[i + 11] | data[i + 12]
+            | (data[i + 127] ^ 1) | data[i + 128]) == 0
+}
+
+#[contract_model("sha256:00f52ca9ef2b278d4000459216666f5c1193dc0f2b8a3134aea3570d8dfe07dd")]
+fn ordinary_context(data: &[u8], s: Span, expected: usize) -> bool
+    ensures absent(data, s) ==> result
+    ensures s.start + 129 == s.end && s.end <= data.len() && expected != 1 ==> !result
+    ensures s.start + 129 == s.end && s.end <= data.len()
+        && data[s.start] == 1 && data[s.end - 1] == 0
+        && data[s.start + 55] == 0 && data[s.start + 123] == 0
+        && single_header(data, s.start as int)
+        && marked_hashes(data, s.start + 14) && route_body(data, s.start + 14)
+        && global_pair(data, s.start + 47) && global_pair(data, s.start + 106)
+        ==> result == (expected == 1)
+    ensures result ==> s.start < s.end <= data.len() && data[s.start] <= 1 && data[s.end - 1] == 0
+{
+    // Both absence and a non-merging route attachment end in a zero tag.
+    if s.start >= s.end || s.end > data.len() || data[s.start] > 1 || data[s.end - 1] != 0 {
+        return false;
+    }
+    // Certified stored proposals can precede route attachment. The caller's
+    // trusted parent State independently fixes the one global ownership bucket.
+    if s.start < s.end && s.end <= data.len() && s.end - s.start == 1 && data[s.start] == 0 {
+        return true;
+    }
+    // At this width only one 113-byte route can consume the sequence.
+    if s.end - s.start == 129 {
+        let framed = single_fields(&data, s.start);
+        let route = public_route(&data, Span { start: s.start + 14, end: s.end - 2 });
+        return expected == 1 && framed && route;
+    }
     let present = match option_value(&data, s) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    // Certified stored proposals can precede route attachment. The caller's
-    // trusted parent State independently fixes the one global ownership bucket.
     if present.start == present.end {
-        return word(&data, s, 1) == Some(0);
+        return false;
     }
     let mut r = reader(&data, present);
     let version = field(&data, &mut r);
@@ -423,8 +729,15 @@ fn ordinary_context(data: &[u8], s: Span, expected: usize) -> bool {
     done(&seq)
 }
 
-fn header_height(data: &[u8], s: Span) -> u64 {
+#[contract_model("sha256:f42aed3bb354744ccd67474b44260858179d8b35c49508a9abdde411fa816ac4")]
+fn header_height(data: &[u8], s: Span) -> u64
+    ensures result != 0 ==> s.start < s.end <= data.len() && data[s.start] == 8
+{
     if s.start > s.end || s.end > data.len() || s.end - s.start > 512 {
+        return 0;
+    }
+    // The first compact header field is the eight-byte height.
+    if s.start == s.end || data[s.start] != 8 {
         return 0;
     }
     let mut header = [0u8; 512];
@@ -445,8 +758,15 @@ fn header_height(data: &[u8], s: Span) -> u64 {
 
 // Parent service certificates identify validators' consensus participation. The
 // Rust penalty handler may also change staking balances when an action is present.
-fn service_only(data: &[u8], s: Span, height: u64) -> bool {
-    if word(&data, s, 1) == Some(0) {
+#[contract_model("sha256:c5a057c9b56d811b0d835067e6da9dd3a0a3a0e83b0961745c077e58d44134f8")]
+fn service_only(data: &[u8], s: Span, height: u64) -> bool
+    ensures absent(data, s) ==> result == (height == 2)
+    ensures result && height >= 3 && s.start + 256 <= s.end <= data.len() && s.end <= s.start + 16383
+        ==> data[s.end - 17] == 0 && data[s.end - 8] == 0
+    ensures result && height >= 3 && s.start + 256 <= s.end <= data.len() && s.end <= s.start + 16383
+        ==> frame::carries_checksum(data, s.start + 16, s.end - 18)
+{
+    if s.start < s.end && s.end <= data.len() && s.end - s.start == 1 && data[s.start] == 0 {
         return height == 2;
     }
     let effects = match option_value(&data, s) {
@@ -481,6 +801,16 @@ fn service_only(data: &[u8], s: Span, height: u64) -> bool {
     };
     if height < 3 || raw.end != carrier.end {
         return false;
+    }
+    // For this size range all three compact lengths occupy two bytes.
+    // The effect and parent option tags and the u64 byte count precede
+    // the frame. Two empty sequence fields occupy the final 18 bytes.
+    if s.start <= s.end && s.end <= data.len()
+        && s.end - s.start >= 256 && s.end - s.start <= 16383 {
+        if raw.start != s.start + 16 || raw.end != s.end - 18
+            || data[s.end - 17] != 0 || data[s.end - 8] != 0 {
+            return false;
+        }
     }
     let name = b"iroha_sumeragi::Qc";
     let schema = sha256::schema_hash(&name);

@@ -11,9 +11,21 @@ pub fn canonical(message: &mut [u8], used: usize) -> Option<usize> {
     if !compact_record::done(&tuple) || block.start < 41 { return None; }
     let mut fields = compact_record::reader(&message, block);
     let mut count: usize = 0;
-    while count < 4 decreases 4 - count {
+    // Every nonempty field consumes a length prefix and at least one byte.
+    while count < 4
+        invariant count <= 4
+        invariant fields.ok && fields.end == block.end
+        invariant block.start + 2 * count <= fields.at <= fields.end
+        invariant fields.at == block.start + 2 * count ==>
+            forall |k in 0..count| message[block.start + 2 * k] == 1
+        decreases 4 - count
+    {
+        ghost let before = fields.at as int;
         let field = compact_record::field(&message, &mut fields);
         if field.start >= field.end { return None; }
+        proof {
+            minimum_step(message, block.start as int, count as int, before, fields.at as int);
+        }
         count += 1;
     }
     if !compact_record::done(&fields) { return None; }
@@ -25,23 +37,43 @@ pub fn canonical(message: &mut [u8], used: usize) -> Option<usize> {
     // Both frames have the same compact layout. The original sole-field prefix
     // always leaves room for the version octet before the SignedBlock header.
     let mut j: usize = 40;
-    while j > 0 decreases j {
+    while j > 0
+        invariant j <= 40
+        invariant forall |i in 41..message.len()| message[i] == old(message)[i]
+        decreases j
+    {
         message[j] = message[j - 1];
         j -= 1;
     }
     message[0] = 1;
-    while j < 16 decreases 16 - j {
+    while j < 16
+        invariant j <= 16
+        invariant message[0] == 1
+        invariant forall |i in 41..message.len()| message[i] == old(message)[i]
+        decreases 16 - j
+    {
         message[7 + j] = signed_schema[j];
         j += 1;
     }
     j = 0;
-    while j < 8 decreases 8 - j {
+    while j < 8
+        invariant j <= 8
+        invariant message[0] == 1
+        invariant forall |i in 41..message.len()| message[i] == old(message)[i]
+        decreases 8 - j
+    {
         message[24 + j] = ((size as u64) >> ((j * 8) as u32)) as% u8;
         message[32 + j] = (crc >> ((j * 8) as u32)) as% u8;
         j += 1;
     }
     j = 0;
-    while j < size decreases size - j {
+    while j < size
+        invariant j <= size
+        invariant 41 <= block.start && block.start + size == used && used <= message.len()
+        invariant message[0] == 1
+        invariant block.start == 41 ==> forall |i in 41..message.len()| message[i] == old(message)[i]
+        decreases size - j
+    {
         message[41 + j] = message[block.start + j];
         j += 1;
     }

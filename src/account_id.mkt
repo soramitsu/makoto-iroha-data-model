@@ -1,34 +1,26 @@
 use payload::Layout;
 
+// The compact enum tag is a fixed-width u32. All four bytes must be zero.
+fn single(data: &[u8], at: usize, used: usize) -> bool
+    ensures result == single_tag(data, at as int, used as int)
+{
+    at <= used && used <= data.len() && used - at >= 4
+        && data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 0 && data[at + 3] == 0
+}
+
 pub fn ed25519_key(data: &[u8], used: usize) -> Option<[u8; 32]> {
     ed25519_key_at(&data, 0, used)
 }
 
 pub fn ed25519_key_at(data: &[u8], at: usize, used: usize) -> Option<[u8; 32]> {
-    let controller = match payload::read_tag(&data, at, used, Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if controller.value != 0 {
-        return None;
-    }
+    if !single(&data, at, used) { return None; }
     // Single(PublicKey) and PeerId each wrap exactly one PublicKey field.
-    peer_id::ed25519_key(&data, controller.next, used)
+    peer_id::ed25519_key(&data, at + 4, used)
 }
 
 pub fn secp256k1_key(data: &[u8], used: usize) -> Option<[u8; 33]> {
-    let controller = match payload::read_tag(&data, 0, used, Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if controller.value != 0 {
-        return None;
-    }
-    peer_id::secp256k1_key(&data, controller.next, used)
+    if !single(&data, 0, used) { return None; }
+    peer_id::secp256k1_key(&data, 4, used)
 }
 
 #[test]
@@ -174,11 +166,10 @@ fn rust_transaction_authority() {
 }
 
 pub fn sm2_key(data: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
-    let tag = match payload::read_tag(&data, 0, used, Layout::Compact) {
-        Some(v) => v, None => { return None; }
-    };
-    if tag.value != 0 { return None; }
-    let field = match payload::read_field(&data, tag.next, used, Layout::Compact) {
+    // Even the shortest complete record requires a four-byte tag, two-byte
+    // field length, eight-byte count and 68 framed octets.
+    if !single(&data, 0, used) || used < 150 || out.len() < 67 { return None; }
+    let field = match payload::read_field(&data, 4, used, Layout::Compact) {
         Some(v) => v, None => { return None; }
     };
     if field.end != used { return None; }

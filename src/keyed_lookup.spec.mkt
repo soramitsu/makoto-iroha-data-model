@@ -17,11 +17,49 @@ pub struct Row {
     pub value: Span,
 }
 
+const PROFILE_ID: [u8; 32] = [
+    253u8,
+    187,
+    54,
+    16,
+    106,
+    198,
+    165,
+    204,
+    241,
+    9,
+    110,
+    119,
+    119,
+    230,
+    242,
+    124,
+    206,
+    136,
+    162,
+    130,
+    137,
+    224,
+    65,
+    43,
+    232,
+    29,
+    119,
+    16,
+    157,
+    125,
+    128,
+    11,
+];
+
 /// Immutable Rust commitment descriptor ID for iroha.keyed-state.radix-blake3.v1.
-pub fn profile_id() -> [u8; 32];
+#[contract_model("sha256:28b5bda61a137d77006d04270e9bfab990af5b19c1a389740dbae12dbf9222e3")]
+pub fn profile_id() -> [u8; 32]
+    ensures result == PROFILE_ID;
 
 /// Authenticate one canonical Torii KeyedStateRowsV1 response for one requested row.
 /// The directory is the exact canonical ordered StateTableDirectoryV1 from the selected deployment.
+#[contract_model("sha256:d93b4d2c47edd2f4f38a9d443cb3a603b899a2fe58968148f143050d5bf61675")]
 pub fn open(
     frame: &[u8],
     used: usize,
@@ -32,7 +70,17 @@ pub fn open(
     table_used: usize,
     key: &[u8],
     key_used: usize,
-) -> Option<Row>;
+) -> Option<Row>
+    ensures match result {
+        Some(v) => 1 <= table_used <= 256
+            && table_used <= table.len()
+            && key_used <= 4096
+            && key_used <= key.len()
+            && used <= frame.len()
+            && used <= 33554432
+            && cut.height >= 2,
+        None => true,
+    };
 
 /// table and key bytes are packed consecutively, in strict (table, key) order.
 /// For row i, its table starts at the preceding key end (zero for the first row).
@@ -61,7 +109,74 @@ pub fn open_batch(
     packed: &[u8],
     packed_used: usize,
     request: &Requests,
-) -> Option<Rows>;
+) -> Option<Rows>
+    ensures match result {
+        Some(v) => v.count == request.count
+            && 1 <= v.count <= 32
+            && used <= frame.len()
+            && used <= 33554432
+            && cut.height >= 2
+            && packed_used <= packed.len(),
+        None => true,
+    };
+
+spec fn table_byte(c: u8) -> bool {
+    (65 <= c && c <= 90) || (97 <= c && c <= 122) || (48 <= c && c <= 57) || c == 95 || c == 46
+}
+
+// Read the completed rows in reverse so every start is the preceding key end.
+spec fn checked_tables(data: Seq<u8>, request: Requests, count: int, used: int) -> bool
+    requires 0 <= count <= 32
+    decreases count
+{
+    if count == 0 { used == 0 }
+    else {
+        let start = if count == 1 { 0 } else { request.key_ends[count - 2] as int };
+        let mid = request.table_ends[count - 1] as int;
+        used == request.key_ends[count - 1] && start < mid <= used <= data.len()
+            && mid - start <= 256 && used - mid <= 4096
+            && (forall |j in start..mid| table_byte(data[j]))
+            && checked_tables(data, request, count - 1, start)
+    }
+}
 
 /// Check the exact byte extents, table alphabet, size limits and strict (table,key) order of a selection.
-pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool;
+#[contract_model("sha256:9c0b28f0ccd5b7ebe54a3026b0ece0a3a932c214c75c08504c387991014acd6b")]
+pub fn valid_requests(data: &[u8], used: usize, request: &Requests) -> bool
+    ensures result ==> 1 <= request.count <= 32 && used <= data.len()
+        && request.key_ends[request.count - 1] == used
+    ensures result ==> request.count <= 32
+        && checked_tables(data, request, request.count as int, used as int);
+
+example profile_id() == PROFILE_ID;
+example profile_id() != [0u8; 32];
+
+const EMPTY_REQUEST: Requests = Requests {
+    count: 0,
+    table_ends: [0usize; 32],
+    key_ends: [0usize; 32],
+};
+const EMPTY_CUT: Cut = Cut {
+    height: 0,
+    block_hash: [0u8; 32],
+    root: [0u8; 32],
+    profile: PROFILE_ID,
+    schema: [0u8; 32],
+};
+
+example valid_requests([], 0, EMPTY_REQUEST) == false;
+example valid_requests([], 0, EMPTY_REQUEST) != true;
+
+example open([], 0, EMPTY_CUT, [], 0, [97], 1, [], 0) == None;
+example open([], 0, EMPTY_CUT, [], 0, [97], 1, [], 0) != Some(Row {
+    present: false,
+    value: Span { start: 0, end: 0 },
+});
+
+example open_batch([], 0, EMPTY_CUT, [], 0, [], 0, EMPTY_REQUEST) == None;
+example open_batch([], 0, EMPTY_CUT, [], 0, [], 0, EMPTY_REQUEST) != Some(Rows {
+    count: 0,
+    present: 0,
+    starts: [0usize; 32],
+    ends: [0usize; 32],
+});

@@ -2,13 +2,42 @@ use signed_payload::Deployment;
 use hex::LetterCase;
 use payload::Layout;
 
+// A present nonce is exactly four little-endian octets and may not be zero.
+fn nonce_word(data: &[u8], at: usize, end: usize) -> Option<u64>
+    ensures match result {
+        Some(n) => 0 < n <= 4294967295 && at + 4 == end && end <= data.len()
+            && n == data[at] as int + data[at + 1] as int * 256
+                + data[at + 2] as int * 65536 + data[at + 3] as int * 16777216,
+        None => at + 4 != end || end > data.len()
+            || (data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 0 && data[at + 3] == 0),
+    }
+{
+    if at > end || end > data.len() || end - at != 4 {
+        return None;
+    }
+    let value = data[at] as u64 + data[at + 1] as u64 * 256
+        + data[at + 2] as u64 * 65536 + data[at + 3] as u64 * 16777216;
+    if value == 0 { None } else { Some(value) }
+}
+
 fn optional_nonzero(
     data: &[u8],
     start: usize,
     end: usize,
     layout: Layout,
     width: usize,
-) -> Option<u64> {
+) -> Option<u64>
+    ensures start < end <= data.len() && data[start] == 0 ==>
+        result == (if start + 1 == end { Some(0) } else { None })
+    ensures match result {
+        Some(n) => start < end <= data.len()
+            && (if n == 0 { data[start] == 0 && start + 1 == end }
+                else { data[start] == 1 && start + width < end
+                    && (width != 4 || data[end - 4] != 0 || data[end - 3] != 0
+                        || data[end - 2] != 0 || data[end - 1] != 0) }),
+        None => true,
+    }
+{
     let field = match payload::read_option(&data, start, end, layout) {
         Some(value) => value,
         None => {
@@ -22,12 +51,16 @@ fn optional_nonzero(
     if field.tag == 0 {
         return Some(0);
     }
+    if width == 4 {
+        return nonce_word(&data, field.start, field.end);
+    }
     match payload::read_nonzero(&data, field.start, field.end, width) {
         Some(word) => if word.next == end { Some(word.value) } else { None },
         None => None,
     }
 }
 
+#[contract_model("sha256:97c2fbd8b6ca9ba559e95995a7a0ab51e20a8def1e7d4eb399ddd0286da7e251")]
 fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
     let mut at = start;
     let mut created: u64 = 0;
@@ -44,7 +77,9 @@ fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
                 return None;
             }
         };
-        if index == 2 {
+        let position = index;
+        index += 1;
+        if position == 2 {
             let word = match payload::read_word(&data, field.start, field.end, 8) {
                 Some(value) => value,
                 None => {
@@ -56,7 +91,7 @@ fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
             }
             created = word.value;
         }
-        if index == 4 {
+        if position == 4 {
             let value = match optional_nonzero(&data, field.start, field.end, layout, 8) {
                 Some(n) => n,
                 None => {
@@ -65,17 +100,19 @@ fn timing_fields(data: &[u8], start: usize, layout: Layout) -> Option<Timing> {
             };
             ttl = value;
         }
-        if index == 5 {
+        if position == 5 {
             let value = match optional_nonzero(&data, field.start, field.end, layout, 4) {
                 Some(n) => n,
                 None => {
                     return None;
                 }
             };
+            if value > u32::MAX as u64 {
+                return None;
+            }
             nonce = value as u32;
         }
         at = field.end;
-        index += 1;
     }
     if at != data.len() {
         return None;
@@ -133,7 +170,13 @@ fn field_count_and_frame_identity() {
     assert ok == Some(Timing { creation_time_ms: 7, ttl_or_zero: 0, nonce_or_zero: 0 });
 }
 
-fn embedded_payload(envelope: &[u8], at: usize, layout: Layout) -> Option<Span> {
+#[contract_model("sha256:5aa1b0932d7ea83e279b71bf2c4ea134f7b20ccd3314bad9f5a71112b6afcc21")]
+fn embedded_payload(envelope: &[u8], at: usize, layout: Layout) -> Option<Span>
+    ensures match result {
+        Some(s) => at <= s.start <= s.end <= envelope.len(),
+        None => true,
+    }
+{
     let sig = match payload::read_field(&envelope, at, envelope.len(), layout) {
         Some(span) => span,
         None => {
@@ -275,7 +318,9 @@ fn entrypoint_framing_and_capacity() {
     assert fixed == Some(42) && wrong_layout == None;
 }
 
-fn network_literal_matches(hash: &[u8; 32], expected: &[u8]) -> bool {
+fn network_literal_matches(hash: &[u8; 32], expected: &[u8]) -> bool
+    ensures result ==> expected.len() == 74 && (hash[31] & 1) != 0
+{
     if expected.len() != 74 || (hash[31] & 1) == 0 {
         return false;
     }

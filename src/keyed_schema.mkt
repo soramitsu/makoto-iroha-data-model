@@ -14,10 +14,15 @@ struct Installed {
     count: usize,
 }
 
-fn id(data: &[u8], s: Span) -> bool {
+fn id(data: &[u8], s: Span) -> bool
+    requires s.start <= s.end <= data.len()
+    ensures result ==> s.start + 33 == s.end
+{
     s.end - s.start == 33 && data[s.start] == 32
 }
-fn eq32(data: &[u8], at: usize, b: &[u8; 32]) -> bool {
+fn eq32(data: &[u8], at: usize, b: &[u8; 32]) -> bool
+    requires at + 32 <= data.len()
+{
     let mut i: usize = 0;
     while i < 32
         decreases 32 - i
@@ -29,7 +34,10 @@ fn eq32(data: &[u8], at: usize, b: &[u8; 32]) -> bool {
     }
     true
 }
-fn compare(data: &[u8], a: Span, b: Span) -> i32 {
+fn compare(data: &[u8], a: Span, b: Span) -> i32
+    requires a.start <= a.end <= data.len()
+    requires b.start <= b.end <= data.len()
+{
     let mut i: usize = 0;
     while i < a.end - a.start && i < b.end - b.start
         decreases a.end - a.start - i
@@ -52,7 +60,12 @@ fn compare(data: &[u8], a: Span, b: Span) -> i32 {
         0
     }
 }
-fn ids(data: &[u8], s: Span, ordered: bool) -> Option<Installed> {
+fn ids(data: &[u8], s: Span, ordered: bool) -> Option<Installed>
+    ensures match result {
+        Some(v) => v.start + v.count * 34 <= data.len(),
+        None => true,
+    }
+{
     let mut r = compact_record::reader(&data, s);
     let n = compact_record::count(&data, &mut r);
     if !r.ok || n != (s.end - r.at) / 34 || (s.end - r.at) % 34 != 0 {
@@ -62,6 +75,7 @@ fn ids(data: &[u8], s: Span, ordered: bool) -> Option<Installed> {
     let mut i: usize = 0;
     let mut prev = Span { start: 0, end: 0 };
     while i < n
+        invariant prev.start <= prev.end <= data.len()
         decreases n - i
     {
         let f = compact_record::field(&data, &mut r);
@@ -73,13 +87,23 @@ fn ids(data: &[u8], s: Span, ordered: bool) -> Option<Installed> {
     }
     Some(Installed { start: start, count: n })
 }
-fn string(data: &[u8], s: Span) -> Option<Span> {
+fn string(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => v.start <= v.end <= data.len(),
+        None => true,
+    }
+{
     match payload::read_string(&data, s.start, s.end, Layout::Compact) {
         Some(t) => if t.end == s.end { Some(t) } else { None },
         None => None,
     }
 }
-fn codec_name(data: &[u8], s: Span) -> Option<Span> {
+fn codec_name(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => v.start <= v.end <= data.len() && v.end - v.start <= 192,
+        None => true,
+    }
+{
     let name = match string(&data, s) {
         Some(v) => v,
         None => {
@@ -103,7 +127,12 @@ fn codec_name(data: &[u8], s: Span) -> Option<Span> {
     }
     Some(name)
 }
-fn native_codec(data: &[u8], s: Span) -> Option<Span> {
+fn native_codec(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => v.start <= v.end <= data.len() && v.end - v.start <= 192,
+        None => true,
+    }
+{
     match compact_record::variant(&data, s, 0) {
         Some(inner) => codec_name(&data, inner),
         None => None,
@@ -156,7 +185,12 @@ fn selection_list(data: &[u8], s: Span, kind: u8) -> bool {
     }
     compact_record::done(&r)
 }
-fn selected(data: &[u8], s: Span) -> Option<Installed> {
+fn selected(data: &[u8], s: Span) -> Option<Installed>
+    ensures match result {
+        Some(v) => v.start + v.count * 34 <= data.len(),
+        None => true,
+    }
+{
     let mut r = compact_record::reader(&data, s);
     let kernel = compact_record::field(&data, &mut r);
     let profile = compact_record::field(&data, &mut r);
@@ -180,7 +214,18 @@ fn selected(data: &[u8], s: Span) -> Option<Installed> {
     }
     ids(&data, storage, true)
 }
-fn definition(data: &[u8], s: Span) -> Option<Table> {
+#[contract_model("sha256:2b48f1ba85c0ec9a5c29b9b377d2336bcec0f95c9e6f3456a7c12cb244330dcc")]
+fn definition(data: &[u8], s: Span) -> Option<Table>
+    ensures match result {
+        Some(v) => v.name.start <= v.name.end <= data.len()
+            && v.name.end - v.name.start <= 192
+            && v.key.start <= v.key.end <= data.len()
+            && v.key.end - v.key.start <= 192
+            && v.value.start <= v.value.end <= data.len()
+            && v.value.end - v.value.start <= 192,
+        None => true,
+    }
+{
     let storage = match compact_record::variant(&data, s, 2) {
         Some(v) => v,
         None => {
@@ -278,7 +323,9 @@ fn definition(data: &[u8], s: Span) -> Option<Table> {
     }
     Some(Table { name: name, key: key, value: v })
 }
-fn put(out: &mut [u8], at: usize, n: usize, word: u64) {
+fn put(out: &mut [u8], at: usize, n: usize, word: u64)
+    requires n <= 8 && at + n <= out.len()
+{
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -287,7 +334,10 @@ fn put(out: &mut [u8], at: usize, n: usize, word: u64) {
         i += 1;
     }
 }
-fn definition_id(data: &[u8], s: Span) -> Option<[u8; 32]> {
+#[contract_model("sha256:a8bcc5742996ac1a5b33c88e067a85f420b64e20fdf23e98bd89a062a39265f3")]
+fn definition_id(data: &[u8], s: Span) -> Option<[u8; 32]>
+    requires s.start <= s.end <= data.len()
+{
     let domain = b"iroha:runtime:definition:v1\0";
     // A nested canonical Storage descriptor has the same payload as its typed NRT0 frame.
     // Restore the stock nominal schema, framing flags, payload extent and CRC before hashing.
@@ -340,6 +390,9 @@ fn definition_id(data: &[u8], s: Span) -> Option<[u8; 32]> {
         }
     };
     let n = s.end - s.start;
+    if n > 16777216 {
+        return None;
+    }
     put(&mut header, 23, 8, n as u64);
     put(&mut header, 31, 8, crc);
     let mut meta = [0u8; 10];
@@ -358,20 +411,39 @@ fn definition_id(data: &[u8], s: Span) -> Option<[u8; 32]> {
     digest[31] |= 1;
     Some(digest)
 }
-fn install_index(data: &[u8], list: Installed, hash: &[u8; 32]) -> Option<usize> {
+fn matching_prefix(data: &[u8], p: usize, hash: &[u8; 32]) -> usize
+    requires p + 32 <= data.len()
+    ensures result <= 32
+{
+    let mut i: usize = 0;
+    while i < 32 && data[p + i] == hash[i]
+        invariant i <= 32
+        decreases 32 - i
+    {
+        i += 1;
+    }
+    i
+}
+
+fn install_index(data: &[u8], list: Installed, hash: &[u8; 32]) -> Option<usize>
+    requires list.start + list.count * 34 <= data.len()
+    ensures match result {
+        Some(v) => v < list.count,
+        None => true,
+    }
+{
     let mut lo: usize = 0;
     let mut hi = list.count;
     while lo < hi
+        invariant lo <= hi <= list.count
         decreases hi - lo
     {
         let mid = lo + (hi - lo) / 2;
         let p = list.start + mid * 34 + 2;
-        let mut i: usize = 0;
-        while i < 32 && data[p + i] == hash[i]
-            decreases 32 - i
-        {
-            i += 1;
+        if p > data.len() || data.len() - p < 32 {
+            return None;
         }
+        let i = matching_prefix(&data, p, &hash);
         if i == 32 {
             return Some(mid);
         }
@@ -386,13 +458,17 @@ fn install_index(data: &[u8], list: Installed, hash: &[u8; 32]) -> Option<usize>
 
 // Each installation has six u32 offsets. The seventh word carries a permutation
 // index, so reordering the descriptors in a valid deployment bundle is harmless.
-fn word(work: &[u8], at: usize) -> usize {
+fn word(work: &[u8], at: usize) -> usize
+    requires at + 4 <= work.len()
+{
     (work[at] as usize)
         | ((work[at + 1] as usize) << 8)
         | ((work[at + 2] as usize) << 16)
         | ((work[at + 3] as usize) << 24)
 }
-fn save(work: &mut [u8], at: usize, t: Table) {
+fn save(work: &mut [u8], at: usize, t: Table)
+    requires at + 24 <= work.len()
+{
     put(&mut work, at, 4, t.name.start as u64);
     put(&mut work, at + 4, 4, t.name.end as u64);
     put(&mut work, at + 8, 4, t.key.start as u64);
@@ -400,19 +476,35 @@ fn save(work: &mut [u8], at: usize, t: Table) {
     put(&mut work, at + 16, 4, t.value.start as u64);
     put(&mut work, at + 20, 4, t.value.end as u64);
 }
-fn range(work: &[u8], p: usize) -> Span {
+fn range(work: &[u8], p: usize) -> Span
+    requires p + 8 <= work.len()
+{
     Span { start: word(&work, p), end: word(&work, p + 4) }
 }
-fn permutation(work: &[u8], i: usize) -> usize {
+fn permutation(work: &[u8], i: usize) -> usize
+    requires i * 28 + 28 <= work.len()
+{
     word(&work, i * 28 + 24)
 }
 fn earlier(data: &[u8], work: &[u8], a: usize, b: usize) -> bool {
-    compare(&data, range(&work, a * 28), range(&work, b * 28)) < 0
+    if a >= work.len() / 28 || b >= work.len() / 28 {
+        return false;
+    }
+    let left = range(&work, a * 28);
+    let right = range(&work, b * 28);
+    left.start <= left.end
+        && left.end <= data.len()
+        && right.start <= right.end
+        && right.end <= data.len()
+        && compare(&data, left, right) < 0
 }
-fn sift(data: &[u8], work: &mut [u8], start: usize, end: usize) {
+fn sift(data: &[u8], work: &mut [u8], start: usize, end: usize)
+    requires start < end && end * 28 <= work.len()
+{
     let mut i = start;
     let root = permutation(&work, i);
     while i < end / 2
+        invariant i < end
         decreases end - i
     {
         let mut child = i * 2 + 1;
@@ -430,9 +522,12 @@ fn sift(data: &[u8], work: &mut [u8], start: usize, end: usize) {
     }
     put(&mut work, i * 28 + 24, 4, root as u64);
 }
-fn order(data: &[u8], work: &mut [u8], n: usize) {
+fn order(data: &[u8], work: &mut [u8], n: usize)
+    requires n * 28 <= work.len()
+{
     let mut i = n / 2;
     while i > 0
+        invariant i <= n
         decreases i
     {
         i -= 1;
@@ -440,6 +535,7 @@ fn order(data: &[u8], work: &mut [u8], n: usize) {
     }
     i = n;
     while i > 1
+        invariant i <= n
         decreases i
     {
         i -= 1;
@@ -450,57 +546,98 @@ fn order(data: &[u8], work: &mut [u8], n: usize) {
         sift(&data, &mut work, 0, i);
     }
 }
-fn copy_span(out: &mut [u8], at: usize, bytes: &[u8], s: Span) -> usize {
+fn copy_span(out: &mut [u8], at: usize, bytes: &[u8], s: Span) -> usize
+    requires s.start <= s.end <= bytes.len()
+    requires at + (s.end - s.start) <= out.len()
+    ensures result == at + (s.end - s.start)
+{
     let mut i = s.start;
     while i < s.end
+        invariant s.start <= i <= s.end
         decreases s.end - i
     {
-        out[at + i - s.start] = bytes[i];
+        out[at + (i - s.start)] = bytes[i];
         i += 1;
     }
-    at + s.end - s.start
+    at + (s.end - s.start)
 }
-fn absorb(h: &mut blake3::Stream, data: &[u8], s: Span) {
+fn absorb(h: &mut blake3::Stream, data: &[u8], s: Span) -> bool
+    requires s.end <= data.len()
+    ensures s.start == s.end ==> result && h == old(h)
+    ensures result ==> s.start <= s.end
+{
+    if s.start >= s.end {
+        return s.start == s.end;
+    }
     let mut i = s.start;
     while i < s.end
         decreases s.end - i
     {
         let ok = blake3::push(&mut h, data[i]);
-        assert ok;
+        if !ok {
+            return false;
+        }
         i += 1;
     }
+    true
 }
-fn hash_word(h: &mut blake3::Stream, n: usize) {
+fn hash_word(h: &mut blake3::Stream, n: usize) -> bool {
     let mut b = [0u8; 4];
     put(&mut b, 0, 4, n as u64);
-    absorb(&mut h, &b, Span { start: 0, end: 4 });
+    let ok = absorb(&mut h, &b, Span { start: 0, end: 4 });
+    ok
 }
-fn bound(data: &[u8], work: &[u8], n: usize, pin: &[u8; 32]) -> bool {
+fn bound(data: &[u8], work: &[u8], n: usize, pin: &[u8; 32]) -> bool
+    requires n * 28 <= work.len()
+{
     let context = b"iroha keyed State profile and schema v1";
     let mut h = blake3::start_derive(&context);
     let profile = keyed_lookup::profile_id();
-    absorb(&mut h, &profile, Span { start: 0, end: 32 });
+    let ok = absorb(&mut h, &profile, Span { start: 0, end: 32 });
+    if !ok {
+        return false;
+    }
     let domain = b"iroha:state-keyed-commitment:schema:v1\0";
-    absorb(&mut h, &domain, Span { start: 0, end: domain.len() });
-    hash_word(&mut h, n);
+    let ok = absorb(&mut h, &domain, Span { start: 0, end: domain.len() });
+    if !ok {
+        return false;
+    }
+    let ok = hash_word(&mut h, n);
+    if !ok {
+        return false;
+    }
     let mut i: usize = 0;
     while i < n
         decreases n - i
     {
         let idx = permutation(&work, i);
+        if idx >= n {
+            return false;
+        }
         if i > 0 && !earlier(&data, &work, permutation(&work, i - 1), idx) {
             return false;
         }
         let slot = idx * 28;
         let ok = blake3::push(&mut h, if word(&work, slot + 8) == 0 { 1u8 } else { 0u8 });
-        assert ok;
+        if !ok {
+            return false;
+        }
         let mut f: usize = 0;
         while f < 3
             decreases 3 - f
         {
             let s = range(&work, slot + 8 * f);
-            hash_word(&mut h, s.end - s.start);
-            absorb(&mut h, &data, s);
+            if s.start > s.end || s.end > data.len() {
+                return false;
+            }
+            let ok = hash_word(&mut h, s.end - s.start);
+            if !ok {
+                return false;
+            }
+            let ok = absorb(&mut h, &data, s);
+            if !ok {
+                return false;
+            }
             f += 1;
         }
         i += 1;
@@ -508,9 +645,30 @@ fn bound(data: &[u8], work: &[u8], n: usize, pin: &[u8; 32]) -> bool {
     let got = blake3::finish(&h);
     eq32(&got, 0, &pin)
 }
-fn emit(data: &[u8], work: &[u8], n: usize, size: usize, out: &mut [u8]) -> bool {
+fn emit_field(data: &[u8], s: Span, out: &mut [u8], at: usize, size: usize) -> Option<usize>
+    requires size <= out.len()
+    ensures match result {
+        Some(next) => at + 4 <= next <= size && next == at + 4 + (s.end - s.start),
+        None => out == old(out),
+    }
+{
+    if s.start > s.end
+        || s.end > data.len()
+        || at > size
+        || size - at < 4
+        || s.end - s.start > size - at - 4 {
+        return None;
+    }
+    put(&mut out, at, 4, (s.end - s.start) as u64);
+    let next = copy_span(&mut out, at + 4, &data, s);
+    Some(next)
+}
+
+fn emit(data: &[u8], work: &[u8], n: usize, size: usize, out: &mut [u8]) -> bool
+    requires n * 28 <= work.len()
+{
     let domain = b"iroha:state-keyed-commitment:schema:v1\0";
-    if size > out.len() {
+    if size < 43 || size > out.len() {
         return false;
     }
     let base = copy_span(&mut out, 0, &domain, Span { start: 0, end: domain.len() });
@@ -521,7 +679,13 @@ fn emit(data: &[u8], work: &[u8], n: usize, size: usize, out: &mut [u8]) -> bool
         decreases n - i
     {
         let idx = permutation(&work, i);
+        if idx >= n {
+            return false;
+        }
         let slot = idx * 28;
+        if at >= size {
+            return false;
+        }
         out[at] = if word(&work, slot + 8) == 0 { 1u8 } else { 0u8 };
         at += 1;
         let mut f: usize = 0;
@@ -529,18 +693,29 @@ fn emit(data: &[u8], work: &[u8], n: usize, size: usize, out: &mut [u8]) -> bool
             decreases 3 - f
         {
             let s = range(&work, slot + 8 * f);
-            put(&mut out, at, 4, (s.end - s.start) as u64);
-            at = copy_span(&mut out, at + 4, &data, s);
+            let next = emit_field(&data, s, &mut out, at, size);
+            at = match next {
+                Some(next) => next,
+                None => {
+                    return false;
+                }
+            };
             f += 1;
         }
         i += 1;
     }
     at == size
 }
-fn describe(data: &[u8], defs: Span, list: Installed, work: &mut [u8]) -> Option<usize> {
+fn describe(data: &[u8], defs: Span, list: Installed, work: &mut [u8]) -> Option<usize>
+    requires list.start + list.count * 34 <= data.len()
+    ensures match result {
+        Some(v) => list.count * 28 <= work.len() && 43 <= v,
+        None => true,
+    }
+{
     let mut r = compact_record::reader(&data, defs);
     let count = compact_record::count(&data, &mut r);
-    if !r.ok || count != list.count || count > work.len() / 28 {
+    if !r.ok || count != list.count || count > 16777216 || count > work.len() / 28 {
         return None;
     }
     let mut i: usize = 0;
@@ -553,7 +728,10 @@ fn describe(data: &[u8], defs: Span, list: Installed, work: &mut [u8]) -> Option
     }
     let mut size: usize = 43;
     i = 0;
+    // Each row has one tag, three u32 lengths and three names of at most 192 bytes.
     while i < count
+        invariant i <= count
+        invariant 43 <= size <= 43 + i * 589
         decreases count - i
     {
         let s = compact_record::field(&data, &mut r);

@@ -17,9 +17,17 @@ pub struct Metadata {
 }
 /// Project the unique typed consensus_handshake_meta instruction in the complete framed
 /// height-one original. The caller separately authenticates its exact issuer and deployment.
-pub fn read(wire: &[u8], used: usize) -> Option<Metadata>;
+pub fn read(wire: &[u8], used: usize) -> Option<Metadata>
+    ensures match result {
+        Some(v) => 41 <= used <= wire.len() && used <= 8388608,
+        None => true,
+    };
 /// Parse and intrinsically validate the signed handshake's original Norito JSON text.
-pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata>;
+pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata>
+    ensures match result {
+        Some(v) => span.start < span.end <= wire.len() && v.layout.max_chunks > 0,
+        None => true,
+    };
 
 /// The signed first-release validator election parameters, including full currency and timing bounds.
 #[derive(Copy)]
@@ -45,21 +53,141 @@ pub struct Initial {
 /// permissioned genesis still validates any present NPoS custom parameter. A native
 /// NPoS genesis additionally requires the frozen Global XOR precision and epoch bounds.
 /// The deployment, block, transaction and issuer signatures are checked by the caller.
-pub fn initial(wire: &[u8], used: usize) -> Option<Initial>;
+pub fn initial(wire: &[u8], used: usize) -> Option<Initial>
+    ensures match result {
+        Some(v) => 41 <= used <= wire.len() && used <= 8388608,
+        None => true,
+    };
 /// Project the complete election from a signed NPoS original after validating its mode.
-pub fn election(wire: &[u8], used: usize) -> Option<Election>;
+pub fn election(wire: &[u8], used: usize) -> Option<Election>
+    ensures match result {
+        Some(v) => 41 <= used <= wire.len() && used <= 8388608,
+        None => true,
+    };
 /// Parse the signed NPoS JSON and check the active election bounds for native NPoS.
-pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election>;
+pub fn election_parameters(wire: &[u8], span: Span) -> Option<Election>
+    ensures match result {
+        Some(v) => span.start < span.end <= wire.len()
+            && 4 <= v.max_validators <= 31
+            && 3 <= v.epoch_length_blocks
+            && v.min_self_bond.scale <= 9 && v.min_nomination_bond.scale <= 9,
+        None => true,
+    };
 
 /// Return the verified native election only for a signed NPoS mode.
-pub fn initial_election(original: &Initial) -> Option<Election>;
+pub fn initial_election(original: &Initial) -> Option<Election>
+    ensures result == (if original.handshake.npos { Some(original.election) } else { None });
 
 /// Compute Rust's V1 consensus configuration fingerprint from the signed explicit parameters
 /// and the canonical, complete initial epoch frame. The caller must derive that epoch from
 /// this same issuer-authenticated block before using the result as a handshake identity.
-pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]>;
+pub fn configuration(wire: &[u8], used: usize, epoch: &[u8], epoch_len: usize) -> Option<[u8; 32]>
+    ensures match result {
+        Some(v) => 41 <= used <= wire.len() && used <= 8388608
+            && 40 <= epoch_len <= epoch.len() && epoch_len <= 8192,
+        None => true,
+    };
 
 /// Locate the intact original JSON value of the sole typed root_fees_v1 SetParameter
 /// in the canonical height-one block. The caller authenticates the original signatures
 /// and validates the monetary policy against the signed root scope before using it.
-pub fn root_fee_json(wire: &[u8], used: usize) -> Option<Span>;
+pub fn root_fee_json(wire: &[u8], used: usize) -> Option<Span>
+    ensures match result {
+        Some(v) => 41 <= used <= wire.len() && used <= 8388608
+            && 0 < v.start <= v.end <= used,
+        None => true,
+    };
+
+const EMPTY_HANDSHAKE: Metadata = Metadata {
+    npos: false,
+    block_cadence_ms: 0,
+    wire_protocol_version: 0,
+    consensus_fingerprint: [0u8; 32],
+    layout: DaLayout { chunk_size: 0, data_shards: 0, parity_shards: 0, max_payload: 0, max_chunks: 0 },
+    nexus_amx_context_hash: [0u8; 32],
+    execution_policy_hash: [0u8; 32],
+    dataspace_id: 0,
+    parent_network: [0u8; 32],
+};
+const EMPTY_ELECTION: Election = Election {
+    epoch_seed: [0u8; 32],
+    epoch_length_blocks: 0,
+    xor_asset_definition_id: [0u8; 16],
+    max_validators: 0,
+    min_self_bond: quantity::Quantity { magnitude: [0u8; 64], scale: 0 },
+    min_nomination_bond: quantity::Quantity { magnitude: [0u8; 64], scale: 0 },
+    finality_margin_blocks: 0,
+    evidence_horizon_blocks: 0,
+    activation_lag_blocks: 0,
+    slashing_delay_blocks: 0,
+};
+const EMPTY_INITIAL: Initial = Initial { handshake: EMPTY_HANDSHAKE, election: EMPTY_ELECTION };
+
+example read([1], 1) == None;
+example read([1], 2) != Some(EMPTY_HANDSHAKE);
+example metadata([123, 125], Span { start: 1, end: 1 }) == None;
+example metadata([123, 125], Span { start: 2, end: 1 }) != Some(EMPTY_HANDSHAKE);
+example initial([], 0) == None;
+example initial([1], 1) != Some(EMPTY_INITIAL);
+example election([1], 1) == None;
+example election([1], 2) != Some(EMPTY_ELECTION);
+example election_parameters([123, 125], Span { start: 0, end: 3 }) == None;
+example election_parameters([123, 125], Span { start: 1, end: 1 }) != Some(EMPTY_ELECTION);
+example initial_election(EMPTY_INITIAL) == None;
+example initial_election(EMPTY_INITIAL) != Some(EMPTY_ELECTION);
+example configuration([1], 1, [], 0) == None;
+example configuration([1], 1, [], 8193) != Some([0u8; 32]);
+example root_fee_json([], 0) == None;
+example root_fee_json([1], 1) != Some(Span { start: 0, end: 1 });
+
+// An initial digit without a redundant leading zero bounds the scan to
+// at most 20 significant digits before a result, separator or overflow.
+spec fn decimal_start(data: Seq<u8>, at: int, end: int) -> bool {
+    0 <= at < end <= data.len() && 48 <= data[at] <= 57
+        && (at + 1 == end || data[at] != 48)
+}
+
+// A non-digit ends the whole-range claim (-2). A checked overflow (-1)
+// poisons the cursor even if more bytes follow.
+spec fn decimal_tail(data: Seq<u8>, at: int, left: int, n: int) -> int
+    requires 0 <= at && 0 <= left && at + left <= data.len()
+    decreases left
+{
+    if left == 0 { n }
+    else if data[at] < 48 || data[at] > 57 { -2 }
+    else {
+        let v = data[at] - 48;
+        if n > (u64::MAX - v) / 10 { -1 }
+        else { decimal_tail(data, at + 1, left - 1, n * 10 + v) }
+    }
+}
+
+spec fn hex_digit(b: u8) -> int {
+    if 48 <= b <= 57 { b - 48 }
+    else if 65 <= b <= 70 { b - 55 }
+    else if 97 <= b <= 102 { b - 87 }
+    else { 255 }
+}
+
+spec fn code_unit(d: Seq<u8>, at: int, n: int) -> int
+    requires 0 <= at && 0 <= n <= 4 && at + n <= d.len()
+    decreases n
+{
+    if n == 0 { 0 }
+    else { 16 * code_unit(d, at, n - 1) + hex_digit(d[at + n - 1]) }
+}
+
+// A leading high surrogate must be followed by a second Unicode escape.
+spec fn orphan_lead(d: Seq<u8>, at: int, end: int) -> bool {
+    0 <= at && at + 7 <= end <= d.len()
+        && d[at] == 34 && d[at + 1] == 92 && d[at + 2] == 117
+        && 55296 <= code_unit(d, at + 3, 4) <= 56319
+        && (at + 9 > end || d[at + 7] != 92 || d[at + 8] != 117)
+}
+
+// A closing bracket cannot immediately follow an array separator.
+spec fn no_array_close(d: Seq<u8>, at: int, end: int) -> bool
+    requires 0 <= at <= end <= d.len()
+{
+    forall |i in at + 1..end| d[i] != 93 || d[i - 1] == 44
+}

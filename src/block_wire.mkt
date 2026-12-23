@@ -48,7 +48,15 @@ pub fn remaining(d: &Decoder) -> usize {
 
 // A present option consists of tag one, the canonical length, and exactly
 // that many bytes. Eleven retained bytes cover the tag and any u64 length.
-fn option_matches(prefix: &[u8; 11], length: usize) -> bool {
+fn option_matches(prefix: &[u8; 11], length: usize) -> bool
+    ensures prefix[0] == 0 ==> (result == (length == 1))
+    ensures result ==> length > 0 && prefix[0] <= 1
+    ensures prefix[0] == 1 && result ==> length >= 2 && (prefix[1] < 128 || length >= 3)
+    ensures prefix[0] == 1 && length >= 2 && prefix[1] < 128
+        ==> result == (length == 2 + prefix[1] as int)
+    ensures prefix[0] == 1 && length >= 3 && prefix[1] >= 128 && prefix[2] < 128
+        ==> result == (prefix[2] != 0 && length == 3 + (prefix[1] as int - 128) + 128 * prefix[2] as int)
+{
     if length == 0 {
         return false;
     }
@@ -57,6 +65,20 @@ fn option_matches(prefix: &[u8; 11], length: usize) -> bool {
     }
     if prefix[0] != 1 {
         return false;
+    }
+    // A terminal group always has its high bit clear. Decode the one-
+    // and two-group forms directly, ruling out a redundant high zero.
+    if length < 2 {
+        return false;
+    }
+    if prefix[1] < 128 {
+        return length == 2 + prefix[1] as usize;
+    }
+    if length < 3 || prefix[2] == 0 {
+        return false;
+    }
+    if prefix[2] < 128 {
+        return length == 3 + (prefix[1] as usize - 128) + 128 * prefix[2] as usize;
     }
     let end = if length < 11 { length } else { 11 };
     match payload::read_length(&prefix, 1, end, Layout::Compact) {
@@ -111,7 +133,10 @@ fn length_byte(d: &mut Decoder, byte: u8) -> bool {
 
 // These four fields commit directly to HashOf::new of the present value.
 // DA commitments and pin intents have separate versioned tree projections.
-fn direct_hash_field(field: usize) -> usize {
+fn direct_hash_field(field: usize) -> usize
+    ensures result == (if field == 5 { 3 } else if field == 7 { 6 }
+        else if field == 8 { 11 } else if field == 9 { 10 } else { 0 })
+{
     if field == 5 {
         return 3;
     }
@@ -195,6 +220,9 @@ fn matches_bundle(d: &Decoder, index: usize) -> bool {
 
 fn body_byte(d: &mut Decoder, byte: u8) -> bool {
     if d.field == 2 {
+        if d.position >= d.header.len() {
+            return false;
+        }
         d.header[d.position] = byte;
     }
     if d.field == 3 {
@@ -213,6 +241,9 @@ fn body_byte(d: &mut Decoder, byte: u8) -> bool {
     if d.field >= 4 && d.position < 11 {
         d.prefix[d.position] = byte;
     }
+    if d.position >= d.length {
+        return false;
+    }
     d.position += 1;
     if d.position != d.length {
         return true;
@@ -224,6 +255,9 @@ fn body_byte(d: &mut Decoder, byte: u8) -> bool {
         return false;
     }
     if d.field == 9 && d.left != d.after_payload {
+        return false;
+    }
+    if d.field >= 12 {
         return false;
     }
     d.field += 1;

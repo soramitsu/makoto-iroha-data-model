@@ -21,9 +21,65 @@ pub struct Verifier {
     failed: bool,
 }
 
-pub fn start(deployment: Deployment) -> Verifier;
-pub fn push(v: &mut Verifier, byte: u8) -> bool;
+pub fn start(deployment: Deployment) -> Verifier
+    ensures result.deployment == deployment
+    ensures !result.failed && result.used == 0 && result.field == 0
+        && result.left == 0 && result.authority_len == 0;
+pub fn push(v: &mut Verifier, byte: u8) -> bool
+    ensures result == !v.failed
+    ensures old(v).failed ==> v == old(v)
+    ensures old(v).field == 0 && old(v).left == 0 && old(v).used == 0
+        && byte < 128 && byte != (if old(v).deployment.genesis { 4 } else { 37 }) ==> !result;
+
+// A compact field contains a fixed-width count and one length byte
+// before each signature byte. The field length excludes its own prefix.
+spec fn signature_header(data: Seq<u8>) -> bool {
+    data.len() == 138 && data[0] == 136 && data[1] == 1 && data[2] == 64
+        && data[3] == 0 && data[4] == 0 && data[5] == 0 && data[6] == 0
+        && data[7] == 0 && data[8] == 0 && data[9] == 0
+}
+
+spec fn well_formed_signature(data: Seq<u8>) -> bool {
+    signature_header(data) && (forall |j in 0..64| data[10 + 2 * j] == 1)
+}
+
+spec fn element_lengths(data: Seq<u8>, n: int) -> bool {
+    data.len() == 138 && 0 <= n <= 64 && forall |j in 0..n| data[10 + 2 * j] == 1
+}
+
+spec fn signature_bytes(data: Seq<u8>, sig: [u8; 64]) -> bool {
+    data.len() == 138 && forall |j in 0..64| data[11 + 2 * j] == sig[j]
+}
 
 /// Check the compact TransactionSignature over the marked bare payload digest.
 /// This authenticates bytes. Instruction semantics and permissions are separate.
-pub fn verify(v: &Verifier, signature: &[u8]) -> bool;
+pub fn verify(v: &Verifier, signature: &[u8]) -> bool
+    ensures result ==> !v.failed && v.field == 9 && v.used == 0 && v.left == 0;
+
+const DEPLOYMENT: Deployment = Deployment { genesis: true, network: [0u8; 32] };
+
+spec fn verifier(deployment: Deployment, failed: bool) -> Verifier {
+    Verifier {
+        deployment: deployment,
+        hash: blake2::initial_stream(),
+        authority: [0u8; 16533],
+        authority_len: 0,
+        prefix: [0u8; 10],
+        used: 0,
+        field: 0,
+        left: 0,
+        failed: failed,
+    }
+}
+
+/// Initial streaming state for an enclosing signed-transaction reader.
+pub spec fn initial(deployment: Deployment) -> Verifier {
+    verifier(deployment, false)
+}
+
+example start(DEPLOYMENT) == initial(DEPLOYMENT);
+example start(DEPLOYMENT) != verifier(DEPLOYMENT, true);
+example push(verifier(DEPLOYMENT, true) => verifier(DEPLOYMENT, true), 0) == false;
+example push(verifier(DEPLOYMENT, true) => verifier(DEPLOYMENT, true), 255) != true;
+example verify(initial(DEPLOYMENT), []) == false;
+example verify(initial(DEPLOYMENT), [0u8; 138]) != true;

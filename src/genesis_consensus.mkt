@@ -35,11 +35,25 @@ struct Token {
     bytes: [u8; 155],
     used: usize,
 }
-fn peek(d: &[u8], c: &Cursor) -> u8 {
+fn peek(d: &[u8], c: &Cursor) -> u8
+    requires c.at <= c.end <= d.len()
+    ensures result != 0 ==> c.at < c.end
+    ensures result == (if c.at < c.end { d[c.at] } else { 0u8 })
+{
     if c.at < c.end { d[c.at] } else { 0 }
 }
-fn ws(d: &[u8], c: &mut Cursor) {
+fn ws(d: &[u8], c: &mut Cursor)
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures c.ok == old(c).ok
+    ensures old(c).at < c.at ==> d[c.at - 1] != 44
+    ensures old(c).at < c.end && (d[old(c).at] == 91 || d[old(c).at] == 34 || 48 <= d[old(c).at] <= 57) ==> c.at == old(c).at
+{
     while c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
+        invariant c.ok == old(c).ok
+        invariant old(c).at < c.at ==> d[c.at - 1] != 44
+        invariant old(c).at < c.end && (d[old(c).at] == 91 || d[old(c).at] == 34 || 48 <= d[old(c).at] <= 57) ==> c.at == old(c).at
         decreases c.end - c.at
     {
         let v = d[c.at];
@@ -49,7 +63,13 @@ fn ws(d: &[u8], c: &mut Cursor) {
         c.at += 1;
     }
 }
-fn take(d: &[u8], c: &mut Cursor, b: u8) -> bool {
+fn take(d: &[u8], c: &mut Cursor, b: u8) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures result ==> old(c).at < c.at
+    ensures !result ==> !c.ok
+    ensures result && old(c).at < old(c).end && d[old(c).at] == 34 ==> c.at == old(c).at + 1
+{
     ws(&d, &mut c);
     if c.at == c.end || d[c.at] != b {
         c.ok = false;
@@ -58,7 +78,9 @@ fn take(d: &[u8], c: &mut Cursor, b: u8) -> bool {
     c.at += 1;
     true
 }
-fn digit(b: u8) -> u8 {
+fn digit(b: u8) -> u8
+    ensures result == hex_digit(b)
+{
     if b >= 48 && b <= 57 {
         return b - 48;
     }
@@ -70,7 +92,11 @@ fn digit(b: u8) -> u8 {
     }
     255
 }
-fn unit(d: &[u8], c: &mut Cursor) -> u32 {
+fn unit(d: &[u8], c: &mut Cursor) -> u32
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures c.ok ==> old(c).ok && c.at == old(c).at + 4 && result == code_unit(d, old(c).at as int, 4)
+{
     if c.end - c.at < 4 {
         c.ok = false;
         return 0;
@@ -78,6 +104,14 @@ fn unit(d: &[u8], c: &mut Cursor) -> u32 {
     let mut n: u32 = 0;
     let mut i: usize = 0;
     while i < 4
+        invariant c.at == old(c).at + i && i <= 4 && c.end == old(c).end
+        invariant i == 0 ==> n == 0
+        invariant i <= 1 ==> n <= 15
+        invariant i <= 2 ==> n <= 255
+        invariant i <= 3 ==> n <= 4095
+        invariant n <= 65535
+        invariant c.ok == old(c).ok
+        invariant n == code_unit(d, old(c).at as int, i as int)
         decreases 4 - i
     {
         let b = digit(d[c.at]);
@@ -93,13 +127,24 @@ fn unit(d: &[u8], c: &mut Cursor) -> u32 {
 }
 // Every recognized scalar and key is ASCII. Longer or non-ASCII strings are still
 // consumed and validated, including Unicode surrogate pairs, for skipped enum fields.
-fn string(d: &[u8], c: &mut Cursor) -> Token {
+#[contract_model("sha256:3227d0a86565e4e5210948da7a63f4c37314ef80f16f50aa3f1ee008ee63275f")]
+fn string(d: &[u8], c: &mut Cursor) -> Token
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures c.ok ==> old(c).at < c.at && d[c.at - 1] == 34
+    ensures orphan_lead(d, old(c).at as int, old(c).end as int) ==> !c.ok
+{
     let mut t = Token { bytes: [0u8; 155], used: 0 };
     let consumed = take(&d, &mut c, 34);
     if !consumed {
         return t;
     }
     while c.ok && c.at < c.end
+        invariant old(c).at < c.at
+        invariant c.at <= c.end
+        invariant c.end == old(c).end
+        invariant t.used <= c.at
+        invariant c.ok && orphan_lead(d, old(c).at as int, old(c).end as int) ==> c.at == old(c).at + 1
         decreases c.end - c.at
     {
         let b = d[c.at];
@@ -160,6 +205,7 @@ fn string(d: &[u8], c: &mut Cursor) -> Token {
     c.ok = false;
     t
 }
+#[contract_model("sha256:e468484e526717525ee317ddade8fb4bf72f58a85a5102c034f42470fa85fed7")]
 fn same(t: &Token, s: &[u8]) -> bool {
     if t.used != s.len() || t.used > t.bytes.len() {
         return false;
@@ -175,14 +221,23 @@ fn same(t: &Token, s: &[u8]) -> bool {
     }
     true
 }
-fn word(d: &[u8], c: &mut Cursor, s: &[u8]) -> bool {
+fn word(d: &[u8], c: &mut Cursor, s: &[u8]) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures result ==> old(c).at + s.len() <= c.at
+    ensures result && s.len() > 0 ==> 0 < c.at && d[c.at - 1] == s[s.len() - 1]
+{
     ws(&d, &mut c);
     if s.len() > c.end - c.at {
         c.ok = false;
         return false;
     }
+    let start = c.at;
     let mut i: usize = 0;
     while i < s.len()
+        invariant c.at == start && c.end == old(c).end
+        invariant i <= s.len()
+        invariant i > 0 ==> d[c.at + i - 1] == s[i - 1]
         decreases s.len() - i
     {
         if d[c.at + i] != s[i] {
@@ -194,11 +249,26 @@ fn word(d: &[u8], c: &mut Cursor, s: &[u8]) -> bool {
     c.at += s.len();
     true
 }
-fn decimal(d: &[u8], c: &mut Cursor) -> u64 {
+#[contract_model("sha256:d41ae3b8e8710a97825ee33de79ef63f7871ebef480f8f8d11d5ad600eb98cb9")]
+fn decimal(d: &[u8], c: &mut Cursor) -> u64
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures old(c).ok && decimal_start(d, old(c).at as int, old(c).end as int) ==>
+        (decimal_tail(d, old(c).at as int, old(c).end - old(c).at, 0) >= 0 ==>
+            c.ok && c.at == c.end && result == decimal_tail(d, old(c).at as int, old(c).end - old(c).at, 0))
+    ensures old(c).ok && decimal_start(d, old(c).at as int, old(c).end as int)
+        && decimal_tail(d, old(c).at as int, old(c).end - old(c).at, 0) == -1 ==> !c.ok
+{
     ws(&d, &mut c);
     let mut n: u64 = 0;
     let first = c.at;
     while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end && first <= c.at
+        invariant c.ok == old(c).ok
+        invariant decimal_start(d, old(c).at as int, old(c).end as int) ==> first == old(c).at
+        invariant decimal_start(d, old(c).at as int, old(c).end as int) ==>
+            decimal_tail(d, old(c).at as int, old(c).end - old(c).at, 0)
+                == decimal_tail(d, c.at as int, c.end - c.at, n as int)
         decreases c.end - c.at
     {
         let b = d[c.at];
@@ -215,7 +285,9 @@ fn decimal(d: &[u8], c: &mut Cursor) -> u64 {
     }
     n
 }
-fn hash_text(t: &Token, start: usize, style: u8) -> Option<[u8; 32]> {
+fn hash_text(t: &Token, start: usize, style: u8) -> Option<[u8; 32]>
+    requires start <= t.bytes.len()
+{
     if start + 64 > t.used || t.used > t.bytes.len() {
         return None;
     }
@@ -238,7 +310,31 @@ fn hash_text(t: &Token, start: usize, style: u8) -> Option<[u8; 32]> {
     }
     Some(out)
 }
-fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32] {
+fn tagged_hash(t: &Token) -> bool {
+    if t.used != 74
+        || t.bytes[0] != 104
+        || t.bytes[1] != 97
+        || t.bytes[2] != 115
+        || t.bytes[3] != 104
+        || t.bytes[4] != 58
+        || t.bytes[69] != 35 {
+        return false;
+    }
+    let tag = b"hash";
+    let mut original = [0u8; 74];
+    let mut i: usize = 0;
+    while i < original.len()
+        decreases original.len() - i
+    {
+        original[i] = t.bytes[i];
+        i += 1;
+    }
+    literal::parse(&tag, &original) != None
+}
+fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32]
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let t = string(&d, &mut c);
     let mut start: usize = 0;
     if style == 1 {
@@ -247,25 +343,7 @@ fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32] {
         }
         start = 2;
     } else if style == 2 {
-        if t.used != 74
-            || t.bytes[0] != 104
-            || t.bytes[1] != 97
-            || t.bytes[2] != 115
-            || t.bytes[3] != 104
-            || t.bytes[4] != 58
-            || t.bytes[69] != 35 {
-            c.ok = false;
-        }
-        let tag = b"hash";
-        let mut original = [0u8; 74];
-        let mut i: usize = 0;
-        while i < original.len()
-            decreases original.len() - i
-        {
-            original[i] = t.bytes[i];
-            i += 1;
-        }
-        if literal::parse(&tag, &original) == None {
+        if !tagged_hash(&t) {
             c.ok = false;
         }
         start = 5;
@@ -285,23 +363,31 @@ fn hash(d: &[u8], c: &mut Cursor, style: u8) -> [u8; 32] {
         }
     }
 }
-fn number_token(d: &[u8], c: &mut Cursor) -> bool {
+fn number_token(d: &[u8], c: &mut Cursor) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures result ==> old(c).at < c.at && d[c.at - 1] != 44
+{
     if peek(&d, &c) == 45 {
         c.at += 1;
     }
     let initial = c.at;
     while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end && initial <= c.at
+        invariant initial < c.at ==> d[c.at - 1] != 44
         decreases c.end - c.at
     {
         c.at += 1;
     }
-    if c.at == initial || (c.at - initial > 1 && d[initial] == 48) {
+    if c.at <= initial || (c.at - initial > 1 && d[initial] == 48) {
         return false;
     }
     if peek(&d, &c) == 46 {
         c.at += 1;
         let start = c.at;
         while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+            invariant old(c).at < c.at <= c.end && c.end == old(c).end
+            invariant start <= c.at && (start < c.at ==> d[c.at - 1] != 44)
             decreases c.end - c.at
         {
             c.at += 1;
@@ -319,6 +405,8 @@ fn number_token(d: &[u8], c: &mut Cursor) -> bool {
         }
         let start = c.at;
         while c.at < c.end && d[c.at] >= 48 && d[c.at] <= 57
+            invariant old(c).at < c.at <= c.end && c.end == old(c).end
+            invariant start <= c.at && (start < c.at ==> d[c.at - 1] != 44)
             decreases c.end - c.at
         {
             c.at += 1;
@@ -331,7 +419,13 @@ fn number_token(d: &[u8], c: &mut Cursor) -> bool {
 }
 // Only the two Rust root-scope records skip unknown fields. Root depth is one;
 // Norito permits a value at depth 33 and refuses its child at depth 34.
+#[contract_model("sha256:160856f4b7f63c26592c766d28e8217ada67c1122c57697df341f913ad60a677")]
 fn skip_value(d: &[u8], c: &mut Cursor, remaining: usize) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures result ==> old(c).at < c.at && d[c.at - 1] != 44
+    ensures old(c).at < old(c).end && d[old(c).at] == 91
+        && no_array_close(d, old(c).at as int, old(c).end as int) ==> !result
     decreases remaining
 {
     let v_null = b"null";
@@ -367,10 +461,17 @@ fn skip_value(d: &[u8], c: &mut Cursor, remaining: usize) -> bool
     let close = if b == 123 { 125u8 } else { 93u8 };
     let mut first = true;
     while c.ok && c.at < c.end
+        invariant old(c).at < c.at <= c.end && c.end == old(c).end
+        invariant d[c.at - 1] != 44
         decreases c.end - c.at
     {
         ws(&d, &mut c);
         if peek(&d, &c) == close {
+            proof {
+                if b == 91 {
+                    array_close(d, old(c).at as int, c.at as int, c.end as int);
+                }
+            }
             c.at += 1;
             return true;
         }
@@ -400,7 +501,11 @@ struct Members {
     started: bool,
 }
 // None closes the object; a malformed key or separator also poisons the input cursor.
-fn next_member(d: &[u8], c: &mut Cursor, members: &mut Members) -> Option<Token> {
+fn next_member(d: &[u8], c: &mut Cursor, members: &mut Members) -> Option<Token>
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+    ensures match result { Some(t) => old(c).at < c.at, None => true, }
+{
     ws(&d, &mut c);
     if peek(&d, &c) == 125 {
         c.at += 1;
@@ -417,7 +522,10 @@ fn next_member(d: &[u8], c: &mut Cursor, members: &mut Members) -> Option<Token>
     let separator = take(&d, &mut c, 58);
     if c.ok && separator { Some(name) } else { None }
 }
-fn encoding(d: &[u8], c: &mut Cursor) -> bool {
+fn encoding(d: &[u8], c: &mut Cursor) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_encoding = b"encoding";
     let v_reed_solomon16 = b"reed_solomon16";
     let v_details = b"details";
@@ -431,6 +539,7 @@ fn encoding(d: &[u8], c: &mut Cursor) -> bool {
     let mut members = Members { started: false };
 
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -465,7 +574,10 @@ fn encoding(d: &[u8], c: &mut Cursor) -> bool {
     false
 }
 
-fn layout(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+fn layout(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_chunk_size_bytes = b"chunk_size_bytes";
     let v_data_shards = b"data_shards";
     let v_parity_shards = b"parity_shards";
@@ -481,6 +593,7 @@ fn layout(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     let mut members = Members { started: false };
 
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -556,7 +669,10 @@ fn layout(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     false
 }
 
-fn attachment(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+fn attachment(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_parent_network_id = b"parent_network_id";
     let v_dataspace_id = b"dataspace_id";
 
@@ -568,6 +684,7 @@ fn attachment(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     let mut members = Members { started: false };
 
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -602,7 +719,10 @@ fn attachment(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     false
 }
 
-fn scope(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+fn scope(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_kind = b"kind";
     let v_dataspace = b"dataspace";
     let v_global = b"global";
@@ -617,6 +737,7 @@ fn scope(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     let mut members = Members { started: false };
     let mut priv_scope = false;
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -664,7 +785,10 @@ fn scope(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     false
 }
 
-fn context(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+fn context(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_da_layout = b"da_layout";
     let v_root_scope = b"root_scope";
     let v_nexus_amx_context_hash = b"nexus_amx_context_hash";
@@ -678,6 +802,7 @@ fn context(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     let mut members = Members { started: false };
 
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -724,7 +849,10 @@ fn context(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     false
 }
 
-fn handshake(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
+fn handshake(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool
+    requires c.at <= c.end <= d.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let v_mode = b"mode";
     let v_Npos = b"Npos";
     let v_Permissioned = b"Permissioned";
@@ -741,6 +869,7 @@ fn handshake(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     let mut members = Members { started: false };
 
     while c.ok && c.at < c.end
+        invariant old(c).at <= c.at <= c.end && c.end == old(c).end
         decreases c.end - c.at
     {
         let part = next_member(&d, &mut c, &mut members);
@@ -802,7 +931,7 @@ fn handshake(d: &[u8], c: &mut Cursor, m: &mut Metadata) -> bool {
     false
 }
 pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata> {
-    if span.start > span.end
+    if span.start >= span.end
         || span.end > wire.len()
         || !simdutf8::valid_utf8(&wire, span.start, span.end) {
         return None;
@@ -831,7 +960,7 @@ pub fn metadata(wire: &[u8], span: Span) -> Option<Metadata> {
     Some(m)
 }
 fn exact(d: &[u8], s: Span, expected: &[u8]) -> bool {
-    if s.end - s.start != expected.len() {
+    if s.start > s.end || s.end > d.len() || s.end - s.start != expected.len() {
         return false;
     }
     let mut i: usize = 0;
@@ -912,7 +1041,8 @@ fn parameter(d: &[u8], op: Span, found: &mut Found) -> bool {
         if choice.value >= 8 {
             return false;
         }
-        let bit = 1u8 << (choice.value as u32);
+        let flags = [1u8, 2, 4, 8, 16, 32, 64, 128];
+        let bit = flags[choice.value as usize];
         if (found.parameter_mask & bit) != 0 {
             return false;
         }
@@ -1071,7 +1201,13 @@ fn selections(
     election: bool,
     collect_parameters: bool,
     collect_fees: bool,
-) -> Option<Found> {
+) -> Option<Found>
+    ensures match result {
+        Some(f) => 41 <= used <= wire.len() && used <= 8388608
+            && f.fees.start <= f.fees.end <= used,
+        None => true,
+    }
+{
     let v_x00 = b"\x00";
 
     if used > 8388608 {
@@ -1132,7 +1268,8 @@ fn selections(
         }
         i += 1;
     }
-    if !done(&seq) || found.handshake.start == 0 {
+    if !done(&seq) || found.handshake.start == 0
+        || found.fees.start > found.fees.end || found.fees.end > used {
         return None;
     }
     Some(found)
@@ -1180,7 +1317,9 @@ fn scope_extension_skips_one_complete_json_value() {
     assert !refused;
 }
 
-fn empty_election() -> Election {
+fn empty_election() -> Election
+    ensures result == EMPTY_ELECTION
+{
     Election {
         epoch_seed: [0u8; 32],
         epoch_length_blocks: 0,
@@ -1194,11 +1333,38 @@ fn empty_election() -> Election {
         slashing_delay_blocks: 0,
     }
 }
-fn bond(wire: &[u8], c: &mut Cursor) -> Option<quantity::Quantity> {
+fn bond(wire: &[u8], c: &mut Cursor) -> Option<quantity::Quantity>
+    requires c.at <= c.end <= wire.len()
+    ensures c.end == old(c).end && old(c).at <= c.at <= c.end
+{
     let t = string(&wire, &mut c);
     quantity::parse_decimal(&t.bytes, 0, t.used)
 }
-fn valid_election(p: &Election, active: bool) -> bool {
+fn valid_election(p: &Election, active: bool) -> bool
+    ensures !result ==> p.xor_asset_definition_id == b"\x5e\xcd\x1e\x80\xac\x7d\x4d\x18\xb2\x27\x72\x09\x1a\x73\xfc\x13"
+        || p.epoch_seed == [0u8; 32]
+        || p.max_validators < 4
+        || p.max_validators > 31
+        || (p.max_validators - 1) % 3 != 0
+        || p.min_self_bond.magnitude == [0u8; 64]
+        || p.min_nomination_bond.magnitude == [0u8; 64]
+        || p.finality_margin_blocks == 0
+        || p.activation_lag_blocks == 0
+        || p.evidence_horizon_blocks == 0
+        || p.slashing_delay_blocks == 0
+        || p.epoch_length_blocks == 0
+        || p.evidence_horizon_blocks > u64::MAX - p.slashing_delay_blocks
+        || p.epoch_length_blocks > u64::MAX / 3
+        || p.evidence_horizon_blocks + p.slashing_delay_blocks > p.epoch_length_blocks * 3
+        || (active && (p.epoch_length_blocks < 3
+            || p.min_self_bond.scale > 9 || p.min_nomination_bond.scale > 9))
+    ensures result ==> 4 <= p.max_validators <= 31
+    ensures result && active ==> p.epoch_length_blocks >= 3
+        && p.min_self_bond.scale <= 9 && p.min_nomination_bond.scale <= 9
+    ensures result ==> p.evidence_horizon_blocks <= u64::MAX - p.slashing_delay_blocks
+    ensures result ==> 0 < p.epoch_length_blocks <= u64::MAX / 3
+    ensures result ==> p.evidence_horizon_blocks + p.slashing_delay_blocks <= p.epoch_length_blocks * 3
+{
     let synthetic = b"\x5e\xcd\x1e\x80\xac\x7d\x4d\x18\xb2\x27\x72\x09\x1a\x73\xfc\x13";
     if p.xor_asset_definition_id == synthetic
         || p.epoch_seed == [0u8; 32]
@@ -1226,8 +1392,16 @@ fn valid_election(p: &Election, active: bool) -> bool {
             && p.min_self_bond.scale <= 9
             && p.min_nomination_bond.scale <= 9)
 }
-fn policy(wire: &[u8], span: Span, active: bool) -> Option<Election> {
-    if span.start > span.end
+fn policy(wire: &[u8], span: Span, active: bool) -> Option<Election>
+    ensures match result {
+        Some(v) => span.start < span.end <= wire.len()
+            && 4 <= v.max_validators <= 31
+            && (active ==> (3 <= v.epoch_length_blocks
+                && v.min_self_bond.scale <= 9 && v.min_nomination_bond.scale <= 9)),
+        None => true,
+    }
+{
+    if span.start >= span.end
         || span.end > wire.len()
         || !simdutf8::valid_utf8(&wire, span.start, span.end) {
         return None;
@@ -1251,6 +1425,7 @@ fn policy(wire: &[u8], span: Span, active: bool) -> Option<Election> {
     let slashing_delay_blocks = b"slashing_delay_blocks";
     let epoch_length_blocks = b"epoch_length_blocks";
     while c.ok && c.at < c.end
+        invariant c.at <= c.end && c.end == span.end
         decreases c.end - c.at
     {
         let part = next_member(&wire, &mut c, &mut members);
@@ -1428,7 +1603,14 @@ fn election_distinguishes_basic_policy_from_the_active_global_election() {
 }
 
 // Parameter indices are the tags of the signed SumeragiParameter V1 enum.
-fn clock_and_transport(cadence: u64, p: &[u64; 8]) -> bool {
+fn clock_and_transport(cadence: u64, p: &[u64; 8]) -> bool
+    ensures result == (cadence != 0
+        && cadence <= u64::MAX / 7201
+        && p[0] <= 60000
+        && p[1] >= 2 * p[0] + 4 * cadence
+        && p[2] >= cadence
+        && p[5] <= 16777216)
+{
     cadence != 0
         && cadence <= u64::MAX / 7201
         && p[0] <= 60000

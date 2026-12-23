@@ -2,7 +2,28 @@ use payload::Layout;
 
 // The digest contains optional byte arrays (each byte has a field prefix)
 // and three optional u32s. These arrays are not Iroha marked hashes.
-fn confidential(data: &[u8], start: usize, end: usize) -> bool {
+#[contract_model("sha256:c4dc63c0d099b259ece3e01f3d2aa8ae8e1c58ffa6615707b88ba2e53d5a0e4f")]
+fn confidential(data: &[u8], start: usize, end: usize) -> bool
+    ensures result ==> start + 10 <= end <= data.len()
+    ensures start + 10 == end && end <= data.len() ==>
+        (result == (data[start + 0] == 1 && data[start + 1] == 0 &&
+            data[start + 2] == 1 && data[start + 3] == 0 &&
+            data[start + 4] == 1 && data[start + 5] == 0 &&
+            data[start + 6] == 1 && data[start + 7] == 0 &&
+            data[start + 8] == 1 && data[start + 9] == 0))
+{
+    // Each field needs a compact length and an option tag. At the
+    // minimum width all five options must be absent.
+    if end > data.len() || start > end || end - start < 10 {
+        return false;
+    }
+    if end - start == 10 {
+        return data[start + 0] == 1 && data[start + 1] == 0 &&
+            data[start + 2] == 1 && data[start + 3] == 0 &&
+            data[start + 4] == 1 && data[start + 5] == 0 &&
+            data[start + 6] == 1 && data[start + 7] == 0 &&
+            data[start + 8] == 1 && data[start + 9] == 0;
+    }
     let mut at = start;
     let mut i: usize = 0;
     while i < 5
@@ -147,13 +168,18 @@ pub fn decode(data: &[u8], used: usize) -> Option<Identity> {
     i = 0;
     while i < 12
         invariant i <= 12
+        invariant n <= 515
         decreases 12 - i
     {
         let index = order[i];
         let mut at = offsets[index];
         let end = offsets[index + 1];
+        if at > end || end > used || end - at > projection.len() - n {
+            return None;
+        }
         while at < end
             invariant at <= end
+            invariant n + (end - at) <= 515
             decreases end - at
         {
             projection[n] = data[at];

@@ -1,3 +1,20 @@
+use quantity::Quantity;
+use fee_receipt::Schedule;
+
+spec fn same_key(keys: Seq<u8>, slot: int, key: [u8; 32], n: int) -> bool
+    requires 0 <= slot && (slot + 1) * 32 <= keys.len() && 0 <= n <= 32
+    decreases n
+{
+    n == 0 || (same_key(keys, slot, key, n - 1) && keys[slot * 32 + n - 1] == key[n - 1])
+}
+
+spec fn not_found(keys: Seq<u8>, key: [u8; 32], first: int, end: int) -> bool
+    requires 0 <= first <= end && end * 32 <= keys.len()
+    decreases end - first
+{
+    first == end || (!same_key(keys, first, key, 32) && not_found(keys, key, first + 1, end))
+}
+
 /// Post-execution World root and number of authenticated network input decisions.
 #[derive(Copy)]
 pub struct Execution {
@@ -14,7 +31,8 @@ pub fn world_root(
     used: usize,
     height: u64,
     result_hash: &[u8; 32],
-) -> Option<[u8; 32]>;
+) -> Option<[u8; 32]>
+    ensures result != None ==> 45 <= used <= wire.len();
 
 /// Authenticate the full executed wire then extract its contiguous ordinary Network result
 /// decisions, indexed by input. Applied is 1 and rejected is 0. A refusal leaves the caller's
@@ -25,7 +43,8 @@ pub fn verify(
     height: u64,
     result_hash: &[u8; 32],
     verdicts: &mut [u8],
-) -> Option<Execution>;
+) -> Option<Execution>
+    ensures (used < 45 || used > wire.len()) ==> result == None && verdicts == old(verdicts);
 
 /// Context for checking a certified transfer against a projected asset and its selected accounts.
 /// Chain is the trusted I105 discriminator. A value outside u16 cannot authorize an I105 claim.
@@ -56,4 +75,21 @@ pub fn verify_transfer_receipts(
     scope: TransferScope,
     keys: &[u8],
     verdicts: &mut [u8],
-) -> Option<Execution>;
+) -> Option<Execution>
+    ensures (used < 45 || used > wire.len()) ==> result == None && verdicts == old(verdicts);
+
+const ZERO_RATE: Quantity = Quantity { magnitude: [0u8; 64], scale: 0 };
+const SCOPE: TransferScope = TransferScope {
+    network: [1u8; 32], definition: [0u8; 16], chain: 753, accounts: 0,
+    fees: Schedule {
+        asset: [0u8; 16], base: ZERO_RATE, per_byte: ZERO_RATE,
+        per_instruction: ZERO_RATE, per_gas: ZERO_RATE,
+    },
+};
+example world_root([1], 1, 1, [0u8; 32]) == None;
+example world_root([1], 1, 1, [0u8; 32]) != Some([0u8; 32]);
+// A refused certificate must leave the caller's verdict bytes intact.
+example verify([1], 1, 1, [0u8; 32], [7, 8] => [7, 8]) == None;
+example verify([1], 1, 1, [0u8; 32], [7, 8] => [0, 0]) != None;
+example verify_transfer_receipts([1], 1, 1, [0u8; 32], [], 0, SCOPE, [], [7] => [7]) == None;
+example verify_transfer_receipts([1], 1, 1, [0u8; 32], [], 0, SCOPE, [], [7] => [0]) != None;

@@ -14,7 +14,10 @@ pub fn start(deployment: Deployment) -> Verifier {
     }
 }
 
-fn length(v: &mut Verifier, byte: u8) -> bool {
+fn length(v: &mut Verifier, byte: u8) -> bool
+    ensures old(v).field == 0 && old(v).left == 0 && old(v).used == 0
+        && byte < 128 && byte != (if old(v).deployment.genesis { 4 } else { 37 }) ==> !result
+{
     if v.used >= 10 || v.field >= 9 {
         return false;
     }
@@ -23,10 +26,13 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
     if byte >= 128 {
         return v.used < 10;
     }
-    let n = match payload::read_length(&v.prefix, 0, v.used, Layout::Compact) {
-        Some(w) => w.value,
-        None => {
-            return false;
+    // A single terminating byte is already its canonical compact length.
+    let n = if v.used == 1 { byte as u64 } else {
+        match payload::read_length(&v.prefix, 0, v.used, Layout::Compact) {
+            Some(w) => w.value,
+            None => {
+                return false;
+            }
         }
     };
     v.used = 0;
@@ -54,7 +60,12 @@ fn length(v: &mut Verifier, byte: u8) -> bool {
 }
 
 // Genesis is tag 1 with no value. Network is tag 0 with one 32-byte hash.
-fn domain_byte(d: &Deployment, left: u64, byte: u8) -> bool {
+fn domain_byte(d: &Deployment, left: u64, byte: u8) -> bool
+    ensures result == (if d.genesis { if left == 4 { byte == 1 } else { byte == 0 } }
+        else if left > 33 { byte == 0 }
+        else if left == 33 { byte == 32 }
+        else { left > 0 && byte == d.network[32 - left as int] })
+{
     if d.genesis {
         return if left == 4 { byte == 1 } else { byte == 0 };
     }
@@ -67,9 +78,15 @@ fn domain_byte(d: &Deployment, left: u64, byte: u8) -> bool {
     left > 0 && byte == d.network[32 - (left as usize)]
 }
 
-fn consume(v: &mut Verifier, byte: u8) -> bool {
+fn consume(v: &mut Verifier, byte: u8) -> bool
+    ensures old(v).field == 0 && old(v).left == 0 && old(v).used == 0
+        && byte < 128 && byte != (if old(v).deployment.genesis { 4 } else { 37 }) ==> !result
+{
     if v.left == 0 {
         return length(&mut v, byte);
+    }
+    if v.field >= 9 {
+        return false;
     }
     if v.field == 0 {
         let matches = domain_byte(&v.deployment, v.left, byte);
@@ -78,6 +95,9 @@ fn consume(v: &mut Verifier, byte: u8) -> bool {
         }
     }
     if v.field == 1 {
+        if v.authority_len > v.authority.len() || v.left > v.authority_len as u64 {
+            return false;
+        }
         v.authority[v.authority_len - (v.left as usize)] = byte;
     }
     // TODO: decode and re-encode the remaining typed fields before admission.
@@ -98,29 +118,42 @@ pub fn push(v: &mut Verifier, byte: u8) -> bool {
     !v.failed
 }
 
-fn decode_signature(data: &[u8]) -> Option<[u8; 64]> {
-    let bytes = match payload::read_field(&data, 0, data.len(), Layout::Compact) {
-        Some(s) => s,
-        None => {
-            return None;
-        }
-    };
-    if bytes.end != data.len() {
-        return None;
+// The only canonical compact representation has a two-byte field
+// length (136), the little-endian u64 count (64) and 64 framed bytes.
+fn has_signature_header(data: &[u8]) -> bool
+    ensures result == signature_header(data)
+{
+    data.len() == 138 && data[0] == 136 && data[1] == 1 && data[2] == 64
+        && data[3] == 0 && data[4] == 0 && data[5] == 0 && data[6] == 0
+        && data[7] == 0 && data[8] == 0 && data[9] == 0
+}
+
+fn decode_signature(data: &[u8]) -> Option<[u8; 64]>
+    ensures result != None ==> signature_header(data)
+    ensures result != None ==> forall |j in 0..64| data[10 + 2 * j] == 1
+    ensures well_formed_signature(data) ==> result != None
+    ensures match result {
+        Some(sig) => data.len() == 138 && (forall |j in 0..64| sig[j] == data[11 + 2 * j]),
+        None => true,
     }
-    let count = match payload::read_word(&data, bytes.start, bytes.end, 8) {
-        Some(w) => w,
-        None => {
-            return None;
-        }
-    };
-    if count.value != 64 {
+{
+    if !has_signature_header(&data) {
         return None;
     }
     let mut sig = [0u8; 64];
-    let end = payload::read_array(&data, count.next, bytes.end, Layout::Compact, &mut sig);
-    if end != Some(bytes.end) {
-        return None;
+    let mut i: usize = 0;
+    while i < 64
+        invariant i <= 64
+        invariant forall |j in 0..i| data[10 + 2 * j] == 1
+        invariant forall |j in 0..i| sig[j] == data[11 + 2 * j]
+        decreases 64 - i
+    {
+        proof { assert well_formed_signature(data) ==> data[10 + 2 * i] == 1; }
+        if data[10 + 2 * i] != 1 {
+            return None;
+        }
+        sig[i] = data[11 + 2 * i];
+        i += 1;
     }
     Some(sig)
 }
@@ -181,14 +214,32 @@ fn compact_signature_requires_exact_sequence() {
     let mut i: usize = 10;
     while i < 138
         invariant i <= 138
+        invariant i % 2 == 0
+        invariant 10 <= i
+        invariant signature_header(data)
+        invariant element_lengths(data, (i as int - 10) / 2)
+        invariant signature_bytes(data, [0u8; 64])
         decreases 138 - i
     {
+        proof {
+            let j = (i as int - 10) / 2;
+            assert i == 10 + 2 * j;
+            let next = data.update(i, 1);
+            add_marker(data, next, j);
+            keep_values(data, next, [0u8; 64], j);
+        }
         data[i] = 1;
         i += 2;
     }
+    proof { assert well_formed_signature(data); }
     let ok = decode_signature(&data);
+    proof {
+        assert ok != None;
+        same_bytes(data, [0u8; 64], ok);
+    }
     data[136] = 2;
     let element = decode_signature(&data);
+    proof { assert element == None; }
     data[2] = 63;
     let count = decode_signature(&data);
     assert ok == Some([0u8; 64]) && element == None && count == None;

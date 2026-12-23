@@ -14,7 +14,34 @@ pub struct Action {
 
 /// Select a VerifyProof from an original externally signed transaction inside a certified block.
 /// Checks the signature against the trusted deployment and the entire instruction vector framing.
-pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> Option<Action>;
+pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> Option<Action>
+    ensures match result {
+        Some(a) => envelope.start < envelope.end <= data.len() && 8 <= data.len()
+            && a.index == index && index < a.count <= data.len()
+            && a.authority.start <= a.authority.end <= data.len()
+            && a.body.start < a.body.end <= data.len(),
+        None => true,
+    };
 
 /// Select a VerifyProof from a canonical compact SignedTransaction frame.
-pub fn select_frame(data: &[u8], used: usize, network: [u8; 32], index: usize) -> Option<Action>;
+pub fn select_frame(data: &[u8], used: usize, network: [u8; 32], index: usize) -> Option<Action>
+    ensures match result {
+        Some(a) => 40 < used <= data.len()
+            && a.index == index && index < a.count <= data.len()
+            && a.authority.start <= a.authority.end <= data.len()
+            && a.body.start < a.body.end <= data.len(),
+        None => true,
+    };
+
+const MISSING: Action = Action {
+    authority: Span { start: 0, end: 0 },
+    creation_time_ms: 0,
+    index: 0,
+    count: 1,
+    body: Span { start: 0, end: 0 },
+};
+
+example select([0u8; 7], Span { start: 1, end: 7 }, [0u8; 32], 0) == None;
+example select([], Span { start: 0, end: 0 }, [0u8; 32], 0) != Some(MISSING);
+example select_frame([0u8; 7], 7, [0u8; 32], 0) == None;
+example select_frame([0u8; 40], 41, [0u8; 32], 0) != Some(MISSING);

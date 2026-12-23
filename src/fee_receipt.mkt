@@ -14,6 +14,16 @@ pub fn charge(policy: Schedule, payload_bytes: u64, instructions: u64) -> Option
     if instructions > u64::MAX / 180 {
         return None;
     }
+    // Unit rates need just a base unit, a byte count and 181 units per
+    // instruction (one instruction plus 180 gas). With 32-bit meters the
+    // sum fits u64, so the general decimal products are unnecessary.
+    if payload_bytes <= 4294967295 && instructions <= 4294967295 {
+        let unit = quantity::from_u64(1);
+        if policy.base == unit && policy.per_byte == unit
+            && policy.per_instruction == unit && policy.per_gas == unit {
+            return Some(quantity::from_u64(1 + payload_bytes + instructions * 181));
+        }
+    }
     charge_metered(policy, payload_bytes, instructions, instructions * 180)
 }
 
@@ -123,30 +133,22 @@ fn source_matches(wire: &[u8], source: Span, proposal: &[u8], envelope: Span) ->
     let signature = field(&proposal, &mut r);
     let start = r.at;
     let body = field(&proposal, &mut r);
-    if !r.ok || source.end - source.start != 32 {
+    if !r.ok || source.start > source.end || source.end > wire.len()
+        || source.end - source.start != 32
+        || (body.end - body.start) as u64 > u64::MAX - 40
+        || start > body.end || (body.end - start) as u64 > u64::MAX - 4 {
         return None;
     }
     // Hash the external enum's four-byte tag and the original length-prefixed bare payload.
     let mut hash = blake2::start();
-    let mut i: usize = 0;
-    while i < 4
-        decreases 4 - i
-    {
-        let pushed = blake2::push(&mut hash, 0);
-        assert pushed;
-        i += 1;
-    }
-    i = start;
-    while i < body.end
-        decreases body.end - i
-    {
-        let pushed = blake2::push(&mut hash, proposal[i]);
-        assert pushed;
-        i += 1;
-    }
+    let tag = [0u8; 4];
+    let tagged = blake2::update(&mut hash, &tag, 0, 4);
+    assert tagged;
+    let hashed = blake2::update(&mut hash, &proposal, start, body.end);
+    assert hashed;
     let mut digest = blake2::finish(&hash);
     digest[31] |= 1;
-    i = 0;
+    let mut i: usize = 0;
     while i < 32
         decreases 32 - i
     {
@@ -210,13 +212,17 @@ fn present(
     network: [u8; 32],
     height: u64,
     policy: Option<Schedule>,
-) -> bool {
+) -> bool
+    ensures result ==> receipt.start < receipt.end <= receipt_wire.len()
+        && height > 0 && receipt.end - receipt.start <= 16344
+{
     if receipt.start >= receipt.end
         || receipt.end > receipt_wire.len()
         || height == 0
         || receipt.end - receipt.start > 16384 - 40 {
         return false;
     }
+    proof { assert receipt.start < receipt.end <= receipt_wire.len() && height > 0 && receipt.end - receipt.start <= 16344; }
     let envelope = match transfer_input::envelope(&proposal, entry) {
         Some(v) => v,
         None => {

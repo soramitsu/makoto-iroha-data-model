@@ -1,4 +1,9 @@
 /// Decode a canonical I105 single-Ed25519 account for an independently selected
 /// chain discriminator. Verify the Bech32m digits, minimal radix-105 representation
 /// and exact first-release controller header. The caller validates key membership.
-pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]>;
+#[contract_model("sha256:bbb6b7c1d7ee025dcb361e633e2381850061c24d10a3340ac4951b2150f3de32")]
+pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> Option<[u8; 32]>
+    ensures result != None ==> start + 2 < end <= text.len() && end <= start + 156;
+
+example ed25519_key(b"sora", 0, 4, 753) == None;
+example ed25519_key(b"dev", 1, 0, 0) != Some([0u8; 32]);

@@ -28,7 +28,13 @@ struct Executed {
     block_result: Span,
 }
 
-fn some_value(data: &[u8], span: Span) -> Option<Span> {
+fn some_value(data: &[u8], span: Span) -> Option<Span>
+    ensures match result {
+        Some(s) => span.start < s.start <= s.end && s.end == span.end
+            && s.end <= data.len() && data[span.start] == 1,
+        None => true,
+    }
+{
     match payload::read_option(&data, span.start, span.end, Layout::Compact) {
         Some(v) => if v.tag == 1 && v.end == span.end {
             Some(Span { start: v.start, end: v.end })
@@ -39,7 +45,9 @@ fn some_value(data: &[u8], span: Span) -> Option<Span> {
     }
 }
 
-fn hash_at(data: &[u8], s: Span) -> Option<[u8; 32]> {
+fn hash_at(data: &[u8], s: Span) -> Option<[u8; 32]>
+    ensures (result != None) == (s.start + 32 == s.end && s.end <= data.len())
+{
     if s.start > s.end || s.end > data.len() || s.end - s.start != 32 {
         return None;
     }
@@ -56,7 +64,15 @@ fn hash_at(data: &[u8], s: Span) -> Option<[u8; 32]> {
 
 // A typed Merkle commitment is absent for zero leaves. A present root is marked
 // and has a nonzero count. Hash and count use the canonical Rust struct shape.
-fn leaves(data: &[u8], s: Span) -> Option<Leaves> {
+fn leaves(data: &[u8], s: Span) -> Option<Leaves>
+    ensures s.start + 1 == s.end && s.end <= data.len() && data[s.start] == 0
+        ==> result == Some(Leaves { count: 0, root: [0u8; 32] })
+    ensures match result {
+        Some(v) => (if v.count == 0 { s.start + 1 == s.end && v.root == [0u8; 32] }
+            else { s.start + 43 <= s.end && (v.root[31] & 1) == 1 }) && s.end <= data.len(),
+        None => true,
+    }
+{
     if word(&data, s, 1) == Some(0) {
         return Some(Leaves { count: 0, root: [0u8; 32] });
     }
@@ -171,7 +187,7 @@ fn commitment(data: &[u8], span: Span, height: u64, expected: &[u8; 32]) -> Opti
 // length/CRC of the certificate-free frame. Preserve the original signature,
 // payload and result fields. The last field encodes None as compact [1,0].
 fn same_executed_wire(data: &[u8], end: usize, execution: &Commitment) -> bool {
-    if end < 41 || end > data.len() || execution.size != (end as u64) + 2 {
+    if end < 41 || end > data.len() || execution.size < 43 || execution.size - 2 != end as u64 {
         return false;
     }
     let mut crc: u64 = 0;
@@ -197,31 +213,21 @@ fn same_executed_wire(data: &[u8], end: usize, execution: &Commitment) -> bool {
         return false;
     }
     let mut state = blake2::start();
-    i = 0;
-    while i < header.len()
-        decreases header.len() - i
-    {
-        let ok = blake2::push(&mut state, header[i]);
-        assert ok;
-        i += 1;
-    }
-    i = 41;
-    while i < end
-        decreases end - i
-    {
-        let ok = blake2::push(&mut state, data[i]);
-        assert ok;
-        i += 1;
-    }
-    let last_field = blake2::push(&mut state, 1);
-    let absent = blake2::push(&mut state, 0);
-    assert last_field && absent;
+    let first = blake2::update(&mut state, &header, 0, header.len());
+    assert first;
+    let body = blake2::update(&mut state, &data, 41, end);
+    assert body;
+    let none = [1u8, 0];
+    let absent = blake2::update(&mut state, &none, 0, 2);
+    assert absent;
     let mut got = blake2::finish(&state);
     got[31] |= 1;
     got == execution.digest
 }
 
-fn authenticate(data: &[u8], used: usize, height: u64, expected: &[u8; 32]) -> Option<Executed> {
+fn authenticate(data: &[u8], used: usize, height: u64, expected: &[u8; 32]) -> Option<Executed>
+    ensures result != None ==> 45 <= used <= data.len()
+{
     let body = match compact_record::signed_block(&data, used) {
         Some(v) => v,
         None => {
@@ -442,17 +448,25 @@ pub fn verify_transfer_receipts(
     found
 }
 
-fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> bool {
+fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> bool
+    ensures result == (accounts <= 128 && accounts * 32 <= keys.len()
+        && !not_found(keys, key, 0, accounts as int))
+{
     if accounts > 128 || accounts > keys.len() / 32 {
         return false;
     }
     let mut i: usize = 0;
     while i < accounts
+        invariant i <= accounts
+        invariant not_found(keys, key, 0, accounts as int)
+            == not_found(keys, key, i as int, accounts as int)
         decreases accounts - i
     {
         let mut same = true;
         let mut j: usize = 0;
         while j < 32
+            invariant j <= 32
+            invariant same == same_key(keys, i as int, key, j as int)
             decreases 32 - j
         {
             same = same && keys[i * 32 + j] == key[j];
@@ -467,7 +481,11 @@ fn selected(keys: &[u8], accounts: usize, key: [u8; 32]) -> bool {
 }
 
 // Bind supply-specific rejections to their actual signed input before publishing any verdicts.
-fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys: &[u8]) -> bool {
+fn supply_reason(code: u8, scope: TransferScope, data: &[u8], entry: Span, keys: &[u8]) -> bool
+    ensures (code != 131 && (code != 130 || scope.fees.asset == scope.definition)) ==> result
+    ensures (code == 131 || (code == 130 && scope.fees.asset != scope.definition)) && result
+        ==> entry.start < entry.end <= data.len()
+{
     if code != 131 && (code != 130 || scope.fees.asset == scope.definition) {
         return true;
     }
@@ -522,7 +540,9 @@ fn check_rows(
     scope: TransferScope,
     keys: &[u8],
     verdicts: &mut [u8],
-) -> Option<Execution> {
+) -> Option<Execution>
+    ensures (used < 45 || used > wire.len()) ==> result == None && verdicts == old(verdicts)
+{
     let authenticated = match authenticate(&wire, used, height, &result_hash) {
         Some(v) => v,
         None => {
@@ -641,6 +661,7 @@ fn check_rows(
     })
 }
 
+#[contract_model("sha256:acc9c3108b0d9a7774f36a34cc0fca2b90eec9bf9eaa5088f363fb77557391b7")]
 fn network_outcome(data: &[u8], row: Span, index: usize) -> Option<u8> {
     match network_row(&data, row, index) {
         Some(v) => Some(v.decision),

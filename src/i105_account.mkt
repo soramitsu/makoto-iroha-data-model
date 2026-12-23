@@ -1,6 +1,10 @@
 use bech32_checksum::Variant;
 
-fn sentinel(discriminant: u16, out: &mut [u8; 6]) -> usize {
+fn sentinel(discriminant: u16, out: &mut [u8; 6]) -> usize
+    ensures 2 <= result <= 6
+    ensures discriminant == 0 ==> result == 3
+    ensures discriminant == 753 || discriminant == 369 ==> result == 4
+{
     if discriminant == 753 {
         out[0] = 115;
         out[1] = 111;
@@ -26,6 +30,13 @@ fn sentinel(discriminant: u16, out: &mut [u8; 6]) -> usize {
     let mut rev = [0u8; 5];
     let mut len: usize = 0;
     while n > 0
+        invariant 1 <= len || n == discriminant
+        invariant len <= 5
+        invariant len >= 1 ==> n <= 6553
+        invariant len >= 2 ==> n <= 655
+        invariant len >= 3 ==> n <= 65
+        invariant len >= 4 ==> n <= 6
+        invariant len >= 5 ==> n == 0
         decreases n
     {
         rev[len] = 48 + (n % 10) as u8;
@@ -41,7 +52,12 @@ fn sentinel(discriminant: u16, out: &mut [u8; 6]) -> usize {
     }
     1 + len
 }
-fn read_digit(text: &[u8], at: usize, end: usize) -> Option<u8> {
+fn read_digit(text: &[u8], at: usize, end: usize) -> Option<u8>
+    ensures match result {
+        Some(d) => at < end <= text.len() && d < 105 && (d < 58 || at + 3 <= end),
+        None => true,
+    }
+{
     if at >= end || end > text.len() {
         return None;
     }
@@ -94,6 +110,8 @@ pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> 
     let mut values = [0u8; 50];
     let mut n: usize = 0;
     while at < end
+        invariant start + prefix <= at <= end
+        invariant n <= 50
         decreases end - at
     {
         if n >= values.len() {
@@ -120,6 +138,8 @@ pub fn ed25519_key(text: &[u8], start: usize, end: usize, discriminant: u16) -> 
         let mut carry = values[i] as u32;
         let mut j = bytes.len();
         while j > 0
+            invariant j <= bytes.len()
+            invariant carry <= 255
             decreases j
         {
             j -= 1;

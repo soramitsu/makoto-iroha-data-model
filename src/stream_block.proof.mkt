@@ -1,0 +1,22 @@
+// A nonempty compact field consumes at least two octets. If all space
+// so far was used at this lower bound, each prefix must be one.
+lemma minimum_step(data: Seq<u8>, start: int, k: int, before: int, after: int)
+    requires 0 <= start && 0 <= k && start + 2 * k <= before
+    requires before + 2 <= after <= data.len()
+    requires before == start + 2 * k ==> forall |i in 0..k| data[start + 2 * i] == 1
+    requires after == before + 2 ==> data[before] == 1
+    ensures after == start + 2 * (k + 1) ==> forall |i in 0..k+1| data[start + 2 * i] == 1
+{
+    if after == start + 2 * (k + 1) {
+        assert before == start + 2 * k;
+        assert after == before + 2;
+        assert forall |i in 0..k+1| data[start + 2 * i] == 1 by {
+            if i < k {
+                assert data[start + 2 * i] == 1;
+            } else {
+                assert i == k;
+                assert data[before] == 1;
+            }
+        };
+    }
+}

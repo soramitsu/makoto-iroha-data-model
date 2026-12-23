@@ -14,6 +14,7 @@ pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]> {
     {
         let mut n: usize = 0;
         while n < 58 && alphabet[n] != data[at]
+            invariant n <= 58
             decreases 58 - n
         {
             n += 1;
@@ -24,12 +25,14 @@ pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]> {
         let mut carry = n as u32;
         let mut i: usize = 21;
         while i > 0
+            invariant i <= 21
+            invariant carry < 58
             decreases i
         {
             i -= 1;
             let word = buf[i] as u32 * 58 + carry;
             buf[i] = (word & 255) as u8;
-            carry = word >> 8;
+            carry = word / 256;
         }
         if carry != 0 {
             return None;

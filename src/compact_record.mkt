@@ -72,11 +72,15 @@ pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span> {
     let mut header = [0u8; 40];
     let mut i: usize = 0;
     while i < header.len()
+        invariant i > 0 ==> header[0] == data[span.start]
+        invariant i <= header.len()
+        invariant forall |j in 0..i| header[j] == data[span.start + j]
         decreases header.len() - i
     {
         header[i] = data[span.start + i];
         i += 1;
     }
+    proof { assert header == data.subrange(span.start, span.start + 40); }
     let h = match frame::inspect_header(&header, &schema) {
         Some(h) => h,
         None => {
@@ -87,15 +91,7 @@ pub fn compact_frame(data: &[u8], span: Span, schema: &[u8]) -> Option<Span> {
     if h.layout != Layout::Compact || h.size != span.end - start {
         return None;
     }
-    let mut crc: u64 = 0;
-    i = start;
-    while i < span.end
-        decreases span.end - i
-    {
-        crc = frame::extend_crc(crc, data[i]);
-        i += 1;
-    }
-    if crc != h.checksum {
+    if frame::extend_crc_range(0, &data, start, span.end) != Some(h.checksum) {
         return None;
     }
     Some(Span { start: start, end: span.end })

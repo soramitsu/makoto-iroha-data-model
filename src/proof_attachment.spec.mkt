@@ -17,7 +17,33 @@ pub struct Fields {
 /// Validate the original bare instruction within the 16 MiB proposal limit. This verifies
 /// backend consistency, canonical registry identifiers, option tails, the marked envelope
 /// hash and the shape of an inline lane Merkle witness. The ledger owns registry membership.
-pub fn read(data: &[u8], bare: Span) -> Option<Fields>;
+pub fn read(data: &[u8], bare: Span) -> Option<Fields>
+    ensures result != None ==> bare.start < bare.end <= data.len()
+        && bare.end - bare.start <= 16777216;
 
 /// Check an original unframed registry identifier field using the Rust 256-byte portable grammar.
-pub fn portable_id_field(data: &[u8], s: Span) -> bool;
+#[contract_model("sha256:1b725e92dc8fb686b49372cf50729e4687a763b5a47adfb9ae3d072903b3d25f")]
+pub fn portable_id_field(data: &[u8], s: Span) -> bool
+    ensures result ==> s.start < s.end <= data.len() && s.end - s.start <= 256;
+
+// A one-byte opaque envelope with consistent backend and key labels.
+const BARE: [u8; 58] = [
+    57, 13, 12, 112, 105, 112, 97, 45, 114, 47, 112, 97, 115, 116, 97, 24,
+    13, 12, 112, 105, 112, 97, 45, 114, 47, 112, 97, 115, 116, 97, 9, 1,
+    0, 0, 0, 0, 0, 0, 0, 7, 17, 13, 12, 112, 105, 112, 97, 45,
+    114, 47, 112, 97, 115, 116, 97, 2, 1, 97,
+];
+const ATTACHMENT: Fields = Fields {
+    backend: Span { start: 3, end: 15 },
+    backend_field: Span { start: 2, end: 15 },
+    envelope: Span { start: 39, end: 40 },
+    key_id: Span { start: 41, end: 58 },
+    key_hash_present: false,
+    requested_key: [0u8; 32],
+    lane_witness: Span { start: 0, end: 0 },
+};
+
+example read(BARE, Span { start: 0, end: 58 }) == Some(ATTACHMENT);
+example read(BARE, Span { start: 0, end: 59 }) != Some(ATTACHMENT);
+example portable_id_field(b"a::b/9", Span { start: 0, end: 6 }) == true;
+example portable_id_field([97u8; 257], Span { start: 0, end: 257 }) != true;

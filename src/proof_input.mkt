@@ -29,6 +29,10 @@ pub fn select(data: &[u8], envelope: Span, network: [u8; 32], index: usize) -> O
     let mut found: Option<Span> = None;
     let mut i: usize = 0;
     while i < n
+        invariant match found {
+            Some(b) => b.start < b.end <= data.len(),
+            None => true,
+        }
         decreases n - i
     {
         let item = compact_record::field(&data, &mut items);

@@ -10,35 +10,106 @@ pub struct Timing {
 
 /// Read timing and nonce from exactly one complete Norito TransactionPayload frame.
 /// This checks the outer layout, field boundaries and the three projected fields.
-pub fn timing(data: &[u8]) -> Option<Timing>;
+#[contract_model("sha256:a05d2bd75dd323e31c85e9d9edbeca46ac855eb24f085ba4f7ff51724909ad7b")]
+pub fn timing(data: &[u8]) -> Option<Timing>
+    ensures result != None ==> 40 <= data.len();
 
 /// Lifetime in milliseconds, absent when no expiry was supplied.
-pub fn time_to_live_ms(t: &Timing) -> Option<u64>;
+pub fn time_to_live_ms(t: &Timing) -> Option<u64>
+    ensures result == (if t.ttl_or_zero == 0 { None } else { Some(t.ttl_or_zero) });
 
 /// Optional nonzero transaction nonce.
-pub fn nonce(t: &Timing) -> Option<u32>;
+pub fn nonce(t: &Timing) -> Option<u32>
+    ensures result == (if t.nonce_or_zero == 0 { None } else { Some(t.nonce_or_zero) });
 
 /// Compare the embedded payload bytes with a separately framed payload of the same layout.
 /// Checks all three envelope field boundaries and the multisig option framing.
 /// The signature and multisig contents remain opaque. This does not authenticate the transaction.
-pub fn contains_payload(envelope: &[u8], data: &[u8]) -> bool;
+#[contract_model("sha256:d7f21b74e24a6eb48e329f212939c3608da5bb84b3f13aed9400ebbac6022065")]
+pub fn contains_payload(envelope: &[u8], data: &[u8]) -> bool
+    ensures result ==> 40 <= envelope.len() && 40 <= data.len();
 
 /// Write the V1 external-entrypoint hash preimage for an already canonical compact
 /// payload frame. The caller hashes exactly the returned byte count. This projection
 /// checks framing only. Typed validation and signature verification belong to admission.
-pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize>;
+/// The 40-byte header is replaced by a four-byte tag and at least one length byte.
+#[contract_model("sha256:8bf90229af4f58623b0323049292a54cc8cd572555c857ff007e4a3be1095674")]
+pub fn write_external_entrypoint(data: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures out.len() + 35 < data.len() ==> out == old(out)
+    ensures match result {
+        Some(n) => 40 <= data.len() && 5 <= n <= out.len()
+            && frame::declared(data) == Layout::Compact
+            && data.len() <= n + 35,
+        None => true,
+    };
 
 /// Compare the first field of a framed payload with a canonical NetworkId literal.
 /// The genesis marker never matches an ordinary deployment. Other fields remain unchecked.
-pub fn matches_network(data: &[u8], expected: &[u8]) -> bool;
+/// Even a dense ordinary NetworkId needs a field length, a tag, a second length and 32 bytes.
+pub fn matches_network(data: &[u8], expected: &[u8]) -> bool
+    ensures result ==> 75 <= data.len() && expected.len() == 74;
 
 /// Authenticate one compact, single-key Ed25519, secp256k1 or SM2 SignedTransaction for an ordinary
 /// deployment. The network is the pinned genesis hash. This does not execute it.
-pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool;
+/// A complete envelope needs the 40-byte header, two field lengths, 138 signature bytes
+/// and the two-byte absent multisig field. Each length occupies at least one byte.
+pub fn verify_single(envelope: &[u8], network: [u8; 32]) -> bool
+    ensures result ==> 182 <= envelope.len();
 
 /// Verify an exact initialized envelope prefix under the pinned network.
-pub fn verify_single_prefix(envelope: &[u8], used: usize, network: [u8; 32]) -> bool;
+pub fn verify_single_prefix(envelope: &[u8], used: usize, network: [u8; 32]) -> bool
+    ensures result ==> 182 <= used <= envelope.len();
 
-/// Verify a Compact single-key Ed25519 or secp256k1 envelope embedded in its parent buffer. Return the
+/// Verify a Compact single-key Ed25519, secp256k1 or SM2 envelope embedded in its parent buffer. Return the
 /// authenticated bare payload extent, requiring exact consumption and the pinned deployment.
-pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span>;
+pub fn authenticated_payload(envelope: &[u8], span: Span, network: [u8; 32]) -> Option<Span>
+    ensures match result {
+        Some(s) => span.start + 140 <= s.start <= s.end && s.end + 2 == span.end && span.end <= envelope.len(),
+        None => true,
+    };
+
+// Compact timing projection with an ordinary network and six opaque fields.
+// The one-byte signature suffices for comparison only.
+const PAYLOAD: [u8; 96] = [
+    78, 82, 84, 48, 0, 0, 107, 184, 238, 63, 193, 86, 15, 122, 183, 161,
+    28, 62, 195, 123, 29, 54, 0, 56, 0, 0, 0, 0, 0, 0, 0, 205,
+    149, 27, 165, 251, 195, 241, 184, 2, 37, 0, 0, 0, 0, 32, 50, 201,
+    3, 229, 179, 73, 126, 52, 194, 184, 68, 235, 254, 138, 57, 193, 158, 108,
+    248, 249, 93, 68, 193, 255, 184, 186, 157, 203, 66, 249, 17, 73, 0, 8,
+    7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0,
+];
+const ENVELOPE: [u8; 101] = [
+    78, 82, 84, 48, 0, 0, 122, 181, 255, 156, 87, 46, 251, 49, 109, 234,
+    196, 120, 241, 146, 9, 197, 0, 61, 0, 0, 0, 0, 0, 0, 0, 127,
+    155, 8, 146, 81, 71, 240, 78, 2, 1, 1, 56, 37, 0, 0, 0, 0,
+    32, 50, 201, 3, 229, 179, 73, 126, 52, 194, 184, 68, 235, 254, 138, 57,
+    193, 158, 108, 248, 249, 93, 68, 193, 255, 184, 186, 157, 203, 66, 249, 17,
+    73, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0,
+    0, 0, 0, 1, 0,
+];
+const SHORT_FRAME: [u8; 42] = [
+    78, 82, 84, 48, 0, 0, 107, 184, 238, 63, 193, 86, 15, 122, 183, 161,
+    28, 62, 195, 123, 29, 54, 0, 2, 0, 0, 0, 0, 0, 0, 0, 40,
+    80, 135, 171, 189, 126, 235, 75, 2, 10, 11,
+];
+const NO_EXPIRY: Timing = Timing { creation_time_ms: 7, ttl_or_zero: 0, nonce_or_zero: 0 };
+const BOUNDED: Timing = Timing { creation_time_ms: 8, ttl_or_zero: 1, nonce_or_zero: 4294967295 };
+
+example timing(PAYLOAD) == Some(NO_EXPIRY);
+example timing([0u8; 39]) != Some(NO_EXPIRY);
+example time_to_live_ms(BOUNDED) == Some(1);
+example time_to_live_ms(NO_EXPIRY) != Some(0);
+example nonce(BOUNDED) == Some(4294967295);
+example nonce(NO_EXPIRY) != Some(0);
+example contains_payload(ENVELOPE, PAYLOAD) == true;
+example contains_payload(ENVELOPE, [0u8; 39]) != true;
+example write_external_entrypoint(SHORT_FRAME, [99u8; 8] => [0, 0, 0, 0, 2, 10, 11, 99]) == Some(7);
+example write_external_entrypoint(SHORT_FRAME, [99u8; 6] => [99u8; 6]) != Some(7);
+example matches_network(PAYLOAD, b"hash:32C903E5B3497E34C2B844EBFE8A39C19E6CF8F95D44C1FFB8BA9DCB42F91149#A2F0") == true;
+example matches_network(PAYLOAD, b"hash:32C903E5B3497E34C2B844EBFE8A39C19E6CF8F95D44C1FFB8BA9DCB42F91149") != true;
+example verify_single(ENVELOPE, [1u8; 32]) == false;
+example verify_single([0u8; 39], [1u8; 32]) != true;
+example verify_single_prefix(ENVELOPE, 40, [1u8; 32]) == false;
+example verify_single_prefix(ENVELOPE, 1000, [1u8; 32]) != true;
+example authenticated_payload([1, 9], Span { start: 0, end: 2 }, [1u8; 32]) == None;
+example authenticated_payload([1, 9], Span { start: 0, end: 2 }, [1u8; 32]) != Some(Span { start: 1, end: 2 });

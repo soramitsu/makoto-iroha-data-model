@@ -38,7 +38,9 @@ fn complete(e: &mut Entries) -> bool {
 
 // Every nested length is bounded by the enclosing entry. The enum body
 // and absent multisignature option must each exhaust their parent.
-fn length(e: &mut Entries, byte: u8) -> bool {
+fn length(e: &mut Entries, byte: u8) -> bool
+    ensures old(e).part == Part::ItemLength && old(e).count == 0 && byte < 128 ==> !result
+{
     if e.used >= 10 {
         return false;
     }
@@ -98,9 +100,31 @@ fn length(e: &mut Entries, byte: u8) -> bool {
     true
 }
 
-fn consume(e: &mut Entries, byte: u8) -> bool {
+// Compact sequences still use an eight-byte little-endian count.
+// A zero digit leaves all lower bytes unchanged.
+fn count_digit(count: u64, index: usize, byte: u8) -> u64
+    requires index < 8
+    ensures byte == 0 ==> result == count
+{
+    if byte == 0 {
+        return count;
+    }
+    count | ((byte as u64) <<% ((index * 8) as u32))
+}
+
+fn consume(e: &mut Entries, byte: u8) -> bool
+    ensures old(e).part == Part::Count && old(e).used < 8 ==>
+        result && e.tree == old(e).tree
+            && (byte == 0 ==> e.count == old(e).count)
+            && (if old(e).used == 7 { e.part == Part::ItemLength && e.used == 0 }
+                else { e.part == Part::Count && e.used == old(e).used + 1 })
+    ensures old(e).part == Part::ItemLength && old(e).count == 0 && byte < 128 ==> !result
+{
     if e.part == Part::Count {
-        e.count |= (byte as u64) << ((e.used * 8) as u32);
+        if e.used >= 8 {
+            return false;
+        }
+        e.count = count_digit(e.count, e.used, byte);
         e.used += 1;
         if e.used == 8 {
             e.used = 0;
@@ -139,6 +163,9 @@ fn consume(e: &mut Entries, byte: u8) -> bool {
             return false;
         }
         if e.part == Part::Signature {
+            if e.span > 138 {
+                return false;
+            }
             e.signature[138 - (e.span as usize)] = byte;
         } else if e.part == Part::Payload {
             let ok = signed_payload::push(&mut e.signed, byte);
@@ -188,6 +215,9 @@ fn empty_and_partial_counts() {
     let mut i: usize = 0;
     while i < 8
         invariant i <= 8
+        invariant !entries.failed && entries.count == 0 && entries.tree == iroha_merkle::empty_frontier()
+        invariant if i < 8 { entries.part == Part::Count && entries.used == i }
+            else { entries.part == Part::ItemLength && entries.used == 0 }
         decreases 8 - i
     {
         let incomplete = matches_root(&entries, None);

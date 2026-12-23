@@ -1,4 +1,5 @@
-fn run(data: &mut [u8]) -> u8 uses io {
+fn run(data: &mut [u8]) -> u8
+    uses io, fs, env{
     let mut path = [0u8; 4096];
     let n = os_arg(1, &mut path);
     if n <= 0 { return 2; }
@@ -31,7 +32,8 @@ fn run(data: &mut [u8]) -> u8 uses io {
     if flushed == 0 { 0 } else { 2 }
 }
 
-fn main() -> u8 uses io {
+fn main() -> u8
+    uses io, alloc, fs, env{
     let status = run(&mut scratch_bytes(33554443));
     status
 }

@@ -23,16 +23,71 @@ pub struct Decoder {
 }
 
 /// Accept exactly the version byte and Norito header of a compact SignedBlockWire.
-pub fn begin(prefix: &[u8], deployment: Deployment) -> Option<Decoder>;
+#[contract_model("sha256:ffcb40c5763c3a16393ef12c04edf585f3a440649d0e76f8f163301f9225e94d")]
+pub fn begin(prefix: &[u8], deployment: Deployment) -> Option<Decoder>
+    ensures match result {
+        Some(d) => prefix.len() == 41 && prefix[0] == 1 && !d.failed && d.left > 0
+            && d.field == 0 && d.crc == 0 && d.length == 0 && d.position == 0,
+        None => true,
+    };
 
 /// Number of payload bytes still required by the outer frame.
-pub fn remaining(d: &Decoder) -> usize;
+#[contract_model("sha256:9068beee9741b8194995c2f2d6ac7880041086829e06c735dea96d9100b1b260")]
+pub fn remaining(d: &Decoder) -> usize
+    ensures result == d.left;
 
 /// Consume one payload byte. Any refusal permanently invalidates this decoder.
-pub fn push(d: &mut Decoder, byte: u8) -> bool;
+#[contract_model("sha256:905fa212e70ab0c711639ffc86ed23ebdb652baf6b52d928ba072d4fb293c72f")]
+pub fn push(d: &mut Decoder, byte: u8) -> bool
+    ensures result == !d.failed
+    ensures old(d).failed || old(d).left == 0 || old(d).field >= 12 ==> !result;
 
 /// Check exact field boundaries, option framing, CRC, header projection and external entrypoint root.
 /// Compare direct compact payload hashes for policy, NPoS effects, beacon and execution context.
 /// Verify single Ed25519 transaction signatures against the deployment. Block signatures,
 /// results, certificates and transaction semantics still require separate validation.
-pub fn finish(d: &Decoder) -> Option<Identity>;
+#[contract_model("sha256:97431a42bfa6015f00cf4402c1e2a3d9d0ab127ffb3efd659c7f477beec11e03")]
+pub fn finish(d: &Decoder) -> Option<Identity>
+    ensures match result {
+        Some(h) => !d.failed && d.left == 0 && d.field == 12 && d.crc == d.expected_crc && h.height > 0,
+        None => true,
+    };
+
+const DEPLOYMENT: Deployment = Deployment { genesis: true, network: [0u8; 32] };
+
+spec fn pending(left: usize, failed: bool) -> Decoder {
+    Decoder {
+        left: left,
+        expected_crc: 0,
+        crc: 0,
+        field: 0,
+        after_payload: 0,
+        length: 0,
+        position: 0,
+        prefix: [0u8; 11],
+        header: [0u8; 512],
+        header_len: 0,
+        entries: block_entries::initial(DEPLOYMENT),
+        bundle: blake2::initial_stream(),
+        in_bundle: false,
+        failed: failed,
+    }
+}
+
+const MISSING: Identity = Identity {
+    height: 0,
+    entry_root: [0u8; 32],
+    parent: [0u8; 32],
+    hash: [0u8; 32],
+    creation_time_ms: 0,
+    view: 0,
+};
+
+example begin([1u8; 40], DEPLOYMENT) == None;
+example begin([2u8; 41], DEPLOYMENT) != Some(pending(1, false));
+example remaining(pending(3, false)) == 3;
+example remaining(pending(3, false)) != 2;
+example push(pending(0, false) => pending(0, true), 0) == false;
+example push(pending(1, true) => pending(1, true), 255) != true;
+example finish(pending(1, false)) == None;
+example finish(pending(0, true)) != Some(MISSING);

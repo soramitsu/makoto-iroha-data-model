@@ -25,7 +25,12 @@ fn text(data: &[u8], s: Span) -> Option<Span> {
         None => None,
     }
 }
-fn blob(data: &[u8], s: Span) -> Option<Span> {
+fn blob(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start <= v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let n = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -37,7 +42,12 @@ fn blob(data: &[u8], s: Span) -> Option<Span> {
     }
     Some(Span { start: n.next, end: s.end })
 }
-fn optional(data: &[u8], s: Span) -> Option<Span> {
+fn optional(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start <= v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {

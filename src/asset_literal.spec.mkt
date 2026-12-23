@@ -2,4 +2,14 @@ use payload::Span;
 
 /// Decode a canonical Rust AssetDefinitionId display literal to its UUIDv4.
 /// Validates the Base58 alphabet, version, UUID variant and four-byte BLAKE3 checksum.
-pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]>;
+#[contract_model("sha256:c2c7ba700e47d4eca1fd83d740e12bedbc125745e1d414023ad9f3d3343bf80c")]
+pub fn definition(data: &[u8], span: Span) -> Option<[u8; 16]>
+    ensures match result {
+        Some(v) => span.start < span.end <= data.len() && span.end - span.start <= 29,
+        None => true,
+    };
+
+example definition(b"7jaUwtjho8A4e9VxyrpYq92Nqpfz", Span { start: 0, end: 28 }) == Some([
+    227, 93, 131, 158, 254, 164, 72, 157, 165, 95, 227, 119, 72, 164, 158, 14,
+]);
+example definition([], Span { start: 0, end: 0 }) != Some([0u8; 16]);

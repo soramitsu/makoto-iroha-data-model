@@ -1,0 +1,9 @@
+lemma array_close(d: Seq<u8>, start: int, at: int, end: int)
+    requires 0 <= start < at < end <= d.len()
+    requires d[at] == 93 && d[at - 1] != 44
+    ensures !no_array_close(d, start, end)
+{
+    if no_array_close(d, start, end) {
+        assert d[at] != 93 || d[at - 1] == 44;
+    }
+}
