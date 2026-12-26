@@ -2,6 +2,7 @@
 // Output is the authenticated successor context and counted BLS roster.
 fn fill(bytes: &mut [u8], used: usize) -> bool
     uses io
+    requires used <= bytes.len()
 {
     let mut n: usize = 0;
     while n < used
@@ -21,6 +22,7 @@ fn fill(bytes: &mut [u8], used: usize) -> bool
 
 fn emit(bytes: &[u8], used: usize)
     uses io
+    requires used <= bytes.len()
 {
     let mut n: usize = 0;
     while n < used

@@ -17,7 +17,10 @@ fn width(low: u8) -> Option<usize> uses io {
     }
     Some(value)
 }
-fn compare(data: &[u8], s: payload::Span) -> bool uses io {
+fn compare(data: &[u8], s: payload::Span) -> bool
+    uses io
+    requires s.start <= s.end && s.end <= data.len()
+{
     let low = match read_byte() { Some(v) => v, None => { return false; } };
     let size = width(low);
     if size != Some(s.end - s.start) { return false; }
@@ -34,7 +37,10 @@ fn main() -> u8 uses io {
     let mut cases: usize = 0;
     let mut positives: usize = 0;
     let mut low = read_byte();
-    while low != None && cases < 2048 decreases 2048 - cases {
+    while low != None && cases < 2048
+        invariant positives <= cases
+        decreases 2048 - cases
+    {
         let first = match low { Some(v) => v, None => { return 1; } };
         let size = match width(first) { Some(v) => v, None => { return 1; } };
         let a = take(&mut data,size);
@@ -42,11 +48,12 @@ fn main() -> u8 uses io {
         if !a || !b { return 1; }
         let index = match read_byte() { Some(v) => v as usize, None => { return 1; } };
         let expected = read_byte();
+        if expected != Some(0u8) && expected != Some(1u8) { return 1; }
         let v = proof_input::select_frame(&data,size,network,index);
         if (v != None) != (expected == Some(1u8)) { print_uint(cases as u64); println(); return 1; }
         match v {
             Some(x) => {
-                if x.index != index || read_byte() != Some(x.count as u8) { return 1; }
+                if x.index != index || x.count > 255 || read_byte() != Some(x.count as u8) { return 1; }
                 let mut byte: usize = 0;
                 while byte < 8 decreases 8 - byte {
                     let value = ((x.creation_time_ms >> ((8 * byte) as u32)) & 255) as u8;
@@ -63,6 +70,7 @@ fn main() -> u8 uses io {
         cases += 1;
         low = read_byte();
     }
+    if low != None { return 1; }
     print_uint(cases as u64); println(); print_uint(positives as u64); println();
     0
 }
